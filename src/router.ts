@@ -1,23 +1,26 @@
 /**
  * Action Router（设计 §4.4）。
- * M1：overview 返回 mock 结构树 + hint；read_section/search/status 返回占位信封。
- * M1 已真实实现：session 创建/复用、TTL sweep、LRU 行为。
- * 错误策略：业务失败走 in-band 信封（M3 起落地嗅探），此处不向协议层抛业务异常。
+ * M2：真实 overview（解析 + 稳定 id + 结构质量评分）与 read_section（depth/预算截断/续读）。
+ * M3 起：格式嗅探/魔数拒绝；M4：search。
+ * 错误策略：业务失败走 in-band 信封，不向协议层抛业务异常。
  */
+import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
   makeEnvelope,
   overviewHints,
   readSectionHint,
+  readSectionOffsetHint,
   searchHint,
   statusHint,
 } from "./envelope.js";
-import {
-  makeDocumentId,
-  type Session,
-  SessionManager,
-} from "./session/sessionManager.js";
-import type { Action, DocSummary, Envelope, SmartReadArgs } from "./types.js";
+import { makeDocumentId, type Session, SessionManager } from "./session/sessionManager.js";
+import { parseStructure } from "./pipeline/structureParser.js";
+import { buildLineStarts, indexSections } from "./pipeline/sectionIndexer.js";
+import { scoreStructure } from "./pipeline/structureScorer.js";
+import { readSection } from "./pipeline/sectionReader.js";
+import { estimateTokens, tokenEstimateMethod } from "./tokenEstimator.js";
+import type { Action, DocState, DocSummary, Envelope, IndexedNode, Mode, SmartReadArgs } from "./types.js";
 
 /** 大纲树节点的 wire 格式（PRD §3.3；与内部 SectionNode 的 camelCase 区分） */
 export interface SectionWire {
@@ -28,73 +31,194 @@ export interface SectionWire {
   token_estimate: number;
   summary_preview: string;
   children_count: number;
+  children: SectionWire[];
 }
 
-/** M1 mock：与 PRD §3.3 示例同构的迷你结构树（M2 由 structureParser + sectionIndexer 替换） */
-function mockTree(): SectionWire[] {
-  return [
-    {
-      section_id: "s-架构总览",
-      title: "# 第一章 架构总览",
-      level: 1,
-      line_range: [1, 120],
-      token_estimate: 2400,
-      summary_preview: "本章介绍系统三层架构与数据流……",
-      children_count: 1,
-    },
-    {
-      section_id: "s-架构总览--服务划分",
-      title: "## 1.1 服务划分",
-      level: 2,
-      line_range: [10, 60],
-      token_estimate: 900,
-      summary_preview: "服务划分原则与边界……",
-      children_count: 0,
-    },
-  ];
+function toWire(node: IndexedNode): SectionWire {
+  return {
+    section_id: node.id,
+    title: node.title,
+    level: node.level,
+    line_range: node.lineRange,
+    token_estimate: node.tokenEstimate,
+    summary_preview: node.preview,
+    children_count: node.children.length,
+    children: node.children.map(toWire),
+  };
+}
+
+function countSections(nodes: IndexedNode[]): number {
+  let n = 0;
+  const walk = (list: IndexedNode[]): void => {
+    for (const node of list) {
+      n++;
+      walk(node.children);
+    }
+  };
+  walk(nodes);
+  return n;
+}
+
+function maxTreeDepth(nodes: IndexedNode[]): number {
+  let max = 0;
+  const walk = (list: IndexedNode[], depth: number): void => {
+    for (const node of list) {
+      if (depth > max) max = depth;
+      walk(node.children, depth + 1);
+    }
+  };
+  walk(nodes, 1);
+  return max;
+}
+
+/** 业务失败 in-band 信封（协议层 200 成功，PRD §4.3） */
+function businessFailure(session: Session, mode: Mode, reason: string, hints: string[]): Envelope {
+  return makeEnvelope({
+    sessionId: session.id,
+    mode,
+    modeReason: reason,
+    payload: null,
+    nextActionsHint: hints,
+  });
+}
+
+type Loaded =
+  | { ok: true; doc: DocState; changed: boolean }
+  | { ok: false; envelope: Envelope };
+
+/** 读取 + 解析 + 缓存（mtime/size 参与 documentId，变化即失效重建；PRD §4.2） */
+async function loadDoc(args: SmartReadArgs, session: Session, sessions: SessionManager): Promise<Loaded> {
+  const absPath = resolve(args.path);
+  let statResult;
+  try {
+    statResult = await stat(absPath);
+  } catch {
+    return { ok: false, envelope: businessFailure(session, "plain_text", `文件不存在或不可访问: ${absPath}`, ["overview()"]) };
+  }
+  let source: string;
+  try {
+    source = await readFile(absPath, "utf8");
+  } catch {
+    return { ok: false, envelope: businessFailure(session, "plain_text", `文件读取失败: ${absPath}`, ["overview()"]) };
+  }
+
+  const documentId = makeDocumentId(absPath, statResult.mtimeMs, statResult.size);
+  const cached = sessions.getDoc(session, documentId);
+  if (cached) return { ok: true, doc: cached, changed: false };
+
+  // 同路径不同 id = 文件被外部修改（notices 提示 Agent 刷新，PRD §4.2）
+  let changed = false;
+  const keys = Array.from(session.docs.keys());
+  for (const key of keys) {
+    const existing = session.docs.get(key);
+    if (existing && existing.absPath === absPath && existing.documentId !== documentId) changed = true;
+  }
+
+  const empty = source.trim().length === 0;
+  const parse = parseStructure(source);
+  const indexed = indexSections(parse);
+  const doc: DocState = {
+    documentId,
+    absPath,
+    mtimeMs: statResult.mtimeMs,
+    mode: empty ? "plain_text" : indexed.mode,
+    modeReason: empty ? "空文件，无可读内容" : indexed.modeReason,
+    source,
+    roots: indexed.roots,
+    index: indexed.index,
+    lineStarts: buildLineStarts(source),
+    score: empty ? undefined : scoreStructure(parse),
+    readHistory: [],
+    lastAccess: Date.now(),
+  };
+  sessions.putDoc(session, doc);
+  return { ok: true, doc, changed };
 }
 
 async function handleOverview(args: SmartReadArgs, session: Session, sessions: SessionManager): Promise<Envelope> {
-  const absPath = resolve(args.path);
-  const documentId = makeDocumentId(absPath, 0, 0); // M1 mock：不含 mtime/size，M3 接入 stat 后做失效检测
+  const loaded = await loadDoc(args, session, sessions);
+  if (!loaded.ok) return loaded.envelope;
+  const { doc, changed } = loaded;
 
-  const tree = mockTree();
+  const tree = doc.roots.map(toWire);
+  const totalSections = countSections(doc.roots);
+  const totalTokens = estimateTokens(doc.source);
+  const degraded = doc.mode === "degraded_summary";
+
   const payload = {
     file_meta: {
-      path: absPath,
+      path: doc.absPath,
       format: "markdown",
-      size_bytes: 0, // M1 mock
-      total_tokens_estimate: 21000, // M1 mock
+      size_bytes: doc.source.length, // 字节数 M3 接 stat.size 精确化；utf8 下此处为字符数
+      total_tokens_estimate: totalTokens,
+      token_estimate_method: tokenEstimateMethod(),
     },
     structure: {
-      total_sections: tree.length,
-      max_depth: 2,
+      total_sections: totalSections,
+      max_depth: maxTreeDepth(doc.roots),
       tree,
     },
-    reading_guide:
-      "本文档共 2 个章节、约 21000 tokens。建议使用 read_section + depth 参数渐进读取；若需定位特定内容，使用 search。",
+    structure_quality: doc.score
+      ? { score: doc.score.score, strategy_hint: doc.score.strategy_hint, metrics: doc.score.metrics }
+      : undefined,
+    reading_guide: degraded
+      ? "本文档未检测到标题结构，已按段落分组。建议使用 read_section 逐 chunk 阅读，或使用 search 定位内容。"
+      : `本文档共 ${totalSections} 个章节、约 ${totalTokens} tokens。建议使用 read_section + depth 参数渐进读取；若需定位特定内容，使用 search。`,
   };
 
-  // 会话真实登记文档（LRU 桶生效）；解析结果 M2 起填充
-  sessions.putDoc(session, {
-    documentId,
-    absPath,
-    mtimeMs: 0,
-    mode: "structured",
-    source: "",
-    roots: [],
-    index: new Map(),
-    readHistory: [],
-    lastAccess: Date.now(),
-  });
-
+  const hints = doc.roots.length > 0 ? overviewHints(doc.roots[0]!.id) : [searchHint(), statusHint()];
+  const notices = changed ? ["文件已被修改，结构已重新解析"] : doc.mode === "plain_text" ? [doc.modeReason ?? ""] : undefined;
   return makeEnvelope({
     sessionId: session.id,
-    documentId,
-    mode: "structured",
+    documentId: doc.documentId,
+    mode: doc.mode,
+    modeReason: doc.modeReason,
     payload,
-    nextActionsHint: overviewHints(tree[0]!.section_id),
-    notices: ["M1 mock 响应：结构树为占位数据，M2 接入真实解析"],
+    nextActionsHint: hints,
+    notices,
+  });
+}
+
+function handleReadSection(args: SmartReadArgs, session: Session, doc: DocState, changed: boolean): Envelope {
+  const sectionId = args.section_id!;
+  const node = doc.index.get(sectionId);
+  if (!node) {
+    return makeEnvelope({
+      sessionId: session.id,
+      documentId: doc.documentId,
+      mode: "plain_text",
+      modeReason: `section_id 不存在: ${sectionId}`,
+      payload: { requested_section_id: sectionId, available_top_level: doc.roots.map((r) => r.id) },
+      nextActionsHint: ["overview()"],
+    });
+  }
+
+  const depth = args.depth ?? 0;
+  const { payload, notices } = readSection(node, doc.index, doc.source, doc.lineStarts, depth, args.content_offset);
+
+  // 会话状态：已读列表有序去重 + 当前焦点（PRD §4.2）
+  if (!doc.readHistory.includes(sectionId)) doc.readHistory.push(sectionId);
+  doc.currentFocus = sectionId;
+  doc.lastAccess = Date.now();
+
+  let hints: string[];
+  if (payload.truncated && payload.next_content_offset !== null) {
+    hints = [readSectionOffsetHint(sectionId, payload.next_content_offset), searchHint()];
+  } else if (node.children.length > 0) {
+    hints = [readSectionHint(node.children[0]!.id), searchHint()];
+  } else {
+    hints = [statusHint()];
+  }
+
+  const allNotices = changed ? ["文件已被修改，结构已重新解析", ...notices] : notices.length > 0 ? notices : undefined;
+  return makeEnvelope({
+    sessionId: session.id,
+    documentId: doc.documentId,
+    mode: doc.mode,
+    modeReason: doc.modeReason,
+    payload,
+    nextActionsHint: hints,
+    notices: allNotices,
   });
 }
 
@@ -122,16 +246,6 @@ function handleStatus(session: Session): Envelope {
   });
 }
 
-function placeholderEnvelope(session: Session, action: Action, milestone: string): Envelope {
-  return makeEnvelope({
-    sessionId: session.id,
-    mode: "structured",
-    payload: { pending: true },
-    nextActionsHint: [statusHint()],
-    notices: [`action=${action} 将在 ${milestone} 实现（M1 占位响应）`],
-  });
-}
-
 export async function handleSmartRead(args: SmartReadArgs, sessions: SessionManager): Promise<Envelope> {
   sessions.sweep(); // 惰性 TTL 清扫（设计 §2.1）
   const session = sessions.getOrCreate(args.session_id);
@@ -139,10 +253,22 @@ export async function handleSmartRead(args: SmartReadArgs, sessions: SessionMana
   switch (action) {
     case "overview":
       return handleOverview(args, session, sessions);
-    case "read_section":
-      return placeholderEnvelope(session, action, "M2");
+    case "read_section": {
+      if (args.section_id === undefined) {
+        return businessFailure(session, "plain_text", "read_section 需要 section_id 参数", ["overview()"]);
+      }
+      const loaded = await loadDoc(args, session, sessions);
+      if (!loaded.ok) return loaded.envelope;
+      return handleReadSection(args, session, loaded.doc, loaded.changed);
+    }
     case "search":
-      return placeholderEnvelope(session, action, "M4");
+      return makeEnvelope({
+        sessionId: session.id,
+        mode: "structured",
+        payload: { pending: true },
+        nextActionsHint: [statusHint()],
+        notices: ["action=search 将在 M4 实现（当前占位响应）"],
+      });
     case "status":
       return handleStatus(session);
   }

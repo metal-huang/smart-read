@@ -30,6 +30,11 @@ export function readSectionHint(sectionId: string, depth = 0): string {
   return `read_section(section_id='${sectionId}', depth=${depth})`;
 }
 
+/** truncated 时的续读示例（PRD §3.2：截断必须含 content_offset 续读示例） */
+export function readSectionOffsetHint(sectionId: string, offset: number): string {
+  return `read_section(section_id='${sectionId}', content_offset=${offset})`;
+}
+
 export function searchHint(): string {
   return "search(query='<关键词或问题>')";
 }

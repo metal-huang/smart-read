@@ -1,0 +1,80 @@
+/** SectionIndexer 单测：slug 稳定 id、同名去重、代码块内 #、降级 chunk、astral 标题（设计 §5.1）。 */
+import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { parseStructure } from "../../src/pipeline/structureParser.js";
+import { indexSections, slugify } from "../../src/pipeline/sectionIndexer.js";
+
+const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
+const read = (name: string) => readFileSync(`${FIXTURES}${name}`, "utf8");
+
+describe("slugify", () => {
+  it("CJK 保留、ASCII 小写、标点折叠、去首尾", () => {
+    expect(slugify("架构总览")).toBe("架构总览");
+    expect(slugify("Hello, World!")).toBe("hello-world");
+    expect(slugify("  --测试--  ")).toBe("测试");
+    expect(slugify("a__b-c")).toBe("a__b-c"); // \p{L}\p{N}_- 保留
+  });
+
+  it("emoji 标题产出合法且可复现的 slug", () => {
+    const a = slugify("标题🚀表情");
+    expect(a).toBe(slugify("标题🚀表情"));
+    expect(a).not.toMatch(/^-|-$/);
+  });
+});
+
+describe("稳定 id 与树装配", () => {
+  it("同名标题路径 → -2 去重后缀（duplicate-headings.md）", () => {
+    const { index } = indexSections(parseStructure(read("duplicate-headings.md")));
+    expect(index.has("s-faq--通用问题")).toBe(true);
+    expect(index.has("s-faq--通用问题-2")).toBe(true);
+  });
+
+  it("代码块内的 # 不被识别为标题（code-block-hash.md）", () => {
+    const { roots, index, mode } = indexSections(parseStructure(read("code-block-hash.md")));
+    expect(mode).toBe("structured");
+    // 顶层仅 1 个 h1，二级 2 个 h2；代码块里的 # 行不算
+    expect(roots).toHaveLength(1);
+    expect(roots[0]!.children).toHaveLength(2);
+    expect(index.size).toBe(3);
+  });
+
+  it("同一输入两次索引 → id 集合全等（确定性）", () => {
+    const source = read("structured-3-levels.md");
+    const a = indexSections(parseStructure(source));
+    const b = indexSections(parseStructure(source));
+    expect([...a.index.keys()].sort()).toEqual([...b.index.keys()].sort());
+  });
+
+  it("文档末尾追加章节 → 原有全部 id 不变（AC-1 稳定性）", () => {
+    const before = indexSections(parseStructure(read("structured-3-levels.md")));
+    const appended = read("structured-3-levels.md") + "\n# 新增章节\n\n这是末尾追加的内容。\n";
+    const after = indexSections(parseStructure(appended));
+    const oldIds = [...before.index.keys()];
+    for (const id of oldIds) expect(after.index.has(id)).toBe(true);
+    // 新章节 id 出现
+    expect(after.index.has("s-新增章节")).toBe(true);
+  });
+
+  it("astral 标题 id 合法（不含孤立代理项）且可索引", () => {
+    const { index, mode } = indexSections(parseStructure(read("astral-titles.md")));
+    expect(mode).toBe("structured");
+    for (const id of index.keys()) {
+      expect(id).toMatch(/^s-/);
+      // id 中不能存在孤立代理项：用 u 标志正则全文匹配成功即无孤立项
+      expect(new RegExp(`^${id}$`, "u").test(id)).toBe(true);
+    }
+  });
+});
+
+describe("降级 chunk 模式", () => {
+  it("无标题散文 → degraded_summary，chunk-N 可索引（no-heading-prose.md）", () => {
+    const { roots, index, mode, modeReason } = indexSections(parseStructure(read("no-heading-prose.md")));
+    expect(mode).toBe("degraded_summary");
+    expect(modeReason).toContain("段落分组");
+    expect(roots.length).toBeGreaterThan(1);
+    expect(index.has("chunk-1")).toBe(true);
+    expect(index.has(`chunk-${roots.length}`)).toBe(true);
+    for (const node of roots) expect(node.meta.isChunk).toBe(true);
+  });
+});

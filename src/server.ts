@@ -65,7 +65,16 @@ const ArgsSchema = z
     session_id: z.string().optional(),
     content_offset: z.number().int().min(0).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((args, ctx) => {
+    // 按动作的必填参数（PRD §3.1）：缺必填 → 协议层 -32602，而非 in-band
+    if (args.action === "read_section" && args.section_id === undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["section_id"], message: "action=read_section 时 section_id 必填" });
+    }
+    if (args.action === "search" && args.query === undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["query"], message: "action=search 时 query 必填" });
+    }
+  });
 
 export function createSmartReadServer(sessions: SessionManager = new SessionManager()): Server {
   const server = new Server(SERVER_INFO, { capabilities: { tools: {} } });

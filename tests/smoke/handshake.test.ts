@@ -2,8 +2,12 @@
 import { describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { fileURLToPath } from "node:url";
 import type { Envelope } from "../../src/types.js";
 import { createSmartReadServer, SERVER_INFO } from "../../src/server.js";
+
+const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
+const STRUCTURED = `${FIXTURES}structured-3-levels.md`;
 
 async function setup() {
   const server = createSmartReadServer();
@@ -93,7 +97,7 @@ describe("S4/S7 参数校验失败路径", () => {
 describe("S5/S6 overview 冒烟与会话复用", () => {
   it("overview 返回合法信封：session_id 生成、hint 含下钻示例", async () => {
     const { client } = await setup();
-    const envelope = await callSmartRead(client, { path: "tests/fixtures/small-50-lines.md" });
+    const envelope = await callSmartRead(client, { path: STRUCTURED });
     expect(envelope.session_id).toMatch(/^sess-[0-9a-f]{12}$/);
     expect(envelope.mode).toBe("structured");
     expect(typeof envelope.token_estimate).toBe("number");
@@ -106,32 +110,42 @@ describe("S5/S6 overview 冒烟与会话复用", () => {
 
   it("携带 session_id 复用同一会话", async () => {
     const { client } = await setup();
-    const first = await callSmartRead(client, { path: "a.md" });
-    const second = await callSmartRead(client, { path: "a.md", session_id: first.session_id });
+    const first = await callSmartRead(client, { path: STRUCTURED });
+    const second = await callSmartRead(client, { path: STRUCTURED, session_id: first.session_id });
     expect(second.session_id).toBe(first.session_id);
   });
 
   it("传入未知 session_id → 生成新 id 回传", async () => {
     const { client } = await setup();
-    const envelope = await callSmartRead(client, { path: "a.md", session_id: "sess-deadbeefdead" });
+    const envelope = await callSmartRead(client, { path: STRUCTURED, session_id: "sess-deadbeefdead" });
     expect(envelope.session_id).not.toBe("sess-deadbeefdead");
     expect(envelope.session_id).toMatch(/^sess-[0-9a-f]{12}$/);
   });
 });
 
-describe("占位 action 冒烟", () => {
-  it("read_section/search 返回占位信封且不抛异常", async () => {
+describe("action 冒烟", () => {
+  it("read_section 真实返回节内容；search 返回占位信封且不抛异常", async () => {
     const { client } = await setup();
-    const rs = await callSmartRead(client, { path: "a.md", action: "read_section", section_id: "s-1" });
+    const rs = await callSmartRead(client, { path: STRUCTURED, action: "read_section", section_id: "s-架构总览" });
     expect(rs.mode).toBe("structured");
-    const search = await callSmartRead(client, { path: "a.md", action: "search", query: "架构" });
+    expect((rs.payload as { content: string }).content).toContain("# 架构总览");
+    const search = await callSmartRead(client, { path: STRUCTURED, action: "search", query: "架构" });
     expect(search.mode).toBe("structured");
+  });
+
+  it("read_section 缺 section_id → -32602（按动作必填校验）", async () => {
+    const { client } = await setup();
+    const err = await client
+      .callTool({ name: "smart_read", arguments: { path: STRUCTURED, action: "read_section" } })
+      .catch((e: unknown) => e);
+    expect((err as { code?: number }).code).toBe(-32602);
+    expect((err as Error).message).toContain("section_id");
   });
 
   it("status 返回会话内文档条目", async () => {
     const { client } = await setup();
-    const overview = await callSmartRead(client, { path: "b.md" });
-    const status = await callSmartRead(client, { path: "b.md", action: "status", session_id: overview.session_id });
+    const overview = await callSmartRead(client, { path: STRUCTURED });
+    const status = await callSmartRead(client, { path: STRUCTURED, action: "status", session_id: overview.session_id });
     const docs = (status.payload as { documents: Array<{ document_id: string }> }).documents;
     expect(docs).toHaveLength(1);
     expect(docs[0]!.document_id).toBe(overview.document_id);

@@ -37,16 +37,55 @@ export interface SectionNode {
   children: SectionNode[];
 }
 
+/** 内部导航/范围元数据（wire 输出时剥离） */
+export interface SectionMeta {
+  parentId?: string;
+  siblingIds: string[];
+  /** 直接内容（不含子节）结束行，1-based inclusive */
+  directEndLine: number;
+  isChunk?: boolean;
+}
+
+/** 带导航元数据的索引节点（children 收窄为 IndexedNode，递归树） */
+export interface IndexedNode extends SectionNode {
+  meta: SectionMeta;
+  children: IndexedNode[];
+}
+
+/** 结构质量评分（设计 §5.4A，structureScorer 产出） */
+export interface ScoreMetrics {
+  /** 标题数 / (总 token / 1000)，raw 值 */
+  heading_density: number;
+  /** 全文 token / 段落数 */
+  avg_paragraph_tokens: number;
+  /** 相邻段落 bigram Jaccard 重叠率均值 */
+  lexical_cohesion: number;
+  /** top10 高频词的段间分布熵（归一） */
+  top_term_dispersion: number;
+}
+
+export interface StructureScore {
+  /** 加权归一 [0,1]，越高结构越好 */
+  score: number;
+  metrics: ScoreMetrics;
+  strategy_hint: string;
+}
+
 /** 会话内单文档解析缓存（设计 §4.3；M1 仅 mock 填充部分字段） */
 export interface DocState {
   documentId: string;
   absPath: string;
   mtimeMs: number;
   mode: Mode;
+  modeReason?: string;
   source: string;
-  roots: SectionNode[];
+  roots: IndexedNode[];
   /** M2：section_id → 节点索引 */
-  index: Map<string, SectionNode>;
+  index: Map<string, IndexedNode>;
+  /** 行号 → 源串偏移表（O(1) 行切片） */
+  lineStarts: number[];
+  /** 结构质量评分（overview 的 structure_quality，解析时现算随缓存） */
+  score?: StructureScore;
   readHistory: string[];
   currentFocus?: string;
   lastAccess: number;

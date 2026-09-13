@@ -1,0 +1,213 @@
+/**
+ * SectionIndexer（设计 §5.1）：稳定 section_id（标题路径 slug + 同名去重后缀）、
+ * 行范围、token 估算、preview。绝不基于数组下标。
+ * 降级模式（标题 <2）：按根级块分段，chunk-N 编号（组序由段落边界决定，内容稳定）。
+ */
+import { CONFIG } from "../config.js";
+import { estimateTokens } from "../tokenEstimator.js";
+import type { ParseResult, Span, HeadingDraft } from "./structureParser.js";
+import type { IndexedNode, SectionMeta } from "../types.js";
+
+export type { IndexedNode, SectionMeta };
+
+export interface IndexResult {
+  roots: IndexedNode[];
+  index: Map<string, IndexedNode>;
+  mode: "structured" | "degraded_summary";
+  modeReason?: string;
+}
+
+/** 行号 → 源串偏移（供 O(1) 行切片） */
+export function buildLineStarts(source: string): number[] {
+  const starts = [0];
+  for (let i = 0; i < source.length; i++) {
+    if (source[i] === "\n") starts.push(i + 1);
+  }
+  return starts;
+}
+
+export function sliceLines(
+  source: string,
+  lineStarts: number[],
+  startLine: number, // 1-based inclusive
+  endLine: number, // 1-based inclusive
+): string {
+  const startOffset = lineStarts[startLine - 1] ?? source.length;
+  let endOffset: number;
+  if (endLine >= lineStarts.length) {
+    endOffset = source.length;
+  } else {
+    endOffset = lineStarts[endLine] ?? source.length;
+    // 去掉末尾换行符（保持拼接可控）
+    if (source[endOffset - 1] === "\n") endOffset--;
+    if (source[endOffset - 1] === "\r") endOffset--;
+  }
+  return source.slice(startOffset, endOffset);
+}
+
+/** §5.1 slug：NFC → ASCII 小写 → 保留 \p{L}\p{N}_-（含 CJK）→ 其余折叠为单个 - → 去首尾 */
+export function slugify(titleText: string): string {
+  return titleText
+    .normalize("NFC")
+    .replace(/[A-Z]/g, (c) => c.toLowerCase())
+    .replace(/[^\p{L}\p{N}_-]+/gu, "-")
+    .replace(/-{2,}/gu, "-")
+    .replace(/^-+|-+$/gu, "");
+}
+
+interface FlatEntry {
+  draft: HeadingDraft;
+  level: number;
+  startLine: number;
+  subtreeEndLine: number; // 1-based inclusive；无后续闭合标题时为文档末行
+  directEndLine: number; // 直接内容结束行；有子节时为首个子标题前一行
+}
+
+/** 文档序平铺 + 范围计算（draft 引用精确对应，重复标题不出错） */
+function collectFlat(parse: ParseResult): FlatEntry[] {
+  const flat0: Array<{ draft: HeadingDraft; level: number; startLine: number }> = [];
+  const walk = (nodes: HeadingDraft[]): void => {
+    for (const h of nodes) {
+      flat0.push({ draft: h, level: h.level, startLine: h.startLine });
+      walk(h.children);
+    }
+  };
+  walk(parse.headings);
+
+  return flat0.map((h, i) => {
+    let subtreeEnd = parse.lineCount;
+    let directEnd = parse.lineCount;
+    if (i + 1 < flat0.length) {
+      const next = flat0[i + 1]!;
+      directEnd = next.startLine - 1;
+      for (let j = i + 1; j < flat0.length; j++) {
+        if (flat0[j]!.level <= h.level) {
+          subtreeEnd = flat0[j]!.startLine - 1;
+          break;
+        }
+      }
+    }
+    return { ...h, subtreeEndLine: subtreeEnd, directEndLine: directEnd };
+  });
+}
+
+function makeNode(
+  id: string,
+  title: string,
+  level: number,
+  startLine: number,
+  endLine: number,
+  directEndLine: number,
+  source: string,
+  lineStarts: number[],
+  meta: Omit<SectionMeta, "directEndLine">,
+): IndexedNode {
+  const fullText = sliceLines(source, lineStarts, startLine, endLine);
+  const bodyStart = Math.min(startLine + 1, endLine);
+  const bodyText = sliceLines(source, lineStarts, bodyStart, endLine);
+  const previewLine =
+    bodyText
+      .split("\n")
+      .map((l) => l.trim())
+      .find((l) => l.length > 0) ?? "";
+  return {
+    id,
+    title,
+    level,
+    lineRange: [startLine, endLine],
+    tokenEstimate: estimateTokens(fullText),
+    preview: previewLine.slice(0, CONFIG.overviewPreviewChars),
+    children: [],
+    meta: { ...meta, directEndLine },
+  };
+}
+
+export function indexSections(parse: ParseResult): IndexResult {
+  const lineStarts = buildLineStarts(parse.sourceText);
+
+  if (parse.headings.length === 0) {
+    return indexAsChunks(parse, lineStarts);
+  }
+
+  const flat = collectFlat(parse);
+  const flatByDraft = new Map<HeadingDraft, FlatEntry>(flat.map((f) => [f.draft, f]));
+
+  // pass 1：分配 id（父路径 slug 连接 + 完整路径同名去重）与 siblings
+  const info = new Map<HeadingDraft, { id: string; parentId?: string; siblingIds: string[] }>();
+  const seen = new Map<string, number>();
+  const assignIds = (nodes: HeadingDraft[], parentPath: string | null, parentId?: string): void => {
+    // 先算本组所有 id（siblingIds 需要完整组）
+    const group = nodes.map((h) => {
+      const own = slugify(h.titleText);
+      const fullPath = parentPath === null ? own : `${parentPath}--${own}`;
+      const n = (seen.get(fullPath) ?? 0) + 1;
+      seen.set(fullPath, n);
+      return { draft: h, id: `s-${fullPath}${n > 1 ? `-${n}` : ""}` };
+    });
+    const groupIds = group.map((g) => g.id);
+    group.forEach((g, i) => {
+      info.set(g.draft, {
+        id: g.id,
+        parentId,
+        siblingIds: groupIds.filter((_, j) => j !== i),
+      });
+      const childPath = parentPath === null ? slugify(g.draft.titleText) : `${parentPath}--${slugify(g.draft.titleText)}`;
+      assignIds(g.draft.children, childPath, g.id);
+    });
+  };
+  assignIds(parse.headings, null);
+
+  // pass 2：自底向上装配节点
+  const index = new Map<string, IndexedNode>();
+  const build = (draft: HeadingDraft): IndexedNode => {
+    const meta = info.get(draft)!;
+    const f = flatByDraft.get(draft)!;
+    const node = makeNode(
+      meta.id,
+      `#${"#".repeat(draft.level)} ${draft.titleText}`,
+      draft.level,
+      draft.startLine,
+      f.subtreeEndLine,
+      f.directEndLine,
+      parse.sourceText,
+      lineStarts,
+      { parentId: meta.parentId, siblingIds: meta.siblingIds },
+    );
+    node.children = draft.children.map(build);
+    index.set(meta.id, node);
+    return node;
+  };
+  const roots = parse.headings.map(build);
+
+  return { roots, index, mode: "structured" };
+}
+
+function indexAsChunks(parse: ParseResult, lineStarts: number[]): IndexResult {
+  const index = new Map<string, IndexedNode>();
+  const roots: IndexedNode[] = [];
+  const spans: Span[] =
+    parse.blocks.length > 0
+      ? parse.blocks
+      : parse.lineCount > 0
+        ? [{ startLine: 1, endLine: parse.lineCount }]
+        : [];
+
+  const ids = spans.map((_, i) => `chunk-${i + 1}`);
+  spans.forEach((span, i) => {
+    const id = ids[i]!;
+    const node = makeNode(id, `（段落组 ${i + 1}）`, 0, span.startLine, span.endLine, span.endLine, parse.sourceText, lineStarts, {
+      siblingIds: ids.filter((x) => x !== id),
+      isChunk: true,
+    });
+    node.children = [];
+    index.set(id, node);
+    roots.push(node);
+  });
+
+  return {
+    roots,
+    index,
+    mode: "degraded_summary",
+    modeReason: "未检测到标题结构，已按段落分组",
+  };
+}
