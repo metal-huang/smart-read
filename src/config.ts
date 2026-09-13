@@ -1,0 +1,18 @@
+/** 全局阈值常量（单一来源）。各值的产品语义见 PRD，算法依据见设计文档 §6。 */
+export const CONFIG = {
+  /** Q1 单节截断阈值（token） */
+  sectionTokenBudget: 3000,
+  /** Q2 depth 展开总预算（token） */
+  depthTokenBudget: 8000,
+  /** 会话 TTL：30 分钟无访问即失效，惰性清扫 */
+  sessionTtlMs: 30 * 60_000,
+  /** Q3 每 session 文档解析缓存上限（LRU 淘汰） */
+  perSessionDocLimit: 10,
+  overviewPreviewChars: 80,
+  searchContextChars: 200,
+  /** 结构质量评分权重（M2，设计 §5.4A） */
+  scoreWeights: { headingDensity: 0.35, cohesion: 0.35, dispersion: 0.2, paragraphLen: 0.1 },
+  strategyHintThresholds: [0.3, 0.6],
+  /** hybrid 融合中语义分占比（M4，设计 §5.4B） */
+  semanticWeight: 0.5,
+} as const;
