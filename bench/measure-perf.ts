@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { estimateTokens } from "../src/tokenEstimator.js";
 import { handleSmartRead } from "../src/router.js";
 import { SessionManager } from "../src/session/sessionManager.js";
+import { CONFIG } from "../src/config.js";
 import type { SectionWire } from "../src/router.js";
 
 const CORPUS = fileURLToPath(new URL("./corpus/", import.meta.url));
@@ -31,8 +32,8 @@ const fileOf = (key: Key): string =>
 
 const TITLE = { structured: "三层结构化长文", giant: "单巨型节", prose: "无标题散文", wide: "扁平超宽" } as const;
 
-/** read_section 单跳预算（config.sectionTokenBudget），仅用于推算总跳数 */
-const HOP_BUDGET_TOKENS = 3000;
+/** read_section 单跳预算，与生产配置同源 */
+const HOP_BUDGET_TOKENS = CONFIG.sectionTokenBudget;
 
 interface OverviewPayload {
   file_meta: { total_tokens_estimate: number };
@@ -113,8 +114,12 @@ async function measureOne(key: Key): Promise<void> {
 
   if (key === "wide") {
     const [ov] = await timed(() => handleSmartRead({ path }, sessions));
+    const op = ov.payload as OverviewPayload;
+    // wire 的 title 带层级前缀（D1 落地后为原文行），归一化后再比对
+    const target = flatten(op.structure.tree).find((n) => n.title.replace(/^#+\s*/, "") === "节5");
+    if (!target) throw new Error(`未找到目标节「节5」，slug 规则可能已变更`);
     const [rs] = await timed(() =>
-      handleSmartRead({ path, action: "read_section", section_id: "s-根--节5", session_id: ov.session_id }, sessions),
+      handleSmartRead({ path, action: "read_section", section_id: target.section_id, session_id: ov.session_id }, sessions),
     );
     const rp = rs.payload as SectionPayload;
     metric("读单节响应体", `${rs.token_estimate} token`, `正文仅 ${rp.content.length} 字符｜siblings ${rp.breadcrumb.siblings.length} 条`);

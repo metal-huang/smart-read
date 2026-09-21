@@ -77,7 +77,7 @@ const SHAPES: Shape[] = [
     // 基线：5.55 万字符 / 600 个自然段，无标题 → degraded_summary
     file: "flat-prose.md",
     label: "无标题散文（600 段 @scale1）",
-    purpose: "降级分段粒度、降级路径大纲占比（基线 150%）",
+    purpose: "降级分段粒度、降级路径大纲占比（基线 150%）。注意：相邻段落共用错位句子，衔接度指标偏高，勿用于评分器衔接度校准",
     build: (scale) => {
       const w = WORDS.slice(0, 5);
       return Array.from({ length: 600 * scale }, (_, i) => sentence(w, 8, i) + sentence(w, 8, i + 1)).join("\n\n");
