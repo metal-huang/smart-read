@@ -5,6 +5,10 @@
  * 只度量、不断言——阈值断言属性能守卫测试（§8 H3，待建）。
  * 语料缺失时先跑：npm run bench:gen
  *
+ * 入口经裁定 9 迁到四个语义化 handler（原单入口 handleSmartRead 已删除）。走 handler 层而非
+ * MCP 协议层：度量的是产品自身的解析/编码/装配成本，与消息传输无关。section 读取一律不带 path，
+ * 以复现 §3.1.5 规则 2 的真实 Agent 流程（outline 置焦点 → section 在焦点文档内解析）。
+ *
  * 每个语料在**独立子进程**中度量：分词编码是纯 CPU 热循环，V8 的 JIT 分层会被前序
  * 编码预热，同一份文档的耗时可差 2 倍以上。共用进程会让基线随执行顺序漂移，故禁止。
  * 子进程内不做任何预热，首个调用即生产环境"服务启动后第一次工具调用"的真实路径。
@@ -17,7 +21,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { estimateTokens } from "../src/tokenEstimator.js";
-import { handleSmartRead } from "../src/router.js";
+import { handleOutline, handleSection } from "../src/router.js";
 import { SessionManager } from "../src/session/sessionManager.js";
 import { CONFIG } from "../src/config.js";
 import type { SectionWire } from "../src/router.js";
@@ -72,12 +76,12 @@ async function measureOne(key: Key): Promise<void> {
   const sessions = new SessionManager();
 
   if (key === "structured") {
-    const [cold, coldMs] = await timed(() => handleSmartRead({ path }, sessions));
+    const [cold, coldMs] = await timed(() => handleOutline({ path }, sessions));
     const cp = cold.payload as OverviewPayload;
-    const [hot, hotMs] = await timed(() => handleSmartRead({ path, session_id: cold.session_id }, sessions));
+    const [hot, hotMs] = await timed(() => handleOutline({ path, session_id: cold.session_id }, sessions));
     const hp = hot.payload as OverviewPayload;
-    metric("overview 冷（服务启动后首次调用）", `${coldMs} ms`, `全文 ${cp.file_meta.total_tokens_estimate} token / ${cp.structure.total_sections} 节，含编码器构建与 JIT 冷启动`);
-    metric("overview 热（解析已缓存）", `${hotMs} ms`, "仍每次重算全文 token + 响应体 token");
+    metric("outline 冷（服务启动后首次调用）", `${coldMs} ms`, `全文 ${cp.file_meta.total_tokens_estimate} token / ${cp.structure.total_sections} 节，含编码器构建与 JIT 冷启动`);
+    metric("outline 热（解析已缓存）", `${hotMs} ms`, "仍每次重算全文 token + 响应体 token");
     const t = Date.now();
     estimateTokens(readFileSync(path, "utf8"));
     metric("└ 全文纯编码（稳态）", `${Date.now() - t} ms`, "上项耗时中可归因于重复编码的部分");
@@ -85,16 +89,16 @@ async function measureOne(key: Key): Promise<void> {
   }
 
   if (key === "giant") {
-    const [ov] = await timed(() => handleSmartRead({ path }, sessions));
+    const [ov] = await timed(() => handleOutline({ path }, sessions));
     const op = ov.payload as OverviewPayload;
     const giantNode = flatten(op.structure.tree).find((n) => n.title.includes("巨型节"))!;
     const giantId = giantNode.section_id;
     const [h1, h1Ms] = await timed(() =>
-      handleSmartRead({ path, action: "read_section", section_id: giantId, session_id: ov.session_id }, sessions),
+      handleSection({ section_id: giantId, session_id: ov.session_id }, sessions),
     );
     const p1 = h1.payload as SectionPayload;
     const [h2, h2Ms] = await timed(() =>
-      handleSmartRead({ path, action: "read_section", section_id: giantId, content_offset: p1.next_content_offset!, session_id: ov.session_id }, sessions),
+      handleSection({ section_id: giantId, content_offset: p1.next_content_offset!, session_id: ov.session_id }, sessions),
     );
     const hops = Math.ceil(p1.remaining_tokens / HOP_BUDGET_TOKENS) + 1;
     metric("该节规模", `${giantNode.token_estimate} token`, `${readFileSync(path, "utf8").length} 字符的文档，正文集中在单个二级节`);
@@ -104,22 +108,22 @@ async function measureOne(key: Key): Promise<void> {
   }
 
   if (key === "prose") {
-    const [ov, ovMs] = await timed(() => handleSmartRead({ path }, sessions));
+    const [ov, ovMs] = await timed(() => handleOutline({ path }, sessions));
     const op = ov.payload as OverviewPayload;
     const docTokens = estimateTokens(readFileSync(path, "utf8"));
-    metric("overview 冷", `${ovMs} ms`, `${ov.mode}｜${docTokens} token 全文`);
+    metric("outline 冷", `${ovMs} ms`, `${ov.mode}｜${docTokens} token 全文`);
     metric("降级 chunk 数", String(op.structure.total_sections), "基线为一段一 chunk");
     metric("响应体 / 全文 token", `${((ov.token_estimate / docTokens) * 100).toFixed(0)}%`, `${ov.token_estimate} vs ${docTokens}｜AC-1 要求 <10%`);
   }
 
   if (key === "wide") {
-    const [ov] = await timed(() => handleSmartRead({ path }, sessions));
+    const [ov] = await timed(() => handleOutline({ path }, sessions));
     const op = ov.payload as OverviewPayload;
     // wire 的 title 带层级前缀（D1 落地后为原文行），归一化后再比对
     const target = flatten(op.structure.tree).find((n) => n.title.replace(/^#+\s*/, "") === "节5");
     if (!target) throw new Error(`未找到目标节「节5」，slug 规则可能已变更`);
     const [rs] = await timed(() =>
-      handleSmartRead({ path, action: "read_section", section_id: target.section_id, session_id: ov.session_id }, sessions),
+      handleSection({ section_id: target.section_id, session_id: ov.session_id }, sessions),
     );
     const rp = rs.payload as SectionPayload;
     metric("读单节响应体", `${rs.token_estimate} token`, `正文仅 ${rp.content.length} 字符｜siblings ${rp.breadcrumb.siblings.length} 条`);

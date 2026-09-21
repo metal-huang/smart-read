@@ -1,7 +1,9 @@
 /**
- * MCP Server 组装（设计 §4）：
- * 使用 low-level Server + 手写 JSON Schema（tools/list 精确暴露 PRD §3.1 契约），
- * 入参用 zod strict 校验——未知参数在协议层拒绝（-32602，设计 §2.2 错误分层）。
+ * MCP Server 组装（设计 §4、PRD §3.1 权威 schema）。
+ *
+ * 四个语义化工具各一份手写 JSON Schema + 一份 zod strict 校验（未知参数 → -32602，设计 §2.2）；
+ * 禁止单工具 + action 枚举路由（AGENTS.md §2.1）。用 low-level Server 而非 McpServer.registerTool：
+ * 后者内部 z.object() 默认静默剥离未知参数，无法实现严格拒绝（设计 §5.6）。
  */
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
@@ -11,91 +13,148 @@ import {
   McpError,
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { handleSmartRead } from "./router.js";
+import { handleOutline, handleSearch, handleSection, handleStatus } from "./router.js";
 import { SessionManager } from "./session/sessionManager.js";
+import type { OutlineArgs, SearchArgs, SectionArgs, StatusArgs, ToolName } from "./types.js";
 
 export const SERVER_INFO = { name: "smart-read-mcp", version: "0.1.0" } as const;
 
-/** PRD §3.1 工具契约（与 zod schema 保持同步） */
-const TOOL_DEFINITION = {
-  name: "smart_read",
-  description:
-    "结构感知的渐进式文档阅读工具。首次调用返回文档大纲与元信息；后续调用按 section_id 逐层下钻获取内容。对无结构文档自动降级为摘要/片段模式。",
-  inputSchema: {
-    type: "object" as const,
+const sessionIdProp = {
+  session_id: {
+    type: "string" as const,
+    description: "可选。不传则由 Server 自动生成并在响应中返回，Agent 后续调用应携带",
+  },
+};
+
+/** 与 zod 校验一一对应的对外契约 */
+const TOOLS: Array<{
+  name: ToolName;
+  description: string;
+  properties: Record<string, unknown>;
+  required: string[];
+  argsSchema: z.ZodTypeAny;
+  handle: (args: unknown, sessions: SessionManager) => Promise<unknown>;
+}> = [
+  {
+    name: "smart_read_outline",
+    description:
+      "返回目标 Markdown 文档的结构化大纲与元信息（章节树、行号范围、token 估算、结构质量评分）。对任何文件的首次调用必先经过本工具；对无结构文档自动降级并说明原因。",
     properties: {
       path: { type: "string", description: "目标 Markdown 文件的绝对路径或相对路径（.md/.markdown）" },
-      action: {
-        type: "string",
-        enum: ["overview", "read_section", "search", "status"],
-        description:
-          "overview=获取/刷新大纲（首次调用或显式请求）；read_section=按 section_id 读取内容，depth 控制展开层级，content_offset 续读截断部分；search=在当前文档内做结构感知搜索；status=查询当前阅读会话状态",
-        default: "overview",
-      },
-      section_id: { type: "string", description: "read_section 时必填。来自 overview 响应中的稳定章节 ID" },
-      depth: {
+      outline_offset: {
         type: "integer",
         description:
-          "read_section 的展开深度。0=仅该节标题下直接内容；1=包含一级子节完整内容；2=包含二级子节。受总 token 预算约束（超预算按文档顺序截断，被截子节在 children 中标注 omitted）。默认 0",
-        default: 0,
+          "可选。大纲续读偏移量。上次响应 structure.truncated=true 时，将 structure.next_outline_offset 原样回传以读取下一窗（与 content_offset 同一套续读契约）",
       },
-      query: { type: "string", description: "search 时必填的关键词或自然语言问题" },
-      session_id: {
-        type: "string",
-        description: "可选。不传则由 Server 自动生成并在响应中返回，Agent 后续调用应携带",
+      ...sessionIdProp,
+    },
+    required: ["path"],
+    argsSchema: z
+      .object({
+        path: z.string().min(1, "path 不能为空"),
+        outline_offset: z.number().int().min(0).optional(),
+        session_id: z.string().optional(),
+      })
+      .strict(),
+    handle: (args, sessions) => handleOutline(args as OutlineArgs, sessions),
+  },
+  {
+    name: "smart_read_section",
+    description:
+      "按大纲返回的稳定 section_id 读取章节内容。depth 控制展开子节层级；内容超预算按文档顺序截断并提供 content_offset 续读；响应自带 breadcrumb 与续读提示。",
+    properties: {
+      section_id: { type: "string", description: "来自 outline 响应中的稳定章节 ID" },
+      depth: {
+        type: "integer",
+        default: 0,
+        description:
+          "展开深度。0=仅该节标题下直接内容；1=包含一级子节完整内容；2=包含二级子节。受总 token 预算约束（超预算按文档顺序截断，被截子节在 children 中标注 omitted）",
       },
       content_offset: {
         type: "integer",
-        description:
-          "可选。续读偏移量。上次 read_section 响应 truncated=true 时，将 next_content_offset 原样回传以读取剩余部分",
+        description: "可选。续读偏移量。上次响应 truncated=true 时，将 next_content_offset 原样回传以读取剩余部分",
       },
+      path: {
+        type: "string",
+        description: "可选。跨文档锚定：显式指定 section_id 所属的文档并将其设为会话焦点；不传则在当前焦点文档内解析（见 PRD §3.1.5）",
+      },
+      ...sessionIdProp,
     },
-    required: ["path"],
+    required: ["section_id"],
+    argsSchema: z
+      .object({
+        section_id: z.string().min(1, "section_id 不能为空"),
+        depth: z.number().int().min(0).max(6).optional(),
+        content_offset: z.number().int().min(0).optional(),
+        path: z.string().optional(),
+        session_id: z.string().optional(),
+      })
+      .strict(),
+    handle: (args, sessions) => handleSection(args as SectionArgs, sessions),
   },
-} as const;
-
-/** 与 TOOL_DEFINITION.inputSchema 同步的 strict 校验（未知参数 → -32602） */
-const ArgsSchema = z
-  .object({
-    path: z.string().min(1, "path 不能为空"),
-    action: z.enum(["overview", "read_section", "search", "status"]).default("overview"),
-    section_id: z.string().optional(),
-    depth: z.number().int().min(0).max(6).optional(),
-    query: z.string().optional(),
-    session_id: z.string().optional(),
-    content_offset: z.number().int().min(0).optional(),
-  })
-  .strict()
-  .superRefine((args, ctx) => {
-    // 按动作的必填参数（PRD §3.1）：缺必填 → 协议层 -32602，而非 in-band
-    if (args.action === "read_section" && args.section_id === undefined) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["section_id"], message: "action=read_section 时 section_id 必填" });
-    }
-    if (args.action === "search" && args.query === undefined) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["query"], message: "action=search 时 query 必填" });
-    }
-  });
+  {
+    name: "smart_read_search",
+    description:
+      "在文档内做结构感知搜索：关键词/自然语言均可，命中结果定位到章节级并带上下文预览。词法三层检索（BM25 + CJK bigram + 模糊兜底），零网络；同义改写召回由 v2 本地语义模型提供。默认搜索范围是会话当前焦点文档，跨文档搜索 v1 不提供。",
+    properties: {
+      query: { type: "string", description: "关键词或自然语言问题" },
+      path: {
+        type: "string",
+        description: "可选。指定则搜索该文档（并设为会话焦点）；不传则搜索当前焦点文档（见 PRD §3.1.5）",
+      },
+      session_id: { type: "string", description: "可选，用于延续会话状态" },
+    },
+    required: ["query"],
+    argsSchema: z
+      .object({
+        query: z.string().min(1, "query 不能为空"),
+        path: z.string().optional(),
+        session_id: z.string().optional(),
+      })
+      .strict(),
+    handle: (args, sessions) => handleSearch(args as SearchArgs, sessions),
+  },
+  {
+    name: "smart_read_status",
+    description:
+      "返回当前阅读会话的状态：已读文档列表、各文档阅读进度（已读章节、焦点位置）、缓存情况。用于 Agent 恢复上下文或盘点阅读轨迹。",
+    properties: {
+      session_id: { type: "string", description: "可选。不传则返回最近会话或提示无会话" },
+    },
+    required: [],
+    argsSchema: z.object({ session_id: z.string().optional() }).strict(),
+    handle: (args, sessions) => Promise.resolve(handleStatus(args as StatusArgs, sessions)),
+  },
+];
 
 export function createSmartReadServer(sessions: SessionManager = new SessionManager()): Server {
   const server = new Server(SERVER_INFO, { capabilities: { tools: {} } });
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [TOOL_DEFINITION],
+    tools: TOOLS.map((t) => ({
+      name: t.name,
+      description: t.description,
+      inputSchema: { type: "object" as const, properties: t.properties, required: t.required },
+    })),
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: rawArgs } = request.params;
-    if (name !== TOOL_DEFINITION.name) {
-      throw new McpError(ErrorCode.InvalidRequest, `未知工具: ${name}（本 Server 仅暴露 smart_read）`);
+    const tool = TOOLS.find((t) => t.name === name);
+    if (!tool) {
+      throw new McpError(
+        ErrorCode.InvalidRequest,
+        `未知工具: ${name}（本 Server 仅暴露 ${TOOLS.map((t) => t.name).join(" / ")}）`,
+      );
     }
-    const parsed = ArgsSchema.safeParse(rawArgs ?? {});
+    const parsed = tool.argsSchema.safeParse(rawArgs ?? {});
     if (!parsed.success) {
       const detail = parsed.error.issues
         .map((issue) => `${issue.path.join(".") || "<root>"}: ${issue.message}`)
         .join("; ");
       throw new McpError(ErrorCode.InvalidParams, `参数校验失败 → ${detail}`);
     }
-    const envelope = await handleSmartRead(parsed.data, sessions);
+    const envelope = await tool.handle(parsed.data, sessions);
     return { content: [{ type: "text", text: JSON.stringify(envelope) }] };
   });
 

@@ -1,9 +1,16 @@
-/** S1–S8 冒烟矩阵（设计 §5.3）：InMemoryTransport 握手 + 全 action 冒烟 + 失败路径。 */
+/**
+ * S1–S8 冒烟矩阵（[M1 设计 §5.3](../../docs/design/20260914_DESIGN_M1骨架.md) +
+ * [M2.5 设计 §9](../../docs/design/20260921_DESIGN_token经济与结构保真修订.md) 反转口径）：
+ * InMemoryTransport 握手 + 四工具 schema 校验 + 失败路径。
+ *
+ * S2 旧口径「恰好 1 个工具 + 7 参数」、S8 旧口径「tools/list 长度 === 1」按裁定 9 反转：
+ * S2 = 各工具独立 schema（必填各不同），S8 = 四工具集精确匹配、无多余工具。
+ */
 import { describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { fileURLToPath } from "node:url";
-import type { Envelope } from "../../src/types.js";
+import type { Envelope, ToolName } from "../../src/types.js";
 import { createSmartReadServer, SERVER_INFO } from "../../src/server.js";
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
@@ -17,13 +24,25 @@ async function setup() {
   return { server, client };
 }
 
-async function callSmartRead(
+async function callTool(
   client: Client,
+  name: ToolName,
   args: Record<string, unknown>,
 ): Promise<Envelope> {
-  const result = await client.callTool({ name: "smart_read", arguments: args });
+  const result = await client.callTool({ name, arguments: args });
   const text = (result.content as Array<{ type: string; text: string }>).find((c) => c.type === "text")!.text;
   return JSON.parse(text) as Envelope;
+}
+
+const outline = (client: Client, args: Record<string, unknown> = {}) =>
+  callTool(client, "smart_read_outline", { path: STRUCTURED, ...args });
+
+/** 协议层错误断言用：返回被捕获的异常而非抛出 */
+async function expectProtocolError(client: Client, name: string, args: Record<string, unknown>, code: number) {
+  const err = await client.callTool({ name, arguments: args }).catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(Error);
+  expect((err as { code?: number }).code).toBe(code);
+  return err as Error;
 }
 
 describe("S1 握手", () => {
@@ -36,19 +55,51 @@ describe("S1 握手", () => {
   });
 });
 
-describe("S2/S8 工具清单", () => {
-  it("恰好 1 个工具 smart_read，schema 契约正确", async () => {
+describe("S2 四工具各自独立 schema（裁定 9 反转旧「1 工具 7 参数」口径）", () => {
+  it("四个工具的 name/required/properties 契约正确", async () => {
     const { client } = await setup();
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(1); // S8 单工具红线
-    const tool = tools[0]!;
-    expect(tool.name).toBe("smart_read");
-    expect(tool.inputSchema.required).toContain("path");
-    const props = Object.keys(tool.inputSchema.properties as object);
-    expect(props).toEqual(
-      expect.arrayContaining(["path", "action", "section_id", "depth", "query", "session_id", "content_offset"]),
+    const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
+
+    const propsOf = (name: string) => Object.keys(byName[name]!.inputSchema.properties as object);
+    const requiredOf = (name: string) => byName[name]!.inputSchema.required as string[];
+
+    expect(requiredOf("smart_read_outline")).toEqual(["path"]);
+    expect(propsOf("smart_read_outline")).toEqual(["path", "outline_offset", "session_id"]);
+
+    expect(requiredOf("smart_read_section")).toEqual(["section_id"]);
+    expect(propsOf("smart_read_section")).toEqual(
+      expect.arrayContaining(["section_id", "depth", "content_offset", "path", "session_id"]),
     );
-    expect(props).toHaveLength(7);
+
+    expect(requiredOf("smart_read_search")).toEqual(["query"]);
+    expect(propsOf("smart_read_search")).toEqual(["query", "path", "session_id"]);
+
+    expect(requiredOf("smart_read_status")).toEqual([]);
+    expect(propsOf("smart_read_status")).toEqual(["session_id"]);
+  });
+
+  it("每个工具都有非空 description 供 Agent 选工具", async () => {
+    const { client } = await setup();
+    const { tools } = await client.listTools();
+    for (const tool of tools) {
+      expect(tool.description).toBeTruthy();
+      expect(tool.description!.length).toBeGreaterThan(30);
+    }
+  });
+});
+
+describe("S8 四工具集红线（裁定 9 反转旧「单工具」红线）", () => {
+  it("tools/list 恰为四个 smart_read_* 工具，无多余、无缺失", async () => {
+    const { client } = await setup();
+    const { tools } = await client.listTools();
+    expect(tools).toHaveLength(4);
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      "smart_read_outline",
+      "smart_read_search",
+      "smart_read_section",
+      "smart_read_status",
+    ]);
   });
 });
 
@@ -57,97 +108,120 @@ describe("S3 未握手调用", () => {
     const server = createSmartReadServer();
     const client = new Client({ name: "test-client", version: "0.0.1" });
     // 不连接，直接调用
-    await expect(client.callTool({ name: "smart_read", arguments: { path: "x.md" } })).rejects.toThrow();
+    await expect(client.callTool({ name: "smart_read_outline", arguments: { path: "x.md" } })).rejects.toThrow();
     void server;
   });
 });
 
-describe("S4/S7 参数校验失败路径", () => {
-  it("path 缺失 → -32602，错误信息含字段名", async () => {
+describe("S4 用法错误 → -32602（各工具按动作必填）", () => {
+  it("outline 缺 path → -32602，错误信息含字段名", async () => {
     const { client } = await setup();
-    const err = await client.callTool({ name: "smart_read", arguments: {} }).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(Error);
-    expect((err as { code?: number }).code).toBe(-32602);
-    expect((err as Error).message).toContain("path");
+    const err = await expectProtocolError(client, "smart_read_outline", {}, -32602);
+    expect(err.message).toContain("path");
   });
 
-  it("action 非法枚举 → -32602", async () => {
+  it("section 缺 section_id → -32602", async () => {
     const { client } = await setup();
-    const err = await client
-      .callTool({ name: "smart_read", arguments: { path: "a.md", action: "download" } })
-      .catch((e: unknown) => e);
-    expect((err as { code?: number }).code).toBe(-32602);
+    const err = await expectProtocolError(client, "smart_read_section", {}, -32602);
+    expect(err.message).toContain("section_id");
   });
 
-  it("未知参数混入 → -32602（strict 模式）", async () => {
+  it("search 缺 query → -32602", async () => {
     const { client } = await setup();
-    const err = await client
-      .callTool({ name: "smart_read", arguments: { path: "a.md", evil_param: 1 } })
-      .catch((e: unknown) => e);
-    expect((err as { code?: number }).code).toBe(-32602);
-    expect((err as Error).message).toContain("evil_param");
+    const err = await expectProtocolError(client, "smart_read_search", {}, -32602);
+    expect(err.message).toContain("query");
   });
 
-  it("未知工具名 → 协议错误", async () => {
+  it("status 无必填参数：空参调用不报校验错", async () => {
     const { client } = await setup();
-    await expect(client.callTool({ name: "get_outline", arguments: { path: "a.md" } })).rejects.toThrow();
+    const envelope = await callTool(client, "smart_read_status", {});
+    expect(envelope.session_id).toMatch(/^sess-[0-9a-f]{12}$/);
+  });
+
+  it("参数类型非法（outline_offset 非整数）→ -32602", async () => {
+    const { client } = await setup();
+    const err = await expectProtocolError(client, "smart_read_outline", { path: "a.md", outline_offset: 1.5 }, -32602);
+    expect(err.message).toContain("outline_offset");
   });
 });
 
-describe("S5/S6 overview 冒烟与会话复用", () => {
-  it("overview 返回合法信封：session_id 生成、hint 含下钻示例", async () => {
+describe("S7 未知参数混入 → -32602（每工具 strict 模式）", () => {
+  for (const name of ["smart_read_outline", "smart_read_section", "smart_read_search", "smart_read_status"]) {
+    it(`${name} 拒绝未知参数`, async () => {
+      const { client } = await setup();
+      const err = await expectProtocolError(client, name, { evil_param: 1 }, -32602);
+      expect(err.message).toContain("evil_param");
+    });
+  }
+
+  it("section 收到 action 参数 → -32602（单工具时代入参不得残留）", async () => {
     const { client } = await setup();
-    const envelope = await callSmartRead(client, { path: STRUCTURED });
+    const err = await expectProtocolError(
+      client,
+      "smart_read_section",
+      { section_id: "s-架构总览", action: "read_section" },
+      -32602,
+    );
+    expect(err.message).toContain("action");
+  });
+});
+
+describe("未知工具名", () => {
+  it("smart_read（旧单工具名）→ 协议错误，提示仅暴露四工具", async () => {
+    const { client } = await setup();
+    const err = await expectProtocolError(client, "smart_read", { path: STRUCTURED, action: "overview" }, -32600);
+    expect(err.message).toContain("smart_read_outline");
+    expect(err.message).toContain("smart_read_status");
+  });
+});
+
+describe("S5/S6 outline 冒烟与会话复用", () => {
+  it("outline 返回合法信封：session_id 生成、mode 字段存在、hint 指向真工具名", async () => {
+    const { client } = await setup();
+    const envelope = await outline(client);
     expect(envelope.session_id).toMatch(/^sess-[0-9a-f]{12}$/);
     expect(envelope.mode).toBe("structured");
     expect(typeof envelope.token_estimate).toBe("number");
     expect(envelope.document_id).toBeTruthy();
     const hints = envelope.next_actions_hint ?? [];
-    expect(hints.some((h) => h.startsWith("read_section(section_id="))).toBe(true);
+    expect(hints.some((h) => h.startsWith("smart_read_section(section_id="))).toBe(true);
+    // PRD §3.2：hint 必须是可被 Agent 直接调用的真工具名，不得残留旧 action 名
+    expect(hints.some((h) => /\bread_section\(/.test(h))).toBe(false);
     const structure = (envelope.payload as { structure: { tree: unknown[] } }).structure;
     expect(structure.tree.length).toBeGreaterThan(0);
   });
 
   it("携带 session_id 复用同一会话", async () => {
     const { client } = await setup();
-    const first = await callSmartRead(client, { path: STRUCTURED });
-    const second = await callSmartRead(client, { path: STRUCTURED, session_id: first.session_id });
+    const first = await outline(client);
+    const second = await outline(client, { session_id: first.session_id });
     expect(second.session_id).toBe(first.session_id);
   });
 
   it("传入未知 session_id → 生成新 id 回传", async () => {
     const { client } = await setup();
-    const envelope = await callSmartRead(client, { path: STRUCTURED, session_id: "sess-deadbeefdead" });
+    const envelope = await outline(client, { session_id: "sess-deadbeefdead" });
     expect(envelope.session_id).not.toBe("sess-deadbeefdead");
     expect(envelope.session_id).toMatch(/^sess-[0-9a-f]{12}$/);
   });
 });
 
-describe("action 冒烟", () => {
-  it("read_section 真实返回节内容；search 返回占位信封且不抛异常", async () => {
+describe("其余三工具冒烟（不抛异常、走 in-band 信封）", () => {
+  it("section 真实返回节内容；search 返回占位信封", async () => {
     const { client } = await setup();
-    const rs = await callSmartRead(client, { path: STRUCTURED, action: "read_section", section_id: "s-架构总览" });
+    const rs = await callTool(client, "smart_read_section", { section_id: "s-架构总览", path: STRUCTURED });
     expect(rs.mode).toBe("structured");
     expect((rs.payload as { content: string }).content).toContain("# 架构总览");
-    const search = await callSmartRead(client, { path: STRUCTURED, action: "search", query: "架构" });
+    const search = await callTool(client, "smart_read_search", { query: "架构", path: STRUCTURED });
     expect(search.mode).toBe("structured");
-  });
-
-  it("read_section 缺 section_id → -32602（按动作必填校验）", async () => {
-    const { client } = await setup();
-    const err = await client
-      .callTool({ name: "smart_read", arguments: { path: STRUCTURED, action: "read_section" } })
-      .catch((e: unknown) => e);
-    expect((err as { code?: number }).code).toBe(-32602);
-    expect((err as Error).message).toContain("section_id");
   });
 
   it("status 返回会话内文档条目", async () => {
     const { client } = await setup();
-    const overview = await callSmartRead(client, { path: STRUCTURED });
-    const status = await callSmartRead(client, { path: STRUCTURED, action: "status", session_id: overview.session_id });
+    const opened = await outline(client);
+    const status = await callTool(client, "smart_read_status", { session_id: opened.session_id });
     const docs = (status.payload as { documents: Array<{ document_id: string }> }).documents;
     expect(docs).toHaveLength(1);
-    expect(docs[0]!.document_id).toBe(overview.document_id);
+    expect(docs[0]!.document_id).toBe(opened.document_id);
   });
 });

@@ -2,7 +2,6 @@
 import { describe, expect, it } from "vitest";
 import { CONFIG } from "../../src/config.js";
 import {
-  LRUCache,
   makeDocumentId,
   SessionManager,
 } from "../../src/session/sessionManager.js";
@@ -12,11 +11,13 @@ function fakeDoc(i: number): DocState {
   return {
     documentId: `doc-${String(i).padStart(2, "0")}`,
     absPath: `/abs/path/doc${i}.md`,
+    title: `doc${i}`,
     mtimeMs: i,
     mode: "structured",
     source: "",
     roots: [],
     index: new Map(),
+    lineStarts: [0],
     readHistory: [],
     lastAccess: Date.now(),
   };

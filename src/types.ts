@@ -1,17 +1,39 @@
 /** 降级等级（PRD §4.1） */
 export type Mode = "structured" | "degraded_summary" | "degraded_chunks" | "plain_text";
 
-export type Action = "overview" | "read_section" | "search" | "status";
+/** 四个语义化工具名（PRD §3.1；AGENTS.md §2.1 禁止增删） */
+export type ToolName =
+  | "smart_read_outline"
+  | "smart_read_section"
+  | "smart_read_search"
+  | "smart_read_status";
 
-/** smart_read 入参（zod strict 校验后的产物） */
-export interface SmartReadArgs {
+/** smart_read_outline 入参（PRD §3.1.1） */
+export interface OutlineArgs {
   path: string;
-  action?: Action;
-  section_id?: string;
-  depth?: number;
-  query?: string;
+  outline_offset?: number;
   session_id?: string;
+}
+
+/** smart_read_section 入参（PRD §3.1.2；path 缺省时解析于会话焦点文档，见 §3.1.5） */
+export interface SectionArgs {
+  section_id: string;
+  depth?: number;
   content_offset?: number;
+  path?: string;
+  session_id?: string;
+}
+
+/** smart_read_search 入参（PRD §3.1.3，M4 交付） */
+export interface SearchArgs {
+  query: string;
+  path?: string;
+  session_id?: string;
+}
+
+/** smart_read_status 入参（PRD §3.1.4） */
+export interface StatusArgs {
+  session_id?: string;
 }
 
 /** 公共响应信封（PRD §3.2） */
@@ -75,6 +97,8 @@ export interface StructureScore {
 export interface DocState {
   documentId: string;
   absPath: string;
+  /** 主题线索：首个根标题纯文本，无标题时取文件名（§3.1.5 失败信封的文档清单要用） */
+  title: string;
   mtimeMs: number;
   mode: Mode;
   modeReason?: string;
@@ -98,4 +122,11 @@ export interface DocSummary {
   mode: Mode;
   read_history: string[];
   current_focus?: string;
+}
+
+/** §3.1.5 规则 3：解析失败时回给 Agent 的会话内文档清单（带 path 重试即可恢复） */
+export interface DocListing {
+  path: string;
+  title: string;
+  document_id: string;
 }

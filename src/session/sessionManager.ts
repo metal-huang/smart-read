@@ -56,6 +56,8 @@ export interface Session {
   createdAt: number;
   lastAccess: number;
   docs: LRUCache<DocState>;
+  /** §3.1.5 规则 2：不带 path 的 section/search 在此文档内解析 */
+  focusDocumentId?: string;
 }
 
 export function newSessionId(): string {
@@ -95,12 +97,27 @@ export class SessionManager {
     return session;
   }
 
+  /** PRD §3.1.4：status 不带 session_id 时回最近访问的会话（无会话则返回 undefined 由调用方兜） */
+  mostRecentSession(): Session | undefined {
+    let best: Session | undefined;
+    for (const [, session] of this.sessions) {
+      if (!best || session.lastAccess > best.lastAccess) best = session;
+    }
+    return best;
+  }
+
   getDoc(session: Session, documentId: string): DocState | undefined {
     return session.docs.get(documentId);
   }
 
   putDoc(session: Session, state: DocState): void {
     session.docs.set(state.documentId, state);
+  }
+
+  /** F2：文件改动后清退旧版本条目（否则白占 LRU 槽，且文档清单/status 出现同路径两条） */
+  deleteDoc(session: Session, documentId: string): void {
+    session.docs.delete(documentId);
+    if (session.focusDocumentId === documentId) session.focusDocumentId = undefined;
   }
 
   /** TTL 惰性清扫：每次请求入口调用，删除超时会话 */
