@@ -6,6 +6,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { CONFIG } from "../config.js";
+import { AccessPolicy } from "../accessPolicy.js";
 import { ParseCache } from "./parseCache.js";
 import type { CacheStats, DocState } from "../types.js";
 
@@ -75,6 +76,13 @@ export class SessionManager {
   private sessions = new Map<string, Session>();
   /** 进程级解析缓存（裁定 2）：跨会话共享，生命周期短于会话 */
   readonly parseCache = new ParseCache();
+  /** G3：访问边界（目录白名单 + 大小上限）。放在这里是因为它和解析缓存同属进程级运行态；
+   * 测试一律显式传 configPath，免得开发者本人的 ~/.smartread/config.json 影响用例。 */
+  readonly policy: AccessPolicy;
+
+  constructor(options: { configPath?: string } = {}) {
+    this.policy = new AccessPolicy(options.configPath);
+  }
 
   /**
    * F1：返回 `{ session, reused }`。调用方传了 id 而 reused=false ⇒ 会话不存在或已过期，

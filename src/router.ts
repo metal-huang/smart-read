@@ -23,6 +23,7 @@ import { makeDocumentId, type Session, SessionManager } from "./session/sessionM
 import { parseCacheKey, parsedWeight } from "./session/parseCache.js";
 import { renderRowTable, type RowColumn } from "./rowTable.js";
 import { parseStructure } from "./pipeline/structureParser.js";
+import { detect } from "./pipeline/formatDetector.js";
 import { buildLineStarts, indexSections } from "./pipeline/sectionIndexer.js";
 import { paginateOutline, renderOutline } from "./pipeline/outlineRender.js";
 import { scoreStructure } from "./pipeline/structureScorer.js";
@@ -140,7 +141,7 @@ type Loaded =
   | { ok: false; envelope: Envelope };
 
 /** 解析一份文档 → 进程级共享的解析产物（设计 §3.2-2：全文 BPE 只在这里付一次） */
-function buildParsedDoc(absPath: string, documentId: string, mtimeMs: number, source: string): ParsedDoc {
+function buildParsedDoc(absPath: string, documentId: string, mtimeMs: number, sizeBytes: number, source: string): ParsedDoc {
   const empty = source.trim().length === 0;
   const parse = parseStructure(source);
   const totalTokens = estimateTokens(source);
@@ -151,6 +152,7 @@ function buildParsedDoc(absPath: string, documentId: string, mtimeMs: number, so
     documentId,
     absPath,
     mtimeMs,
+    sizeBytes,
     title: deriveTitle(indexed.roots, absPath),
     mode,
     modeReason: empty ? "空文件，无可读内容" : indexed.modeReason,
@@ -180,6 +182,16 @@ async function loadDocByPath(
   tool: "smart_read_outline" | "smart_read_section" | "smart_read_search",
 ): Promise<Loaded> {
   const absPath = resolve(rawPath);
+  // G3 白名单先于任何磁盘动作：越界路径连"存在与否"都不去探测
+  const denied = sessions.policy.checkPath(absPath);
+  if (denied) {
+    return { ok: false, envelope: businessFailure(tool, session, denied, [outlineHint("<markdown 文件路径>")]) };
+  }
+  // G1 扩展名闸门同样在 stat 之前：非 Markdown 不必碰文件系统（.env / .py / .pdf 一律 Level 2）
+  const byName = detect(absPath);
+  if (!byName.ok) {
+    return { ok: false, envelope: businessFailure(tool, session, byName.reason, [outlineHint("<markdown 文件路径>")]) };
+  }
   let statResult;
   try {
     statResult = await stat(absPath);
@@ -187,6 +199,18 @@ async function loadDocByPath(
     return {
       ok: false,
       envelope: businessFailure(tool, session, `文件不存在或不可访问: ${absPath}`, [outlineHint("<markdown 文件路径>")]),
+    };
+  }
+  // G2 大小上限：用 stat 的字节数判定，超限**不读入内存**
+  if (statResult.size > sessions.policy.maxFileSizeBytes) {
+    return {
+      ok: false,
+      envelope: businessFailure(
+        tool,
+        session,
+        `文件 ${statResult.size} 字节，超过上限 ${sessions.policy.maxFileSizeBytes} 字节：${absPath}。已拒读（不载入内存）；请拆分成小文件，或在 ${sessions.policy.configPath} 调大 maxFileSizeBytes`,
+        [outlineHint("<更小的 markdown 文件路径>")],
+      ),
     };
   }
 
@@ -202,13 +226,18 @@ async function loadDocByPath(
   } else {
     sessions.parseCache.recordMiss();
     cacheHit = false;
-    let source: string;
+    let bytes: Buffer;
     try {
-      source = await readFile(absPath, "utf8");
+      bytes = await readFile(absPath);
     } catch {
       return { ok: false, envelope: businessFailure(tool, session, `文件读取失败: ${absPath}`, [outlineHint(absPath)]) };
     }
-    parsed = buildParsedDoc(absPath, documentId, statResult.mtimeMs, source);
+    // G1 魔数嗅探 + BOM 剥离（BOM 留着会让首行标题变成 "\uFEFF# 标题"，D 组保真与文档头识别一起破）
+    const sniffed = detect(absPath, bytes);
+    if (!sniffed.ok) {
+      return { ok: false, envelope: businessFailure(tool, session, sniffed.reason, [outlineHint("<markdown 文件路径>")]) };
+    }
+    parsed = buildParsedDoc(absPath, documentId, statResult.mtimeMs, statResult.size, bytes.toString("utf8").replace(/^\uFEFF/, ""));
     sessions.parseCache.put(cacheKey, parsed);
   }
 
@@ -296,7 +325,7 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
     file_meta: {
       path: p.absPath,
       format: "markdown",
-      size_bytes: p.source.length, // 字节数 M3 接 stat.size 精确化；utf8 下此处为字符数
+      size_bytes: p.sizeBytes, // stat 的真实字节数（此前用 source.length 是字符数，中文文档会偏小）
       total_tokens_estimate: totalTokens,
       token_estimate_method: tokenEstimateMethod(),
       // 文档头常含 description/tags，是 Agent 判断相关性的免费线索（设计 §6.1 可选增量）

@@ -137,6 +137,8 @@ export interface ParsedDoc {
   documentId: string;
   absPath: string;
   mtimeMs: number;
+  /** 磁盘字节数（来自 stat，与 source.length 的字符数不同源）：file_meta.size_bytes 用它 */
+  sizeBytes: number;
   /** 主题线索：首个根标题原文行去井号，无标题时取文件名（§3.1.5 失败信封的文档清单要用） */
   title: string;
   mode: Mode;

@@ -1,0 +1,128 @@
+/**
+ * 访问边界（设计 M2.5 §7.3 G2/G3，裁定 5）：目录白名单与单文件大小上限。
+ *
+ * 控制载体是**配置文件**（`~/.smartread/config.json`）而非环境变量——产品主人明确排除环境变量，
+ * 且遥测开关（裁定 13）与它同载体。无配置文件 = 全放行（个人使用零摩擦）。
+ *
+ * 失效方向（2026-09-22 产品主人裁定）：**安全项 fail-closed，便利项回退默认**。
+ * 配置文件一旦存在却读不出来（JSON 语法错、类型错、编码坏），就无法判断白名单到底有没被设过，
+ * 此时一律拒绝读取并说明原因——白名单是用户显式划下的安全边界，静默失效比报错危险；
+ * 未来 M3 的便利字段（telemetry 等）解读失败只回退默认，不牵连读取。
+ */
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { CONFIG } from "./config.js";
+
+export interface UserConfig {
+  allowedDirs?: string[];
+  maxFileSizeBytes?: number;
+}
+
+/** 配置文件默认位置（测试一律显式传 configPath，避免读到开发者本人的家目录配置） */
+export function defaultConfigPath(): string {
+  return join(homedir(), ".smartread", "config.json");
+}
+
+/**
+ * 目标路径的"真实身份"：逐段回退到最近的已存在祖先做 realpath，再把尾段接回。
+ * 待读文件可能尚未创建（写场景 v1 没有，但路径解析不能因此崩），符号链接逃逸也在这一步被拆掉。
+ */
+function canonicalize(input: string): string {
+  const abs = resolve(input);
+  const missing: string[] = [];
+  let cur = abs;
+  for (;;) {
+    try {
+      const real = realpathSync(cur);
+      return missing.length > 0 ? resolve(real, ...missing.reverse()) : real;
+    } catch {
+      const parent = dirname(cur);
+      if (parent === cur) return abs; // 一路向上都解析不了（盘根/不存在卷），按原样判
+      missing.push(basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+/** Windows 大小写不敏感且正反斜杠混用，比对前统一小写；POSIX 只统一分隔符由 path.relative 负责 */
+function matchKey(p: string): string {
+  return process.platform === "win32" ? p.toLowerCase() : p;
+}
+
+function isWithin(dir: string, target: string): boolean {
+  const rel = relative(matchKey(dir), matchKey(target));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+export class AccessPolicy {
+  /** null = 未设白名单（全放行） */
+  private allowedDirs: string[] | null = null;
+  maxFileSizeBytes: number = CONFIG.maxFileSizeBytes;
+  /** 有值即 fail-closed：所有路径都拒，并带回原因 */
+  private configError: string | undefined;
+  readonly configPath: string;
+
+  constructor(configPath: string = defaultConfigPath()) {
+    this.configPath = configPath;
+    this.load();
+  }
+
+  /** 返回拒绝原因；undefined = 放行 */
+  checkPath(absPath: string): string | undefined {
+    if (this.configError) {
+      return `配置文件无法解读，已按 fail-closed 拒绝读取（安全边界不静默失效）：${this.configPath} — ${this.configError}。修好或删除该文件即恢复。`;
+    }
+    if (!this.allowedDirs) return undefined;
+    const target = canonicalize(absPath);
+    if (this.allowedDirs.some((dir) => isWithin(dir, target))) return undefined;
+    return `路径越出白名单：${absPath}（解析符号链接后 ${target}）。白名单见 ${this.configPath} 的 allowedDirs；如确需读取请把它加入白名单，或改用原生 Read/Grep 工具`;
+  }
+
+  private load(): void {
+    if (!existsSync(this.configPath)) return; // 无配置文件 ⇒ 全放行（默认零摩擦）
+    let raw: string;
+    try {
+      raw = readFileSync(this.configPath, "utf8");
+    } catch (err) {
+      this.configError = `读取失败（${(err as Error).name}）`;
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      this.configError = `JSON 语法错（${(err as Error).message}）`;
+      return;
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      this.configError = "顶层不是对象";
+      return;
+    }
+    const applied = this.applySecurityFields(parsed as Record<string, unknown>);
+    if (applied) this.configError = applied;
+  }
+
+  /**
+   * 只校验安全字段：未知字段一律忽略（M3 的 telemetry 等由各自的读取方解读并负责回退默认）。
+   * 返回错误原因即视为安全字段不可信 ⇒ 上层 fail-closed。
+   */
+  private applySecurityFields(obj: Record<string, unknown>): string | undefined {
+    if ("allowedDirs" in obj) {
+      const dirs = obj.allowedDirs;
+      if (!Array.isArray(dirs) || dirs.some((d) => typeof d !== "string" || d.trim().length === 0)) {
+        return "allowedDirs 必须是字符串数组";
+      }
+      // 空数组是"有意收紧到零目录"而不是"没配置"，保持字面语义
+      this.allowedDirs = (dirs as string[]).map((d) => canonicalize(d));
+    }
+    if ("maxFileSizeBytes" in obj) {
+      const limit = obj.maxFileSizeBytes;
+      if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1) {
+        return "maxFileSizeBytes 必须是正整数";
+      }
+      this.maxFileSizeBytes = limit;
+    }
+    return undefined;
+  }
+}

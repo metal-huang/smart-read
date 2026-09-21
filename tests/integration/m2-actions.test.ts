@@ -4,12 +4,13 @@
  */
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Envelope, OutlineEntry, ToolName } from "../../src/types.js";
 import { createSmartReadServer } from "../../src/server.js";
+import { SessionManager } from "../../src/session/sessionManager.js";
 import { estimateHeuristic, estimateTokens } from "../../src/tokenEstimator.js";
 import { CONFIG } from "../../src/config.js";
 import { outlineEntries, parseCsv } from "../helpers/csv.js";
@@ -27,9 +28,21 @@ const MANY_DOC = `${TMP}many-sections.md`;
 const PROSE_DOC = `${TMP}prose-long.md`;
 /** 含单个超预算巨型段落的无标题散文：超大块独占一组 + 续读闭环的载体（设计 §5.2-2） */
 const HUGE_PROSE_DOC = `${TMP}prose-huge-block.md`;
+/** 超过大小上限的文档（G2 的用例载体，配 1KB 上限的配置使用） */
+const OVERSIZE_DOC = `${TMP}oversize.md`;
+/** BOM 用码点构造，免得源码里藏一个看不见的字符 */
+const BOM = String.fromCharCode(0xfeff);
 
-async function setup() {
-  const server = createSmartReadServer();
+/** 写一份临时配置文件供 G3 用例使用（AccessPolicy 的载体） */
+function writeConfig(name: string, body: string): string {
+  const p = `${TMP}${name}.json`;
+  writeFileSync(p, body, "utf8");
+  return p;
+}
+
+async function setup(manager?: SessionManager) {
+  // 默认给一个不存在的配置文件路径：用例绝不能受开发者本人的 ~/.smartread/config.json 影响
+  const server = createSmartReadServer(manager ?? new SessionManager({ configPath: join(TMP, "absent-config.json") }));
   const client = new Client({ name: "test-client", version: "0.0.1" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
@@ -177,6 +190,16 @@ beforeAll(() => {
   const many: string[] = ["# 手册\n"];
   for (let i = 0; i < 80; i++) many.push(`## 节${i}\n\n第 ${i} 节的正文。\n`);
   writeFileSync(MANY_DOC, many.join("\n"), "utf8");
+
+  // G 组（设计 §7.3）：曾经的越权读取面——非 Markdown、二进制伪装 .md、超限大小
+  writeFileSync(`${TMP}tool.py`, "def leak():\n    return 'sk-should-never-be-read'\n", "utf8");
+  writeFileSync(`${TMP}secret.env`, "API_KEY=sk-should-never-be-read\n", "utf8");
+  writeFileSync(`${TMP}report.pdf`, "%PDF-1.4\n%\xE2\xE3\xCF\xD3\nstream\n", "binary");
+  writeFileSync(OVERSIZE_DOC, `# 超限文档\n\n${"正文内容若干。".repeat(400)}\n`, "utf8");
+  writeFileSync(`${TMP}bom.md`, `${BOM}# BOM 开头的标题
+
+正文。
+`, "utf8");
 
   // 设计 §5.2：60 个中等段落的纯散文（段落数即根级块数，用于比对分组后的 chunk 数量级）
   writeFileSync(
@@ -696,5 +719,57 @@ describe("§3.1.5 跨工具文档解析三规则（裁定 10）", () => {
     const st = await status(client);
     expect(st.session_id).toBe(opened.session_id);
     expect((st.payload as { documents: unknown[] }).documents).toHaveLength(1);
+  });
+});
+
+describe("§7.3 G 组安全边界（M2 之前任意文件皆可读）", () => {
+  it("G1：非 Markdown、二进制伪装 .md 全部 Level 2 拒绝且不抛异常，内容不外泄", async () => {
+    const { client } = await setup();
+    for (const p of [`${TMP}tool.py`, `${TMP}secret.env`, `${TMP}report.pdf`, `${FIXTURES}binary-as-md.md`]) {
+      const e = await outline(client, p);
+      expect(e.mode).toBe("plain_text");
+      expect(e.mode_reason).toBeTruthy();
+      expect(e.payload).toBeNull();
+      expect(JSON.stringify(e)).not.toContain("sk-should-never-be-read"); // 密钥原文一个字节都不出去
+    }
+  });
+
+  it("G2：超过大小上限即拒（原因含实际上限），调高上限后同一文件可读", async () => {
+    const strict = await setup(new SessionManager({ configPath: writeConfig("cap-1k", JSON.stringify({ maxFileSizeBytes: 1024 })) }));
+    const denied = await outline(strict.client, OVERSIZE_DOC);
+    expect(denied.mode).toBe("plain_text");
+    expect(denied.mode_reason).toContain("超过上限 1024 字节");
+    const loose = await setup(new SessionManager({ configPath: writeConfig("cap-big", JSON.stringify({ maxFileSizeBytes: 10_000_000 })) }));
+    expect((await outline(loose.client, OVERSIZE_DOC)).mode).toBe("structured");
+  });
+
+  it("G3：白名单生效后目录外一律业务失败；没有配置文件时全放行", async () => {
+    const inside = `${TMP}bom.md`;
+    const outside = `${FIXTURES}structured-3-levels.md`;
+    const w = await setup(new SessionManager({ configPath: writeConfig("allow-tmp", JSON.stringify({ allowedDirs: [TMP] })) }));
+    expect((await outline(w.client, inside)).mode).toBe("structured");
+    const denied = await outline(w.client, outside);
+    expect(denied.mode).toBe("plain_text");
+    expect(denied.mode_reason).toContain("越出白名单");
+    expect(denied.mode_reason).toContain(outside); // G4 裁定：本地进程不脱敏路径，绝对路径是有用的排障信息
+    const open = await setup(); // 默认无配置文件
+    expect((await outline(open.client, outside)).mode).toBe("structured");
+  });
+
+  it("G3 失效方向：配置文件损坏 ⇒ 安全项 fail-closed，连正常文档也拒读", async () => {
+    const broken = writeConfig("broken", `{ "allowedDirs": [`);
+    const { client } = await setup(new SessionManager({ configPath: broken }));
+    const e = await outline(client, BIG_DOC);
+    expect(e.mode).toBe("plain_text");
+    expect(e.mode_reason).toContain("fail-closed");
+    expect(e.mode_reason).toContain(broken);
+  });
+
+  it("BOM 不污染标题保真与行号（D 组保真的连带面）", async () => {
+    const { client } = await setup();
+    const e = await outline(client, `${TMP}bom.md`);
+    const entries = outlineEntries(structureOf(e));
+    expect(entries[0]!.title).toBe("# BOM 开头的标题");
+    expect(entries[0]!.line_range[0]).toBe(1);
   });
 });

@@ -211,6 +211,8 @@ paginate(呈现序列, 预算, 偏移)  →  本窗交付 + 续读偏移  ← �
 3. **目录白名单**（裁定 5 已拍板：做，默认关）：**控制载体用配置文件而非环境变量**（产品主人明确排除环境变量）——配置 `allowedDirs` 后越界路径返回业务失败信封，无配置 = 全放行（个人使用零摩擦）；路径比对前先 `realpath` 解析以防符号链接逃逸。配置文件细则（发现规则、解析失败的处理、Windows 大小写与正反斜杠归一化）定稿记 IMPL。
 4. **驳回**错误信息路径脱敏：本地进程、调用方即文件所有者，`mode_reason` 带绝对路径是有用的排障信息。
 
+**落地（G1–G3，2026-09-22）**：`src/pipeline/formatDetector.ts`（G1，M1 §4.2 冻结签名的实现——`firstBytes` 形参改为可选，因为 F6 之后缓存命中路径根本不读文件，而"能进缓存"的条目在写入时已过嗅探）+ `src/accessPolicy.ts`（G2/G3，配置文件载体与路径归一）。三项对当前实现有连带影响，按事实记档：① G 组闸门挂在装载路径最前（白名单在 `stat` 之前，越界路径连存在性都不探测）；② 失败仍走 in-band Level 2 信封，协议层不抛异常；③ 顺带把 `file_meta.size_bytes` 从"字符数"改成 stat 的真实字节数（原为 M3 待办）。配置文件细则、默认值与测试面见 [IMPL G 组](../tech/impl/20260922_IMPL_M2.5G组安全边界.md)。
+
 ---
 
 ## 8. H 组：交付与守卫
@@ -306,7 +308,7 @@ paginate(呈现序列, 预算, 偏移)  →  本窗交付 + 续读偏移  ← �
 
 **执行顺序建议**：先落第 0 步四工具改造（裁定 9 + 10 是接口层地基，其余全部叠在其上；bench 迁移同批做掉以保住基线）→ H2/H3 补齐性能守卫断言（H5 骨架已落）→ A/B/C（每组改完立刻 `npm run bench:perf` 对照 §1 基线验证收益）→ 最后 D/E/F/G。
 
-**进度**：第 0 步四工具改造、A 组 token 账本、B 组大纲预算与翻页、C 组（C1 schema 经济化 + C2 降级分段）、D 组结构保真、E 组导航元数据收敛、F 组会话与缓存语义已落地（2026-09-21 / 09-22），实现裁定与实测收益见 [IMPL 第 0 步](../tech/impl/20260921_IMPL_M2.5第0步四工具改造.md) / [IMPL A 组](../tech/impl/20260921_IMPL_M2.5A组token账本改造.md) / [IMPL B 组](../tech/impl/20260921_IMPL_M2.5B组大纲预算与翻页.md) / [IMPL C 组](../tech/impl/20260921_IMPL_M2.5C组schema经济化与降级分段.md) / [IMPL D 组](../tech/impl/20260922_IMPL_M2.5D组结构保真.md) / [IMPL E 组](../tech/impl/20260922_IMPL_M2.5E组导航元数据收敛.md) / [IMPL F 组](../tech/impl/20260922_IMPL_M2.5F组会话与缓存语义.md)；G 组起待开工。⚠ A 组换了词表（o200k→cl100k），§1 的 token 绝对值自此不可直接对比，比例类指标看趋势；B 组把 `structure.tree` 改为扁平呈现序列（破坏性 wire 变更），裁定细则见 §4.2-9；D 组把 `title` 改为原文标题行逐字保真（闭合井号等瑕疵随之出现），消费侧比对须先剥 `#` 前缀；E 组把 `breadcrumb.siblings` 换成 `prev`/`next`/`siblings_total`（破坏性 wire 变更，v0.1.0 未发布故不留兼容层）；F 组把解析产物提为进程级共享并令命中即零 IO，内部结构 `DocState` 拆成 `ParsedDoc` + 会话轨迹（仅内部类型，wire 只有 status 增字段）。
+**进度**：第 0 步四工具改造、A 组 token 账本、B 组大纲预算与翻页、C 组（C1 schema 经济化 + C2 降级分段）、D 组结构保真、E 组导航元数据收敛、F 组会话与缓存语义、G 组安全边界已落地（2026-09-21 / 09-22），实现裁定与实测收益见 [IMPL 第 0 步](../tech/impl/20260921_IMPL_M2.5第0步四工具改造.md) / [IMPL A 组](../tech/impl/20260921_IMPL_M2.5A组token账本改造.md) / [IMPL B 组](../tech/impl/20260921_IMPL_M2.5B组大纲预算与翻页.md) / [IMPL C 组](../tech/impl/20260921_IMPL_M2.5C组schema经济化与降级分段.md) / [IMPL D 组](../tech/impl/20260922_IMPL_M2.5D组结构保真.md) / [IMPL E 组](../tech/impl/20260922_IMPL_M2.5E组导航元数据收敛.md) / [IMPL F 组](../tech/impl/20260922_IMPL_M2.5F组会话与缓存语义.md) / [IMPL G 组](../tech/impl/20260922_IMPL_M2.5G组安全边界.md)；仅剩 H3 性能守卫待收尾（H1 CI 去留由门禁方案另行裁定，本文暂不改动其范围描述）。⚠ A 组换了词表（o200k→cl100k），§1 的 token 绝对值自此不可直接对比，比例类指标看趋势；B 组把 `structure.tree` 改为扁平呈现序列（破坏性 wire 变更），裁定细则见 §4.2-9；D 组把 `title` 改为原文标题行逐字保真（闭合井号等瑕疵随之出现），消费侧比对须先剥 `#` 前缀；E 组把 `breadcrumb.siblings` 换成 `prev`/`next`/`siblings_total`（破坏性 wire 变更，v0.1.0 未发布故不留兼容层）；F 组把解析产物提为进程级共享并令命中即零 IO，内部结构 `DocState` 拆成 `ParsedDoc` + 会话轨迹（仅内部类型，wire 只有 status 增字段）。
 
 **换会话必读**：本节 + §10 裁定表（含 §10.1）是 M2.5/M3/M4 的完整任务来源；实现期定稿的数值与细则一律记 `docs/tech/impl/`（IMPL），本设计文档不钉易腐值。
 

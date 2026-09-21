@@ -21,6 +21,7 @@ function fakeDoc(i: number): DocState {
       documentId,
       absPath: `/abs/path/doc${i}.md`,
       mtimeMs: i,
+      sizeBytes: 10,
       title: `doc${i}`,
       mode: "structured",
       source: "",

@@ -19,6 +19,7 @@ function fakeParsed(absPath: string, mtimeMs: number, weightBytes = 1024): Parse
     documentId,
     absPath,
     mtimeMs,
+    sizeBytes: 10,
     title: absPath,
     mode: "structured",
     source: "",

@@ -1,0 +1,116 @@
+/**
+ * 访问边界单测（设计 M2.5 §7.3 G2/G3 + 裁定 5）：配置文件载体、安全项 fail-closed /
+ * 便利项回退、realpath 防符号链接逃逸、Windows 大小写与分隔符归一。
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { CONFIG } from "../../src/config.js";
+import { AccessPolicy } from "../../src/accessPolicy.js";
+
+const TMP = resolve(fileURLToPath(new URL("../.tmp/policy/", import.meta.url)));
+const ALLOWED = join(TMP, "allowed");
+const OUTSIDE = join(TMP, "outside");
+const CONF = (name: string, body: string): string => {
+  mkdirSync(TMP, { recursive: true });
+  const p = join(TMP, `${name}.json`);
+  writeFileSync(p, body, "utf8");
+  return p;
+};
+
+beforeAll(() => {
+  rmSync(TMP, { recursive: true, force: true });
+  mkdirSync(ALLOWED, { recursive: true });
+  mkdirSync(OUTSIDE, { recursive: true });
+});
+afterAll(() => rmSync(TMP, { recursive: true, force: true }));
+
+describe("G3 配置文件发现", () => {
+  it("无配置文件 ⇒ 全放行，大小上限取代码内默认", () => {
+    const p = new AccessPolicy(join(TMP, "does-not-exist.json"));
+    expect(p.checkPath("/any/where/doc.md")).toBeUndefined();
+    expect(p.checkPath(OUTSIDE + "/x.md")).toBeUndefined();
+    expect(p.maxFileSizeBytes).toBe(CONFIG.maxFileSizeBytes);
+  });
+
+  it("配置里没写 allowedDirs 也仍是全放行（只调大小上限是合法用法）", () => {
+    const p = new AccessPolicy(CONF("size-only", JSON.stringify({ maxFileSizeBytes: 1234 })));
+    expect(p.checkPath("/anywhere.md")).toBeUndefined();
+    expect(p.maxFileSizeBytes).toBe(1234);
+  });
+});
+
+describe("G3 白名单生效", () => {
+  const p = new AccessPolicy(CONF("allow", JSON.stringify({ allowedDirs: [ALLOWED] })));
+
+  it("白名单内放行、外部拒绝且原因带 realpath 后的路径与配置文件位置", () => {
+    expect(p.checkPath(join(ALLOWED, "a.md"))).toBeUndefined();
+    const denied = p.checkPath(join(OUTSIDE, "b.md"));
+    expect(denied).toBeDefined();
+    expect(denied).toContain("越出白名单");
+    expect(denied).toContain(p.configPath);
+  });
+
+  it("空数组是「收紧到零目录」而非「没配置」", () => {
+    const none = new AccessPolicy(CONF("empty-allow", JSON.stringify({ allowedDirs: [] })));
+    expect(none.checkPath(join(ALLOWED, "a.md"))).toContain("越出白名单");
+  });
+
+  it("嵌套子目录在允许范围内；`..` 回退不能越界", () => {
+    const nested = new AccessPolicy(CONF("allow-nested", JSON.stringify({ allowedDirs: [ALLOWED] })));
+    expect(nested.checkPath(join(ALLOWED, "deep", "sub", "x.md"))).toBeUndefined();
+    expect(nested.checkPath(join(ALLOWED, "..", "outside", "x.md"))).toContain("越出白名单");
+  });
+
+  /** Windows 非管理员且未开开发者模式时建不出符号链接：显式跳过，不伪装通过 */
+  const canLink = (() => {
+    try {
+      symlinkSync(OUTSIDE, join(ALLOWED, "probe-target"), "junction");
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+
+  it.runIf(canLink)("符号链接逃逸被 realpath 拆穿", () => {
+    const linkDir = join(ALLOWED, "link-out");
+    symlinkSync(OUTSIDE, linkDir, "junction");
+    expect(p.checkPath(join(linkDir, "secret.md"))).toContain("越出白名单");
+  });
+
+  it("路径写法变体（大小写 / 正反斜杠 / 冗余分隔符）不放过也不误拒", () => {
+    const variants = [join(ALLOWED, "a.md"), join(ALLOWED, "", "a.md"), resolve(ALLOWED, "./a.md")];
+    for (const v of variants) expect(p.checkPath(v)).toBeUndefined();
+    if (process.platform === "win32") {
+      expect(p.checkPath(join(ALLOWED.toUpperCase(), "A.MD"))).toBeUndefined();
+    }
+  });
+});
+
+describe("失效方向：安全项 fail-closed，便利项回退", () => {
+  it("JSON 语法错 ⇒ 任何路径都被拒，原因点名配置文件与 fail-closed", () => {
+    const p = new AccessPolicy(CONF("broken", `{ "allowedDirs": [`));
+    const denied = p.checkPath("/anything.md");
+    expect(denied).toContain("无法解读");
+    expect(denied).toContain("fail-closed");
+    expect(denied).toContain(p.configPath);
+  });
+
+  it.each([
+    ["顶层不是对象", "[1,2,3]"],
+    ["allowedDirs 类型错", '{"allowedDirs": "/tmp"}'],
+    ["allowedDirs 含空串", '{"allowedDirs": ["  "]}'],
+    ["大小上限非正整数", '{"maxFileSizeBytes": 0}'],
+    ["大小上限是字符串", '{"maxFileSizeBytes": "10MB"}'],
+  ])("安全字段异常 ⇒ fail-closed：%s", (_label, body) => {
+    const p = new AccessPolicy(CONF(`bad-${Math.random().toString(36).slice(2, 8)}`, body));
+    expect(p.checkPath("/anything.md")).toContain("无法解读");
+  });
+
+  it("未知字段（如 M3 的 telemetry）不解读也不牵连读取", () => {
+    const p = new AccessPolicy(CONF("future", JSON.stringify({ telemetry: { enabled: true }, whatever: [1, 2] })));
+    expect(p.checkPath("/anything.md")).toBeUndefined();
+    expect(p.maxFileSizeBytes).toBe(CONFIG.maxFileSizeBytes);
+  });
+});
