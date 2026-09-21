@@ -10,7 +10,7 @@
  */
 import { CONFIG } from "../config.js";
 import { estimateHeuristic } from "../tokenEstimator.js";
-import type { IndexedNode, OutlineEntry, RenderedOutline, StructureScore } from "../types.js";
+import type { IndexedNode, OutlineEntry, Presentation, RenderedOutline, StructureScore } from "../types.js";
 
 export type { OutlineEntry, Presentation, RenderedOutline } from "../types.js";
 
@@ -34,36 +34,51 @@ function toEntry(node: IndexedNode): OutlineEntry {
 }
 
 /**
- * 折叠 + 展开为呈现序列。
+ * 折叠 + 档位 + preview 策略，产出呈现序列。
  * @param degraded 降级模式的段落组列表本身就是平铺形态（设计 §5.2-5）
+ * @param totalTokens 全文精确 token，用于判断"导航是否比正文还贵"（裁定 12③）
  */
 export function renderOutline(
   roots: IndexedNode[],
   score: StructureScore | undefined,
   degraded: boolean,
+  totalTokens: number,
 ): RenderedOutline {
   const totalEntries = countNodes(roots);
   const keepLevels = !degraded && score !== undefined && score.score < CONFIG.strategyHintThresholds[0]
     ? CONFIG.outlineFoldKeepLevels
     : null;
 
-  const entries: OutlineEntry[] = [];
+  const full: OutlineEntry[] = [];
   const walk = (nodes: IndexedNode[], depth: number): void => {
     for (const node of nodes) {
       if (keepLevels !== null && depth > keepLevels) return; // 整棵子树不呈现，由父节点 children_count 表意
-      entries.push(toEntry(node));
+      full.push(toEntry(node));
       walk(node.children, depth + 1);
     }
   };
   walk(roots, 1);
 
-  const folded = keepLevels !== null && entries.length < totalEntries;
+  const folded = keepLevels !== null && full.length < totalEntries;
+  // compact 档由密度触发，与评分无关：wide 型"结构好但导航贵"（评分 1.0 却要为 13 字符正文背 2158 token）
+  // 也必须瘦身。判据用满配成本，否则降档后自我豁免。
+  const fullCost = full.reduce((sum, e) => sum + estimateHeuristic(JSON.stringify(e)), 0);
+  const compact = !degraded && !folded && totalTokens > 0 && fullCost > totalTokens * CONFIG.outlineCompactOverheadRatio;
+  const form: Presentation["form"] = degraded || folded ? "flattened" : compact ? "compact" : "tree";
+  const previewCap = compact ? CONFIG.compactPreviewChars : CONFIG.overviewPreviewChars;
+  const entries = full.map((e) => ({
+    ...e,
+    // 内部节点的 preview 无导航价值（子节标题本身就是线索），一律不给（裁定 12②）
+    summary_preview: e.children_count > 0 ? "" : e.summary_preview.slice(0, previewCap),
+  }));
+
   return {
     entries,
     totalEntries,
     presentation: {
-      form: degraded || folded ? "flattened" : "tree",
+      form,
       folded_below_level: folded ? keepLevels : null,
+      encoding: totalEntries >= CONFIG.rowTableMinRows ? "rows" : "json",
     },
   };
 }

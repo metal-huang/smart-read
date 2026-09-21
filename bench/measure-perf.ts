@@ -25,6 +25,8 @@ import { handleOutline, handleSection } from "../src/router.js";
 import { SessionManager } from "../src/session/sessionManager.js";
 import { CONFIG } from "../src/config.js";
 import type { Envelope, OutlineEntry } from "../src/types.js";
+// 度量台与测试共用同一个"消费方视角"读取器：产品只写行式不读行式，读回来自谁就得由谁验
+import { outlineEntries } from "../tests/helpers/csv.js";
 
 const CORPUS = fileURLToPath(new URL("./corpus/", import.meta.url));
 const SELF = fileURLToPath(import.meta.url);
@@ -45,8 +47,9 @@ interface OutlinePayload {
     total_sections: number;
     truncated: boolean;
     next_outline_offset: number | null;
-    presentation: { form: string; folded_below_level: number | null };
-    tree: OutlineEntry[];
+    presentation: { form: string; folded_below_level: number | null; encoding: "rows" | "json" };
+    /** OutlineEntry[] 或行式 CSV 文本 */
+    tree: unknown;
   };
 }
 
@@ -68,8 +71,10 @@ function metric(name: string, value: string, note = ""): void {
 /**
  * 响应体精确 token：信封字段 `token_estimate` 自 A 组起走启发式估算（设计 §3.2-3），
  * 度量台要看"这份大纲到底多大"必须自己精确编码一遍——基准是离线指标，允许付全量编码成本。
+ * 大纲自 C 组起可能是行式文本，故按载体分别编码（把 CSV 再 JSON.stringify 一遍会虚高）。
  */
 const bodyTokens = (payload: unknown): number => estimateTokens(JSON.stringify(payload));
+const wireTokens = (tree: unknown): number => estimateTokens(typeof tree === "string" ? tree : JSON.stringify(tree));
 
 async function timed<T>(fn: () => Promise<T>): Promise<[T, number]> {
   const t = Date.now();
@@ -77,24 +82,26 @@ async function timed<T>(fn: () => Promise<T>): Promise<[T, number]> {
   return [r, Date.now() - t];
 }
 
-/** 翻完整个大纲呈现序列（B 组翻页契约），返回条目与窗数——度量"完整地图"的真实代价 */
+/** 翻完整个大纲呈现序列（B 组翻页契约），返回条目、窗数与**实际线上载体**的 token 合计 */
 async function pageOutline(sessions: SessionManager, path: string, sessionId: string) {
   const entries: OutlineEntry[] = [];
   let offset: number | undefined = undefined;
   let windows = 0;
   let form = "";
+  let wire = 0;
   for (;;) {
     const structure = structureOf(
       await handleOutline({ path, session_id: sessionId, ...(offset === undefined ? {} : { outline_offset: offset }) }, sessions),
     );
-    entries.push(...structure.tree);
+    entries.push(...outlineEntries(structure));
+    wire += wireTokens(structure.tree);
     form = structure.presentation.form;
     windows++;
     if (!structure.truncated) break;
     offset = structure.next_outline_offset!;
     if (windows > 500) throw new Error("大纲翻页未收敛");
   }
-  return { entries, windows, form };
+  return { entries, windows, form, wire };
 }
 
 async function measureOne(key: Key): Promise<void> {
@@ -113,12 +120,11 @@ async function measureOne(key: Key): Promise<void> {
     const docTokens = (hot.payload as OutlinePayload).file_meta.total_tokens_estimate;
     metric("outline 冷（服务启动后首次调用）", `${coldMs} ms`, `全文 ${docTokens} token / ${cs.total_sections} 节，含编码器构建与 JIT 冷启动`);
     metric("outline 热（解析已缓存）", `${hotMs} ms`, "全文 token、呈现序列与响应体编码均不在请求路径上");
-    const firstBody = bodyTokens(hs);
-    metric("响应体 / 全文 token（首窗）", `${((firstBody / docTokens) * 100).toFixed(1)}%`, `${firstBody} vs ${docTokens}｜离线精确编码｜AC-1 要求 <10%`);
+    const firstBody = wireTokens(hs.tree);
+    metric("响应体 / 全文 token（首窗）", `${((firstBody / docTokens) * 100).toFixed(1)}%`, `${firstBody} vs ${docTokens}｜大纲载体精确编码｜AC-1 要求 <10%`);
     const full = await pageOutline(sessions, path, cold.session_id);
-    const fullBody = bodyTokens(full.entries);
-    metric("└ 完整大纲 / 全文 token", `${((fullBody / docTokens) * 100).toFixed(1)}%`, `${fullBody} token 分 ${full.windows} 窗交付（presentation=${full.form}）`);
-    metric("└ 首窗条目数", String(hs.tree.length), `预算 ${CONFIG.overviewTokenBudget} 启发式单位/窗，序列共 ${full.entries.length} 条`);
+    metric("└ 完整大纲 / 全文 token", `${((full.wire / docTokens) * 100).toFixed(1)}%`, `${full.wire} token 分 ${full.windows} 窗交付（presentation=${full.form}）`);
+    metric("└ 首窗条目数", String(outlineEntries(hs).length), `预算 ${CONFIG.overviewTokenBudget} 启发式单位/窗，序列共 ${full.entries.length} 条`);
   }
 
   if (key === "giant") {
@@ -145,10 +151,10 @@ async function measureOne(key: Key): Promise<void> {
     const docTokens = estimateTokens(readFileSync(path, "utf8"));
     metric("outline 冷", `${ovMs} ms`, `${ov.mode}｜${docTokens} token 全文`);
     metric("降级 chunk 数", String(os.total_sections), "基线为一段一 chunk（合并封组属 C 组）");
-    const proseBody = bodyTokens(os);
-    metric("响应体 / 全文 token（首窗）", `${((proseBody / docTokens) * 100).toFixed(0)}%`, `${proseBody} vs ${docTokens}｜离线精确编码｜AC-1 要求 <10%`);
+    const proseBody = wireTokens(os.tree);
+    metric("响应体 / 全文 token（首窗）", `${((proseBody / docTokens) * 100).toFixed(0)}%`, `${proseBody} vs ${docTokens}｜大纲载体精确编码｜AC-1 要求 <10%`);
     const full = await pageOutline(sessions, path, ov.session_id);
-    metric("└ 完整列表 / 全文 token", `${((bodyTokens(full.entries) / docTokens) * 100).toFixed(0)}%`, `${full.entries.length} 条分 ${full.windows} 窗（presentation=${full.form}）`);
+    metric("└ 完整列表 / 全文 token", `${((full.wire / docTokens) * 100).toFixed(0)}%`, `${full.entries.length} 条分 ${full.windows} 窗（presentation=${full.form}）`);
   }
 
   if (key === "wide") {

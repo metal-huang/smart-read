@@ -120,7 +120,19 @@ paginate(呈现序列, 预算, 偏移)  →  本窗交付 + 续读偏移  ← �
 
 ---
 
+### 4.3 裁定 12（大纲 schema 经济化）落地补充（C 组，2026-09-21）
+
+- **载体两式**：`presentation.encoding ∈ {rows, json}`。整表条目 ≥ `rowTableMinRows`(20) → `structure.tree` 为 CSV 行式文本（首行表头，列序即 schema）；不足则同字段 JSON 数组。载体按**整表规模**判定而非按窗，否则末页会突然换形态，Agent 要同时处理两种解析路径。
+- **列序**：`section_id,title,level,children_count,line_start,line_end,tokens,preview`。转义按 RFC 4180（含 `,` `"` CR LF 时整字段加引号、内部引号翻倍），转义用例进 fuzz 矩阵——标题是用户内容，必须假设它脏（含逗号/引号/换行/emoji）。
+- **与裁定 12① 的偏差（有意，需记档）**：①要求"树形负载去掉 `level`"，其前提是负载嵌套（位置即层级）。B 组已把呈现序列扁平化，`level` 因此成为**唯一的层级载体**，删不掉——行式里它是一列，正等价于裁定 12④ 设想的 `depth` 列。裁定 12① 的真实目标（砍逐条重复的 JSON 键名税）由行式编码达成，手段随形态调整。
+- **`preview` 策略（②）**：内部节点（`children_count > 0`）一律不给；叶子给，满配 `overviewPreviewChars`，`compact` 档缩到 `compactPreviewChars`。
+- **`compact` 档触发（③）**：`满配条目启发式成本 > 全文精确 token × outlineCompactOverheadRatio`。**判据用满配成本计算**，否则降档后成本变低会自我豁免、档位抖动。与评分无关——wide 型"结构好但导航贵"同样必须降档。
+- **status 清单 / M4 search 结果**共用 `renderRowTable`；v1 内会话文档数上限 10 < 20，故 status 实际恒为 JSON，本轮只接大纲一处，M4 的 search 结果作为第二个消费者接入。
+- **度量口径连带修正**：行式之后"响应体 token"必须按载体编码（把 CSV 再 `JSON.stringify` 一遍会虚高），`bench/measure-perf.ts` 的 `wireTokens()` 即该口径。
+
 ## 5. C 组：降级分段粒度
+
+
 
 ### 5.1 问题
 

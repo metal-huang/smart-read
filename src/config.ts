@@ -16,6 +16,12 @@ export const CONFIG = {
   /** 结构质量落入"稀疏档"时，大纲只呈现前 N 层嵌套（更深层以 children_count 汇总，裁定 3） */
   outlineFoldKeepLevels: 2,
   overviewPreviewChars: 80,
+  /** 紧凑档（compact）下叶子节点 preview 的字符上限（裁定 12②：preview 随节点密度缩水） */
+  compactPreviewChars: 30,
+  /** 大纲满配成本 ÷ 全文 token 超此比例 → 降为 compact 档（裁定 12③：wide 型"结构好但导航贵"也须瘦身） */
+  outlineCompactOverheadRatio: 0.5,
+  /** 表格型负载达到此行数改行式 CSV 编码，以下保持 JSON（裁定 12④） */
+  rowTableMinRows: 20,
   searchContextChars: 200,
   /** 结构质量评分权重（M2，设计 §5.4A） */
   scoreWeights: { headingDensity: 0.35, cohesion: 0.35, dispersion: 0.2, paragraphLen: 0.1 },

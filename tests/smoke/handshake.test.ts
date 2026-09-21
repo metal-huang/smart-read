@@ -12,6 +12,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { fileURLToPath } from "node:url";
 import type { Envelope, ToolName } from "../../src/types.js";
 import { createSmartReadServer, SERVER_INFO } from "../../src/server.js";
+import { outlineEntries } from "../helpers/csv.js";
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
 const STRUCTURED = `${FIXTURES}structured-3-levels.md`;
@@ -187,8 +188,8 @@ describe("S5/S6 outline 冒烟与会话复用", () => {
     expect(hints.some((h) => h.startsWith("smart_read_section(section_id="))).toBe(true);
     // PRD §3.2：hint 必须是可被 Agent 直接调用的真工具名，不得残留旧 action 名
     expect(hints.some((h) => /\bread_section\(/.test(h))).toBe(false);
-    const structure = (envelope.payload as { structure: { tree: unknown[] } }).structure;
-    expect(structure.tree.length).toBeGreaterThan(0);
+    const structure = (envelope.payload as { structure: { tree: unknown; presentation: { encoding: "rows" | "json" } } }).structure;
+    expect(outlineEntries(structure).length).toBeGreaterThan(0);
   });
 
   it("携带 session_id 复用同一会话", async () => {

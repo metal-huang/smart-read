@@ -5,23 +5,15 @@ import { describe, expect, it } from "vitest";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
 import { indexSections } from "../../src/pipeline/sectionIndexer.js";
 import { paginateOutline, renderOutline } from "../../src/pipeline/outlineRender.js";
-import { estimateHeuristic } from "../../src/tokenEstimator.js";
+import { estimateHeuristic, estimateTokens } from "../../src/tokenEstimator.js";
 import { CONFIG } from "../../src/config.js";
 import type { StructureScore } from "../../src/types.js";
 
-const DEEP = `# A
-a 直接内容。
-## A1
-a1 内容。
-### A11
-a11 内容。
-#### A111
-a111 内容。
-## A2
-a2 内容。
-# B
-b 内容。
-`;
+/** 每节都带足够正文：全文 token 撑得住大纲成本比，档位稳在 tree，折叠与翻页才是本用例的变量 */
+const BODY = "\n正文若干段，用来把全文规模撑住，免得大纲成本比触发瘦身档位。\n\n".repeat(10);
+const DEEP = `# A${BODY}## A1${BODY}### A11${BODY}#### A111${BODY}## A2${BODY}# B${BODY}`;
+/** 同一棵标题树、正文削到一行：大纲成本必然贵过正文 → compact 档 */
+const THIN = "# A\n\na\n\n## A1\n\na1\n\n### A11\n\na11\n\n#### A111\n\nx\n\n## A2\n\na2\n\n# B\n\nb\n";
 
 const GOOD: StructureScore = { score: 0.8, metrics: { heading_density: 3, avg_paragraph_tokens: 40, lexical_cohesion: 0.2, top_term_dispersion: 0.4 }, strategy_hint: "结构良好" };
 const POOR: StructureScore = { ...GOOD, score: 0.2 };
@@ -29,11 +21,13 @@ const POOR: StructureScore = { ...GOOD, score: 0.2 };
 const rootsOf = (src: string) => indexSections(parseStructure(src)).roots;
 const cost = (entries: ReturnType<typeof renderOutline>["entries"]): number =>
   entries.reduce((sum, e) => sum + estimateHeuristic(JSON.stringify(e)), 0);
+const renderDeep = (score: StructureScore | undefined = GOOD) =>
+  renderOutline(rootsOf(DEEP), score, false, estimateTokens(DEEP));
 
 describe("render：折叠是纯变换", () => {
   it("高分 → 完整树按文档序展开（前序），form=tree 且条目数=节数", () => {
-    const rendered = renderOutline(rootsOf(DEEP), GOOD, false);
-    expect(rendered.presentation).toEqual({ form: "tree", folded_below_level: null });
+    const rendered = renderOutline(rootsOf(DEEP), GOOD, false, estimateTokens(DEEP));
+    expect(rendered.presentation).toEqual({ form: "tree", folded_below_level: null, encoding: "json" });
     expect(rendered.entries.map((e) => e.section_id)).toEqual([
       "s-a", "s-a--a1", "s-a--a1--a11", "s-a--a1--a11--a111", "s-a--a2", "s-b",
     ]);
@@ -41,8 +35,12 @@ describe("render：折叠是纯变换", () => {
   });
 
   it("低分 → 只呈现前 N 层，父节点保留 children_count，form=flattened", () => {
-    const rendered = renderOutline(rootsOf(DEEP), POOR, false);
-    expect(rendered.presentation).toEqual({ form: "flattened", folded_below_level: CONFIG.outlineFoldKeepLevels });
+    const rendered = renderOutline(rootsOf(DEEP), POOR, false, estimateTokens(DEEP));
+    expect(rendered.presentation).toEqual({
+      form: "flattened",
+      folded_below_level: CONFIG.outlineFoldKeepLevels,
+      encoding: "json",
+    });
     expect(rendered.entries.map((e) => e.section_id)).toEqual(["s-a", "s-a--a1", "s-a--a2", "s-b"]);
     expect(rendered.entries.length).toBeLessThan(rendered.totalEntries);
     expect(rendered.entries[0]!.children_count).toBe(2); // A 的两个子节仍在计数里，只是不呈现
@@ -52,23 +50,61 @@ describe("render：折叠是纯变换", () => {
 
   it("同输入两次渲染序列全等（无状态、不改文档）", () => {
     const roots = rootsOf(DEEP);
-    expect(renderOutline(roots, POOR, false).entries).toEqual(renderOutline(roots, POOR, false).entries);
+    const tokens = estimateTokens(DEEP);
+    expect(renderOutline(roots, POOR, false, tokens).entries).toEqual(renderOutline(roots, POOR, false, tokens).entries);
   });
 
   it("降级段落组列表即 flattened，且没有折叠线", () => {
-    const rendered = renderOutline(rootsOf("第一段。\n\n第二段。\n"), POOR, true);
-    expect(rendered.presentation).toEqual({ form: "flattened", folded_below_level: null });
+    const src = "第一段内容。\n\n第二段内容。\n";
+    const rendered = renderOutline(rootsOf(src), POOR, true, estimateTokens(src));
+    expect(rendered.presentation).toEqual({ form: "flattened", folded_below_level: null, encoding: "json" });
     expect(rendered.entries.length).toBeGreaterThan(0);
   });
 
   it("低分但本就浅于折叠线 → 无条目被丢，form 仍为 tree（form 说真话）", () => {
-    const rendered = renderOutline(rootsOf("# 甲\n\n内容。\n\n## 乙\n\n内容。\n"), POOR, false);
-    expect(rendered.presentation).toEqual({ form: "tree", folded_below_level: null });
+    const src = "# 甲\n\n内容。\n\n## 乙\n\n内容。\n";
+    const rendered = renderOutline(rootsOf(src), POOR, false, estimateTokens(src));
+    expect(rendered.presentation.folded_below_level).toBeNull();
+    expect(rendered.presentation.form).not.toBe("flattened");
+  });
+});
+
+describe("render：schema 经济化档位（裁定 12②③）", () => {
+  it("内部节点不给 preview，叶子给（preview 自适应）", () => {
+    const rendered = renderDeep();
+    const internal = rendered.entries.filter((e) => e.children_count > 0);
+    const leaves = rendered.entries.filter((e) => e.children_count === 0);
+    expect(internal.length).toBeGreaterThan(0);
+    expect(leaves.length).toBeGreaterThan(0);
+    expect(internal.every((e) => e.summary_preview === "")).toBe(true);
+    expect(leaves.every((e) => e.summary_preview.length > 0)).toBe(true);
+  });
+
+  it("导航成本压过正文 → 降 compact 档，叶子 preview 缩水到 compactPreviewChars", () => {
+    // 同一棵标题树，正文从"厚"变"薄"：薄正文里大纲就是比领土贵（wide 型同理，与评分无关）
+    const thin = renderOutline(rootsOf(THIN), GOOD, false, estimateTokens(THIN));
+    expect(thin.presentation.form).toBe("compact");
+    expect(thin.entries.every((e) => e.summary_preview.length <= CONFIG.compactPreviewChars)).toBe(true);
+    expect(cost(thin.entries)).toBeGreaterThan(estimateTokens(THIN) * CONFIG.outlineCompactOverheadRatio);
+    const thick = renderDeep();
+    expect(thick.presentation.form).toBe("tree");
+    expect(cost(thick.entries)).toBeLessThanOrEqual(estimateTokens(DEEP) * CONFIG.outlineCompactOverheadRatio);
+  });
+
+  it("整表条目达阈值 → encoding=rows；不足则 json", () => {
+    const many = ["# 根\n"];
+    for (let i = 0; i < CONFIG.rowTableMinRows; i++) many.push(`## 节${i}\n\n正文${i}。\n`);
+    const src = many.join("\n");
+    const big = renderOutline(rootsOf(src), GOOD, false, estimateTokens(src));
+    expect(big.presentation.encoding).toBe("rows");
+    expect(big.totalEntries).toBeGreaterThanOrEqual(CONFIG.rowTableMinRows);
+    const small = renderOutline(rootsOf("# 甲\n\n内容。\n\n## 乙\n\n内容。\n"), GOOD, false, 100);
+    expect(small.presentation.encoding).toBe("json");
   });
 });
 
 describe("paginate：序列上的确定性窗口", () => {
-  const all = renderOutline(rootsOf(DEEP), GOOD, false).entries;
+  const all = renderOutline(rootsOf(DEEP), GOOD, false, estimateTokens(DEEP)).entries;
 
   it("首窗成本 ≤ 预算（首条独占超预算时仍交付，保证续读前进）", () => {
     const window = paginateOutline(all, CONFIG.overviewTokenBudget, 0);
@@ -97,7 +133,7 @@ describe("paginate：序列上的确定性窗口", () => {
   });
 
   it("偏移即折叠后序列的序位：窗口边界不因压平而错位（裁定 11 守卫）", () => {
-    const folded = renderOutline(rootsOf(DEEP), POOR, false).entries;
+    const folded = renderOutline(rootsOf(DEEP), POOR, false, estimateTokens(DEEP)).entries;
     const w = paginateOutline(folded, CONFIG.overviewTokenBudget, 1);
     expect(w.entries[0]!.section_id).toBe(folded[1]!.section_id);
     expect(w.next_outline_offset).toBeNull(); // 折叠后序列很短，一窗装得下

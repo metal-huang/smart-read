@@ -20,6 +20,7 @@ import {
   unfoldHint,
 } from "./envelope.js";
 import { makeDocumentId, type Session, SessionManager } from "./session/sessionManager.js";
+import { renderRowTable, type RowColumn } from "./rowTable.js";
 import { parseStructure } from "./pipeline/structureParser.js";
 import { buildLineStarts, indexSections } from "./pipeline/sectionIndexer.js";
 import { paginateOutline, renderOutline } from "./pipeline/outlineRender.js";
@@ -33,6 +34,7 @@ import type {
   Envelope,
   IndexedNode,
   OutlineArgs,
+  OutlineEntry,
   SearchArgs,
   SectionArgs,
   StatusArgs,
@@ -51,6 +53,18 @@ function maxTreeDepth(nodes: IndexedNode[]): number {
   walk(nodes, 1);
   return max;
 }
+
+/** 大纲条目的行式列序（encoding=rows 时即 CSV 表头；列序即 schema，裁定 12④） */
+const OUTLINE_COLUMNS: RowColumn<OutlineEntry>[] = [
+  { header: "section_id", get: (e) => e.section_id },
+  { header: "title", get: (e) => e.title },
+  { header: "level", get: (e) => e.level },
+  { header: "children_count", get: (e) => e.children_count },
+  { header: "line_start", get: (e) => e.line_range[0] },
+  { header: "line_end", get: (e) => e.line_range[1] },
+  { header: "tokens", get: (e) => e.token_estimate },
+  { header: "preview", get: (e) => e.summary_preview },
+];
 
 /** 主题线索：首个根标题纯文本（剥 "# " 前缀），无标题时用文件名——降级也不丢"这是在讲什么" */
 function deriveTitle(roots: IndexedNode[], absPath: string): string {
@@ -168,7 +182,7 @@ async function loadDocByPath(
     lineStarts: buildLineStarts(source),
     score,
     // 折叠后的呈现序列随文档版本缓存：翻页请求因此只付窗口成本（设计 §4.2-6）
-    outline: renderOutline(indexed.roots, score, mode === "degraded_summary"),
+    outline: renderOutline(indexed.roots, score, mode === "degraded_summary", totalTokens),
     readHistory: [],
     lastAccess: Date.now(),
   };
@@ -221,6 +235,7 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
   const offset = args.outline_offset ?? 0;
   const window = paginateOutline(rendered.entries, CONFIG.overviewTokenBudget, offset);
   const beyondEnd = rendered.entries.length > 0 && offset >= rendered.entries.length;
+  const table = renderRowTable(window.entries, OUTLINE_COLUMNS, rendered.entries.length);
 
   const totalSections = rendered.totalEntries;
   const totalTokens = doc.totalTokens;
@@ -242,7 +257,7 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
       truncated: window.truncated,
       next_outline_offset: window.next_outline_offset,
       presentation: rendered.presentation,
-      tree: window.entries,
+      tree: table.value,
     },
     // 降级模式必带：伪目录不能把"这是在讲什么"弄丢（裁定 4）
     doc_meta: degraded || doc.mode === "plain_text" ? { title: doc.title } : undefined,

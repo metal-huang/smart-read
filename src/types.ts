@@ -88,10 +88,12 @@ export interface OutlineEntry {
 }
 
 export interface Presentation {
-  /** tree = 序列未丢任何条目；flattened = 有折叠或因降级而平铺 */
-  form: "tree" | "flattened";
+  /** tree = 满配且未丢条目；compact = 导航成本压过正文、条目瘦身呈现；flattened = 有折叠或降级平铺 */
+  form: "tree" | "compact" | "flattened";
   /** 折叠线（嵌套深度，根为 1）：深度大于它的条目不进序列；null = 未折叠 */
   folded_below_level: number | null;
+  /** 条目载体：rows = CSV 行式文本（表头行在首），json = 对象数组（裁定 12④） */
+  encoding: "rows" | "json";
 }
 
 /** renderOutline 的产物：折叠后的呈现序列（派生数据，随 DocState 缓存） */

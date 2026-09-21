@@ -12,6 +12,7 @@ import type { Envelope, OutlineEntry, ToolName } from "../../src/types.js";
 import { createSmartReadServer } from "../../src/server.js";
 import { estimateHeuristic, estimateTokens } from "../../src/tokenEstimator.js";
 import { CONFIG } from "../../src/config.js";
+import { outlineEntries, parseCsv } from "../helpers/csv.js";
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
 const TMP = fileURLToPath(new URL("../.tmp/", import.meta.url));
@@ -19,6 +20,9 @@ const BIG_DOC = `${TMP}big-doc.md`;
 const DUP_A = `${TMP}dup-a.md`;
 const DUP_B = `${TMP}dup-b.md`;
 const DEEP_RAMBLING = `${TMP}deep-rambling.md`;
+const HOSTILE_DOC = `${TMP}hostile-titles.md`;
+/** 大纲必然超一窗的文档（翻页契约的用例载体）：BIG_DOC 经 C 组瘦身后单窗即装得下，不适合验翻页 */
+const MANY_DOC = `${TMP}many-sections.md`;
 
 async function setup() {
   const server = createSmartReadServer();
@@ -48,8 +52,9 @@ interface OutlinePayload {
     max_depth: number;
     truncated: boolean;
     next_outline_offset: number | null;
-    presentation: { form: "tree" | "flattened"; folded_below_level: number | null };
-    tree: OutlineEntry[];
+    presentation: { form: "tree" | "compact" | "flattened"; folded_below_level: number | null; encoding: "rows" | "json" };
+    /** OutlineEntry[] 或行式 CSV 文本，由 presentation.encoding 区分 */
+    tree: unknown;
   };
   doc_meta?: { title: string };
   structure_quality?: { score: number; strategy_hint: string };
@@ -70,15 +75,15 @@ async function collectOutline(client: Client, path: string) {
   const firstEnvelope = await outline(client, path);
   const session = firstEnvelope.session_id;
   let structure = structureOf(firstEnvelope);
-  const firstWindow = structure.tree;
-  const entries = [...structure.tree];
+  const firstWindow = outlineEntries(structure);
+  const entries = [...firstWindow];
   let windows = 1;
   while (structure.truncated) {
     if (++windows > 400) throw new Error("大纲翻页未收敛");
     structure = structureOf(await outline(client, path, { session_id: session, outline_offset: structure.next_outline_offset! }));
-    entries.push(...structure.tree);
+    entries.push(...outlineEntries(structure));
   }
-  return { firstEnvelope, session, windows, entries, firstWindow, firstTruncated: firstWindow.length < entries.length };
+  return { firstEnvelope, session, windows, entries, firstWindow, firstTruncated: entries.length > firstWindow.length };
 }
 
 // 伪随机词表拼句：每句内容随 seed 变化，避免 BPE 对重复文本高度压缩导致 token 数虚低
@@ -151,6 +156,18 @@ beforeAll(() => {
     for (let j = 1; j <= 2; j++) deep.push(`### ${name}篇${i}${j}\n\n${rambling()}\n`);
   }
   writeFileSync(DEEP_RAMBLING, deep.join("\n"), "utf8");
+
+  // 裁定 12④ 的转义面：条目数过阈值走行式，脏标题（逗号/引号）必须往返无损
+  const hostile: string[] = ["# 脏标题合集\n"];
+  for (let i = 0; i < 24; i++) {
+    const title = ['含,逗号', '含"双引号"', '含"引号"与,逗号混杂', `普通节${i}`][i % 4]!;
+    hostile.push(`## ${title}\n\n第 ${i} 节的内容说明。\n`);
+  }
+  writeFileSync(HOSTILE_DOC, hostile.join("\n"), "utf8");
+
+  const many: string[] = ["# 手册\n"];
+  for (let i = 0; i < 80; i++) many.push(`## 节${i}\n\n第 ${i} 节的正文。\n`);
+  writeFileSync(MANY_DOC, many.join("\n"), "utf8");
 });
 
 afterAll(() => {
@@ -253,9 +270,9 @@ describe("AC-1 结构文档全流程", () => {
 });
 
 describe("AC-1 附：大纲预算与翻页（M2.5 B 组，裁定 7/11）", () => {
-  it("首窗成本 ≤ overviewTokenBudget；超预算时 truncated + next_outline_offset 且可续读", async () => {
+  it("首窗成本 ≤ overviewTokenBudget，超预算时 truncated + next_outline_offset 且可续读", async () => {
     const { client } = await setup();
-    const { firstWindow, firstTruncated, entries } = await collectOutline(client, BIG_DOC);
+    const { firstWindow, firstTruncated, entries } = await collectOutline(client, MANY_DOC);
     expect(entries.length).toBeGreaterThan(firstWindow.length); // 本文档必须真的需要翻页
     expect(firstTruncated).toBe(true);
     expect(windowCost(firstWindow)).toBeLessThanOrEqual(CONFIG.overviewTokenBudget);
@@ -263,23 +280,32 @@ describe("AC-1 附：大纲预算与翻页（M2.5 B 组，裁定 7/11）", () =>
 
   it("各窗拼接 = 完整呈现序列（不重、不漏、不错序）", async () => {
     const { client } = await setup();
-    const { session, entries, windows } = await collectOutline(client, BIG_DOC);
-    const opened = await outline(client, BIG_DOC, { session_id: session });
-    const structure = structureOf(opened);
+    const { session, entries, windows } = await collectOutline(client, MANY_DOC);
+    const structure = structureOf(await outline(client, MANY_DOC, { session_id: session }));
     expect(structure.total_sections).toBe(entries.length);
     expect(windows).toBeGreaterThan(1);
     // 序位连续：第 i 条的序位就是 i，翻页偏移即此序位
     const ids = entries.map((e) => e.section_id);
     expect(new Set(ids).size).toBe(ids.length);
-    const second = structureOf(await outline(client, BIG_DOC, { session_id: session, outline_offset: 1 }));
-    expect(second.tree[0]!.section_id).toBe(ids[1]);
+    const second = structureOf(await outline(client, MANY_DOC, { session_id: session, outline_offset: 1 }));
+    expect(outlineEntries(second)[0]!.section_id).toBe(ids[1]);
   });
 
-  it("高分文档呈现序列即完整大纲树（form=tree 与条目数一致）", async () => {
+  it("大纲瘦身后，2 万 token 级文档一窗装得下（C 组经济化的直接效果）", async () => {
+    const { client } = await setup();
+    const { entries, windows } = await collectOutline(client, BIG_DOC);
+    expect(windows).toBe(1);
+    const structure = structureOf(await outline(client, BIG_DOC));
+    expect(structure.truncated).toBe(false);
+    expect(structure.next_outline_offset).toBeNull();
+    expect(entries).toHaveLength(structure.total_sections);
+  });
+
+  it("高分文档不折叠：呈现序列即完整大纲（条目数与节数一致）", async () => {
     const { client } = await setup();
     const { session, entries } = await collectOutline(client, BIG_DOC);
     const st = structureOf(await outline(client, BIG_DOC, { session_id: session }));
-    expect(st.presentation.form).toBe("tree");
+    expect(st.presentation.form).not.toBe("flattened");
     expect(st.presentation.folded_below_level).toBeNull();
     expect(entries).toHaveLength(st.total_sections);
   });
@@ -289,7 +315,7 @@ describe("AC-1 附：大纲预算与翻页（M2.5 B 组，裁定 7/11）", () =>
     const { session, entries } = await collectOutline(client, BIG_DOC);
     const beyond = await outline(client, BIG_DOC, { session_id: session, outline_offset: entries.length + 5 });
     const st = structureOf(beyond);
-    expect(st.tree).toHaveLength(0);
+    expect(outlineEntries(st)).toHaveLength(0);
     expect(st.truncated).toBe(false);
     expect(st.next_outline_offset).toBeNull();
     expect(beyond.notices?.join()).toContain("超出呈现序列长度");
@@ -303,13 +329,51 @@ describe("AC-1 附：大纲预算与翻页（M2.5 B 组，裁定 7/11）", () =>
     expect(payload.structure_quality!.score).toBeLessThan(CONFIG.strategyHintThresholds[0]);
     expect(st.presentation.form).toBe("flattened");
     expect(st.presentation.folded_below_level).toBe(CONFIG.outlineFoldKeepLevels);
-    expect(st.total_sections).toBeGreaterThan(st.tree.length); // 确实有内容被折叠掉
-    expect(st.tree.some((e) => e.level >= 3)).toBe(false); // 三级及更深不进序列
+    expect(st.total_sections).toBeGreaterThan(outlineEntries(st).length); // 确实有内容被折叠掉
+    expect(outlineEntries(st).some((e) => e.level >= 3)).toBe(false); // 三级及更深不进序列
     // 折叠不移除访问路径：带 children_count 的节点可直接下钻展开
-    const parent = st.tree.find((e) => e.children_count > 0)!;
+    const parent = outlineEntries(st).find((e) => e.children_count > 0)!;
     const expanded = await section(client, parent.section_id, { depth: 1, session_id: opened.session_id });
     const children = (expanded.payload as { children: Array<{ section_id: string }> }).children;
     expect(children.length).toBe(parent.children_count);
+  });
+});
+
+describe("C 组：行式编码与 schema 经济化（裁定 12）", () => {
+  it("行式负载自带表头，列序即 schema", async () => {
+    const { client } = await setup();
+    const st = structureOf(await outline(client, BIG_DOC));
+    expect(st.presentation.encoding).toBe("rows");
+    expect(parseCsv(st.tree as string)[0]).toEqual([
+      "section_id", "title", "level", "children_count", "line_start", "line_end", "tokens", "preview",
+    ]);
+  });
+
+  it("脏标题（逗号/引号混杂）经行式编码往返无损，且仍可据 section_id 直接下钻", async () => {
+    const { client } = await setup();
+    const { session, entries } = await collectOutline(client, HOSTILE_DOC);
+    expect(entries.length).toBeGreaterThanOrEqual(CONFIG.rowTableMinRows); // 必须真的走了行式
+    const dirty = entries.filter((e) => e.title.includes(",") || e.title.includes('"'));
+    expect(dirty.length).toBeGreaterThan(0);
+    for (const entry of dirty) {
+      // title 前缀的井号级仍带 D1 已知偏差（多一个 #），故比对文本部分——D 组修好后此断言仍成立
+      const titleText = entry.title.replace(/^#+\s*/, "");
+      const rs = await section(client, entry.section_id, { session_id: session });
+      expect((rs.payload as { content: string }).content).toContain(titleText);
+    }
+    // 转义没把行列打乱：条目数与节数一致，每条都带合法 id
+    expect(entries).toHaveLength(structureOf(await outline(client, HOSTILE_DOC, { session_id: session })).total_sections);
+    expect(entries.every((e) => /^s-/.test(e.section_id) && Number.isFinite(e.line_range[0]))).toBe(true);
+  });
+
+  it("内部节点不给 preview、叶子给（preview 自适应，砍掉无导航价值的重复内容）", async () => {
+    const { client } = await setup();
+    const { entries } = await collectOutline(client, BIG_DOC);
+    const internal = entries.filter((e) => e.children_count > 0);
+    const leaves = entries.filter((e) => e.children_count === 0);
+    expect(internal.length).toBeGreaterThan(0);
+    expect(internal.every((e) => e.summary_preview === "")).toBe(true);
+    expect(leaves.every((e) => e.summary_preview.length > 0)).toBe(true);
   });
 });
 
@@ -391,8 +455,8 @@ describe("§3.1.5 跨工具文档解析三规则（裁定 10）", () => {
     const { client } = await setup();
     const a = await outline(client, DUP_A);
     const b = await outline(client, DUP_B);
-    const idA = structureOf(a).tree[0]!.section_id;
-    const idB = structureOf(b).tree[0]!.section_id;
+    const idA = outlineEntries(structureOf(a))[0]!.section_id;
+    const idB = outlineEntries(structureOf(b))[0]!.section_id;
     // id 字面量相同（内容寻址、不含文档信息），故唯一性必须是二元组
     expect(idA).toBe(idB);
     expect(a.document_id).not.toBe(b.document_id);
@@ -407,7 +471,7 @@ describe("§3.1.5 跨工具文档解析三规则（裁定 10）", () => {
     const { client } = await setup();
     const a = await outline(client, DUP_A);
     const session = a.session_id;
-    const id = structureOf(a).tree[0]!.section_id;
+    const id = outlineEntries(structureOf(a))[0]!.section_id;
 
     // 焦点 = A
     expect((await section(client, id, { session_id: session })).document_id).toBe(a.document_id);
