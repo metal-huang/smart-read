@@ -7,18 +7,22 @@
  */
 import { readFile, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
+import { CONFIG } from "./config.js";
 import {
   makeEnvelope,
   outlineHint,
   outlineHints,
+  outlineOffsetHint,
   searchHint,
   sectionHint,
   sectionOffsetHint,
   statusHint,
+  unfoldHint,
 } from "./envelope.js";
 import { makeDocumentId, type Session, SessionManager } from "./session/sessionManager.js";
 import { parseStructure } from "./pipeline/structureParser.js";
 import { buildLineStarts, indexSections } from "./pipeline/sectionIndexer.js";
+import { paginateOutline, renderOutline } from "./pipeline/outlineRender.js";
 import { scoreStructure } from "./pipeline/structureScorer.js";
 import { readSection } from "./pipeline/sectionReader.js";
 import { estimateTokens, tokenEstimateMethod } from "./tokenEstimator.js";
@@ -35,43 +39,7 @@ import type {
   ToolName,
 } from "./types.js";
 
-/** 大纲树节点的 wire 格式（PRD §3.3；与内部 SectionNode 的 camelCase 区分） */
-export interface SectionWire {
-  section_id: string;
-  title: string;
-  level: number;
-  line_range: [number, number];
-  token_estimate: number;
-  summary_preview: string;
-  children_count: number;
-  children: SectionWire[];
-}
-
-function toWire(node: IndexedNode): SectionWire {
-  return {
-    section_id: node.id,
-    title: node.title,
-    level: node.level,
-    line_range: node.lineRange,
-    token_estimate: node.tokenEstimate,
-    summary_preview: node.preview,
-    children_count: node.children.length,
-    children: node.children.map(toWire),
-  };
-}
-
-function countSections(nodes: IndexedNode[]): number {
-  let n = 0;
-  const walk = (list: IndexedNode[]): void => {
-    for (const node of list) {
-      n++;
-      walk(node.children);
-    }
-  };
-  walk(nodes);
-  return n;
-}
-
+/** 嵌套深度（根为 1），wire 的 structure.max_depth。与条目的 `level`（标题井号级）不同源 */
 function maxTreeDepth(nodes: IndexedNode[]): number {
   let max = 0;
   const walk = (list: IndexedNode[], depth: number): void => {
@@ -183,19 +151,24 @@ async function loadDocByPath(
   const parse = parseStructure(source);
   const totalTokens = estimateTokens(source); // 全文只在此编码一次，随 DocState 缓存（设计 §3.2-2）
   const indexed = indexSections(parse);
+  const mode = empty ? "plain_text" : indexed.mode;
+  const modeReason = empty ? "空文件，无可读内容" : indexed.modeReason;
+  const score = empty ? undefined : scoreStructure(parse, totalTokens);
   const doc: DocState = {
     documentId,
     absPath,
     title: deriveTitle(indexed.roots, absPath),
     mtimeMs: statResult.mtimeMs,
-    mode: empty ? "plain_text" : indexed.mode,
-    modeReason: empty ? "空文件，无可读内容" : indexed.modeReason,
+    mode,
+    modeReason,
     source,
     totalTokens,
     roots: indexed.roots,
     index: indexed.index,
     lineStarts: buildLineStarts(source),
-    score: empty ? undefined : scoreStructure(parse, totalTokens),
+    score,
+    // 折叠后的呈现序列随文档版本缓存：翻页请求因此只付窗口成本（设计 §4.2-6）
+    outline: renderOutline(indexed.roots, score, mode === "degraded_summary"),
     readHistory: [],
     lastAccess: Date.now(),
   };
@@ -238,15 +211,22 @@ async function resolveTarget(
 export async function handleOutline(args: OutlineArgs, sessions: SessionManager): Promise<Envelope> {
   sessions.sweep();
   const session = sessions.getOrCreate(args.session_id);
-  // args.outline_offset 本步不生效（接口先行）：预算封顶与翻页属 M2.5 B 组，见 IMPL §5
   const loaded = await loadDocByPath(session, sessions, args.path, "smart_read_outline");
   if (!loaded.ok) return loaded.envelope;
   const { doc, changed, cacheHit } = loaded;
 
-  const tree = doc.roots.map(toWire);
-  const totalSections = countSections(doc.roots);
-  const totalTokens = doc.totalTokens;
   const degraded = doc.mode === "degraded_summary";
+  // 管线顺序钉死：先按评分折叠出呈现序列（已随文档缓存），再在序列上截窗（裁定 11）
+  const rendered = doc.outline;
+  const offset = args.outline_offset ?? 0;
+  const window = paginateOutline(rendered.entries, CONFIG.overviewTokenBudget, offset);
+  const beyondEnd = rendered.entries.length > 0 && offset >= rendered.entries.length;
+
+  const totalSections = rendered.totalEntries;
+  const totalTokens = doc.totalTokens;
+  const pagingNote = window.truncated
+    ? `本窗只含第 ${offset + 1}–${(window.next_outline_offset ?? 0)} 条（呈现序列共 ${rendered.entries.length} 条、全文 ${totalSections} 节），续读用 ${outlineOffsetHint(doc.absPath, window.next_outline_offset ?? 0)}。`
+    : "";
 
   const payload = {
     file_meta: {
@@ -259,18 +239,32 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
     structure: {
       total_sections: totalSections,
       max_depth: maxTreeDepth(doc.roots),
-      tree,
+      truncated: window.truncated,
+      next_outline_offset: window.next_outline_offset,
+      presentation: rendered.presentation,
+      tree: window.entries,
     },
+    // 降级模式必带：伪目录不能把"这是在讲什么"弄丢（裁定 4）
+    doc_meta: degraded || doc.mode === "plain_text" ? { title: doc.title } : undefined,
     structure_quality: doc.score
       ? { score: doc.score.score, strategy_hint: doc.score.strategy_hint, metrics: doc.score.metrics }
       : undefined,
     reading_guide: degraded
-      ? "本文档未检测到标题结构，已按段落分组。建议使用 smart_read_section 逐 chunk 阅读，或使用 smart_read_search 定位内容。"
-      : `本文档共 ${totalSections} 个章节、约 ${totalTokens} tokens。建议使用 smart_read_section + depth 参数渐进读取；若需定位特定内容，使用 smart_read_search。`,
+      ? `本文档未检测到标题结构，已按段落分组（${totalSections} 组）。建议使用 smart_read_section 逐 chunk 阅读，或使用 smart_read_search 定位内容。${pagingNote}`
+      : `本文档共 ${totalSections} 个章节、约 ${totalTokens} tokens。建议使用 smart_read_section + depth 参数渐进读取；若需定位特定内容，使用 smart_read_search。${pagingNote}`,
   };
 
-  const hints = doc.roots.length > 0 ? outlineHints(doc.roots[0]!.id) : [searchHint(), statusHint()];
-  const notices = changed ? ["文件已被修改，结构已重新解析"] : doc.mode === "plain_text" ? [doc.modeReason ?? ""] : undefined;
+  const hints: string[] = [];
+  if (window.truncated && window.next_outline_offset !== null) {
+    hints.push(outlineOffsetHint(doc.absPath, window.next_outline_offset));
+  }
+  hints.push(...(window.entries.length > 0 ? outlineHints(window.entries[0]!.section_id) : [searchHint(), statusHint()]));
+  if (rendered.presentation.folded_below_level !== null) hints.push(unfoldHint());
+
+  const notices: string[] = [];
+  if (changed) notices.push("文件已被修改，结构已重新解析");
+  if (beyondEnd) notices.push(`outline_offset=${offset} 超出呈现序列长度（共 ${rendered.entries.length} 条），本次无内容`);
+  if (doc.mode === "plain_text" && doc.modeReason) notices.push(doc.modeReason);
   return makeEnvelope({
     tool: "smart_read_outline",
     sessionId: session.id,
@@ -279,7 +273,7 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
     modeReason: doc.modeReason,
     payload,
     nextActionsHint: hints,
-    notices,
+    notices: notices.length > 0 ? notices : undefined,
     cacheHit,
   });
 }

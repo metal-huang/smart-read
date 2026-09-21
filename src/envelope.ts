@@ -59,10 +59,19 @@ export function sectionOffsetHint(sectionId: string, offset: number): string {
   return `smart_read_section(section_id=${q(sectionId)}, content_offset=${offset})`;
 }
 
+/** 大纲截断时的续读示例（PRD §3.2：大纲截断必须含 outline_offset 续读示例） */
+export function outlineOffsetHint(path: string, offset: number): string {
+  return `smart_read_outline(path=${q(path)}, outline_offset=${offset})`;
+}
+
+/** 折叠可逆是裁定 3 接受误折叠风险的前提，必须把展开路径显式告诉 Agent */
+export function unfoldHint(): string {
+  return "深层已折叠：用 smart_read_section(section_id='<折叠节>', depth=1) 展开，或带 outline_offset 续读大纲";
+}
+
 export function searchHint(): string {
   return "smart_read_search(query='<关键词或问题>')";
 }
-
 export function statusHint(): string {
   return "smart_read_status()";
 }

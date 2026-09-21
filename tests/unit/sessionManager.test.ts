@@ -19,6 +19,7 @@ function fakeDoc(i: number): DocState {
     roots: [],
     index: new Map(),
     lineStarts: [0],
+    outline: { entries: [], totalEntries: 0, presentation: { form: "tree", folded_below_level: null } },
     readHistory: [],
     lastAccess: Date.now(),
   };

@@ -1,6 +1,5 @@
 /** 降级等级（PRD §4.1） */
 export type Mode = "structured" | "degraded_summary" | "degraded_chunks" | "plain_text";
-
 /** 四个语义化工具名（PRD §3.1；AGENTS.md §2.1 禁止增删） */
 export type ToolName =
   | "smart_read_outline"
@@ -74,6 +73,35 @@ export interface IndexedNode extends SectionNode {
   children: IndexedNode[];
 }
 
+/**
+ * 大纲条目的对外形态（PRD §3.3）。层级由 `level` 显式表达、序列扁平，
+ * 这样"各窗拼接 = 完整呈现序列"才是平凡事实（设计 M2.5 §4.2）。
+ */
+export interface OutlineEntry {
+  section_id: string;
+  title: string;
+  level: number;
+  line_range: [number, number];
+  token_estimate: number;
+  summary_preview: string;
+  children_count: number;
+}
+
+export interface Presentation {
+  /** tree = 序列未丢任何条目；flattened = 有折叠或因降级而平铺 */
+  form: "tree" | "flattened";
+  /** 折叠线（嵌套深度，根为 1）：深度大于它的条目不进序列；null = 未折叠 */
+  folded_below_level: number | null;
+}
+
+/** renderOutline 的产物：折叠后的呈现序列（派生数据，随 DocState 缓存） */
+export interface RenderedOutline {
+  entries: OutlineEntry[];
+  /** 未折叠时的条目总数（= 全文节数），供 form 与实际形态一致性断言 */
+  totalEntries: number;
+  presentation: Presentation;
+}
+
 /** 结构质量评分（设计 §5.4A，structureScorer 产出） */
 export interface ScoreMetrics {
   /** 标题数 / (总 token / 1000)，raw 值 */
@@ -112,6 +140,11 @@ export interface DocState {
   lineStarts: number[];
   /** 结构质量评分（overview 的 structure_quality，解析时现算随缓存） */
   score?: StructureScore;
+  /**
+   * 折叠后的呈现序列（派生数据：随文档版本失效重建）。
+   * 缓存它，翻页请求才是 O(窗) 而非每次重走整棵树——大纲成本口径见设计 §4.2-6（启发式，不付 BPE）
+   */
+  outline: RenderedOutline;
   readHistory: string[];
   currentFocus?: string;
   lastAccess: number;

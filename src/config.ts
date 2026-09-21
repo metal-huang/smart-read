@@ -8,6 +8,13 @@ export const CONFIG = {
   sessionTtlMs: 30 * 60_000,
   /** Q3 每 session 文档解析缓存上限（LRU 淘汰） */
   perSessionDocLimit: 10,
+  /**
+   * 大纲首窗预算（启发式 token 单位，与信封 token_estimate 同口径）。
+   * 取值理由与校准过程见 IMPL M2.5 B 组；刻意小于 sectionTokenBudget——大纲是地图不是领土。
+   */
+  overviewTokenBudget: 2000,
+  /** 结构质量落入"稀疏档"时，大纲只呈现前 N 层嵌套（更深层以 children_count 汇总，裁定 3） */
+  outlineFoldKeepLevels: 2,
   overviewPreviewChars: 80,
   searchContextChars: 200,
   /** 结构质量评分权重（M2，设计 §5.4A） */
