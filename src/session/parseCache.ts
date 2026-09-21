@@ -1,0 +1,106 @@
+/**
+ * 进程级解析缓存（设计 §10 裁定 2）：解析产物按 `absPath + mtime + size` 跨会话共享，
+ * 会话只保留阅读轨迹。两道闸**并用**——
+ * - TTL：自最后一次访问起算的空闲时长，显著短于会话 TTL（产品判断：文档读完几分钟后很少再读）；
+ * - 字节预算：管并发体量（单个巨型文档的解析产物可达数十 MB，TTL 管不住同时打开的文档数）。
+ * 文件被改 ⇒ mtime/size 变 ⇒ 键变；同一路径的旧版本条目在写入时清退，无需额外失效通道。
+ */
+import { CONFIG } from "../config.js";
+import type { CacheStats, ParsedDoc } from "../types.js";
+
+export function parseCacheKey(absPath: string, mtimeMs: number, size: number): string {
+  return `${absPath}\n${mtimeMs}\n${size}`;
+}
+
+/** 内存记账权重：原文按 UTF-16 两字节/码元，派生结构（索引/大纲/评分）按节点数粗估 */
+export function parsedWeight(sourceChars: number, nodes: number): number {
+  return sourceChars * 2 + nodes * 700;
+}
+
+export class ParseCache {
+  /** Map 插入序即 LRU 序：get/put 都把条目放到队尾 */
+  private entries = new Map<string, ParsedDoc>();
+  private bytes = 0;
+  private stats: CacheStats = { hits: 0, misses: 0, rebuilds: 0, evictions: 0 };
+
+  get(key: string, now = Date.now()): ParsedDoc | undefined {
+    const doc = this.entries.get(key);
+    if (!doc) return undefined;
+    if (now - doc.lastAccess > CONFIG.parseCacheTtlMs) {
+      this.drop(key); // 空闲到期：当场清退，不等字节闸
+      return undefined;
+    }
+    doc.lastAccess = now;
+    this.entries.delete(key);
+    this.entries.set(key, doc);
+    return doc;
+  }
+
+  put(key: string, doc: ParsedDoc, now = Date.now()): void {
+    doc.lastAccess = now;
+    this.entries.set(key, doc);
+    this.bytes += doc.weightBytes;
+    this.dropOtherVersions(doc.absPath, key);
+    while (this.bytes > CONFIG.parseCacheByteBudget) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.drop(oldest); // 刚放入的就是唯一条目时不淘汰自己
+    }
+  }
+
+  /** 命中/未命中由装载路径记账：只有它知道这次到底有没有重解析 */
+  recordHit(): void {
+    this.stats.hits++;
+  }
+
+  recordMiss(): void {
+    this.stats.misses++;
+  }
+
+  /** 同一路径的其他版本立即清退（文件改了就别再为旧结构占内存），每清一条记一次重建 */
+  private dropOtherVersions(absPath: string, keepKey: string): void {
+    for (const [key, doc] of [...this.entries]) {
+      if (key !== keepKey && doc.absPath === absPath) {
+        this.drop(key);
+        this.stats.rebuilds++;
+      }
+    }
+  }
+
+  private drop(key: string): void {
+    const doc = this.entries.get(key);
+    if (!doc) return;
+    this.entries.delete(key);
+    this.bytes -= doc.weightBytes;
+    this.stats.evictions++;
+  }
+
+  /** 会话 sweep 时顺带回收空闲条目（router 每请求入口一次） */
+  sweepIdle(now = Date.now()): number {
+    let removed = 0;
+    for (const [key, doc] of [...this.entries]) {
+      if (now - doc.lastAccess > CONFIG.parseCacheTtlMs) {
+        this.drop(key);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  get weightBytes(): number {
+    return this.bytes;
+  }
+
+  snapshot(): CacheStats {
+    return { ...this.stats };
+  }
+
+  clear(): void {
+    this.entries.clear();
+    this.bytes = 0;
+  }
+}

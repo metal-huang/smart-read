@@ -441,6 +441,58 @@ describe("AC-2 会话状态与缓存失效", () => {
     const st = await status(client, { session_id: first.session_id });
     expect((st.payload as { documents: unknown[] }).documents).toHaveLength(2);
   });
+
+  it("F1：传入未知/过期 session_id → notices 明说状态已丢，绝不静默换新", async () => {
+    const { client } = await setup();
+    const opened = await outline(client, BIG_DOC);
+    const gone = `sess-${"0".repeat(12)}`;
+    const reopened = await outline(client, BIG_DOC, { session_id: gone });
+    expect(reopened.session_id).not.toBe(gone);
+    expect(reopened.notices?.join()).toContain(gone);
+    expect(reopened.notices?.join()).toContain("此前阅读状态未保留");
+    // 活着的有效 id 不该报（否则每次调用都是噪声）
+    const alive = await outline(client, BIG_DOC, { session_id: opened.session_id });
+    expect(alive.notices ?? []).toEqual([]);
+    // status 与 section 同样要报（三处入口同一 helper）
+    const rs = await section(client, "s-数据管道", { session_id: gone });
+    expect(rs.notices?.join()).toContain("此前阅读状态未保留");
+    const st = await status(client, { session_id: gone });
+    expect(st.notices?.join()).toContain("已新建会话");
+  });
+
+  it("F3：status.cache_stats 四计数自洽（同版本重复装载只算命中、不算重建）", async () => {
+    const { client } = await setup();
+    const opened = await outline(client, BIG_DOC);
+    const session = opened.session_id;
+    await outline(client, BIG_DOC, { session_id: session });
+    await section(client, "s-数据管道", { session_id: session });
+    const stats = (await status(client, { session_id: session })).payload as {
+      cache_stats: { hits: number; misses: number; rebuilds: number; evictions: number };
+    };
+    expect(Object.keys(stats.cache_stats).sort()).toEqual(["evictions", "hits", "misses", "rebuilds"]);
+    expect(stats.cache_stats.misses).toBe(1); // 只有首次真解析
+    expect(stats.cache_stats.hits).toBe(2);
+    expect(stats.cache_stats.rebuilds).toBe(0);
+    expect(stats.cache_stats.evictions).toBe(0);
+  });
+
+  it("F6（裁定 2）：解析产物跨会话共享——第二个会话不重新解析，轨迹各算各的", async () => {
+    const { client } = await setup();
+    const a = await outline(client, BIG_DOC);
+    await section(client, "s-数据管道", { session_id: a.session_id });
+    const b = await outline(client, BIG_DOC); // 不带 session_id ⇒ 新会话
+    expect(b.session_id).not.toBe(a.session_id);
+
+    const statsOf = async (sessionId: string) =>
+      ((await status(client, { session_id: sessionId })).payload as { cache_stats: { hits: number; misses: number } }).cache_stats;
+    expect((await statsOf(b.session_id)).misses).toBe(1); // 全进程只解析过一次
+    expect((await statsOf(b.session_id)).hits).toBeGreaterThanOrEqual(1); // 第二个会话直接复用产物
+    // 会话只保留轨迹：新会话的已读清单不含旧会话读过的节
+    const docB = ((await status(client, { session_id: b.session_id })).payload as {
+      documents: Array<{ read_history: string[] }>;
+    }).documents[0]!;
+    expect(docB.read_history).toEqual([]);
+  });
 });
 
 describe("AC-3 降级路径（M2 已覆盖部分）", () => {

@@ -20,6 +20,7 @@ import {
   unfoldHint,
 } from "./envelope.js";
 import { makeDocumentId, type Session, SessionManager } from "./session/sessionManager.js";
+import { parseCacheKey, parsedWeight } from "./session/parseCache.js";
 import { renderRowTable, type RowColumn } from "./rowTable.js";
 import { parseStructure } from "./pipeline/structureParser.js";
 import { buildLineStarts, indexSections } from "./pipeline/sectionIndexer.js";
@@ -35,6 +36,7 @@ import type {
   IndexedNode,
   OutlineArgs,
   OutlineEntry,
+  ParsedDoc,
   SearchArgs,
   SectionArgs,
   StatusArgs,
@@ -85,6 +87,25 @@ function businessFailure(tool: ToolName, session: Session, reason: string, hints
   });
 }
 
+/**
+ * F1：调用方带了 session_id 却没复用 ⇒ 必须写进 notices（PRD §4.2）。
+ * 静默换新会让 Agent 一直拿旧 id 调用，阅读轨迹在它不知情时被丢掉。
+ */
+function staleSessionNotice(requested: string | undefined, session: Session): string | undefined {
+  if (requested === undefined || requested === session.id) return undefined;
+  return `传入的 session_id ${requested} 不存在或已过期（${Math.round(CONFIG.sessionTtlMs / 60000)} 分钟无访问），已新建会话 ${session.id}，此前阅读状态未保留`;
+}
+
+/**
+ * F1：任何出口都补上"会话未复用"说明。业务失败信封更要带——Agent 拿旧 id 重试时，
+ * 若只看到"会话尚无焦点文档"而不知道会话被换过，会一直往新会话上要旧状态。
+ * token_estimate 只按 payload 计量（§3.2-3），事后追加 notices 不影响该数字。
+ */
+function withSessionNotice(envelope: Envelope, notice: string | undefined): Envelope {
+  if (!notice || envelope.notices?.includes(notice)) return envelope;
+  return { ...envelope, notices: [...(envelope.notices ?? []), notice] };
+}
+
 /** §3.1.5 规则 3：焦点缺失 / section_id 不在焦点文档内 → 列会话内文档清单供带 path 重试 */
 function unresolvedFailure(
   tool: "smart_read_section" | "smart_read_search",
@@ -96,7 +117,7 @@ function unresolvedFailure(
   const keys = Array.from(session.docs.keys());
   for (const key of keys) {
     const doc = session.docs.get(key);
-    if (doc) documents.push({ path: doc.absPath, title: doc.title, document_id: doc.documentId });
+    if (doc) documents.push({ path: doc.parsed.absPath, title: doc.parsed.title, document_id: doc.documentId });
   }
   const hintPath = opts.focusPath ?? documents[0]?.path ?? "<markdown 文件路径>";
   const hints =
@@ -118,7 +139,40 @@ type Loaded =
   | { ok: true; doc: DocState; changed: boolean; cacheHit: boolean }
   | { ok: false; envelope: Envelope };
 
-/** 读取 + 解析 + 缓存（mtime/size 参与 documentId，变化即失效重建；PRD §4.2） */
+/** 解析一份文档 → 进程级共享的解析产物（设计 §3.2-2：全文 BPE 只在这里付一次） */
+function buildParsedDoc(absPath: string, documentId: string, mtimeMs: number, source: string): ParsedDoc {
+  const empty = source.trim().length === 0;
+  const parse = parseStructure(source);
+  const totalTokens = estimateTokens(source);
+  const indexed = indexSections(parse);
+  const mode = empty ? "plain_text" : indexed.mode;
+  const score = empty ? undefined : scoreStructure(parse, totalTokens);
+  return {
+    documentId,
+    absPath,
+    mtimeMs,
+    title: deriveTitle(indexed.roots, absPath),
+    mode,
+    modeReason: empty ? "空文件，无可读内容" : indexed.modeReason,
+    source,
+    totalTokens,
+    roots: indexed.roots,
+    index: indexed.index,
+    lineStarts: buildLineStarts(source),
+    score,
+    frontmatter: parse.frontmatter,
+    // 折叠后的呈现序列随文档版本缓存：翻页请求因此只付窗口成本（设计 §4.2-6）
+    outline: renderOutline(indexed.roots, score, mode === "degraded_summary", totalTokens),
+    weightBytes: parsedWeight(source.length, indexed.index.size),
+    lastAccess: Date.now(),
+  };
+}
+
+/**
+ * 装载文档（PRD §4.2 + 裁定 2）：`stat` 定版本 → 进程级解析缓存 → 会话轨迹。
+ * 命中解析缓存时**连文件都不读**（documentId 只依赖 mtime/size）；文件被改则键变，
+ * 旧版本条目由缓存清退（记一次 rebuild），会话侧旧轨迹同批清退（F2）。
+ */
 async function loadDocByPath(
   session: Session,
   sessions: SessionManager,
@@ -135,63 +189,55 @@ async function loadDocByPath(
       envelope: businessFailure(tool, session, `文件不存在或不可访问: ${absPath}`, [outlineHint("<markdown 文件路径>")]),
     };
   }
-  let source: string;
-  try {
-    source = await readFile(absPath, "utf8");
-  } catch {
-    return { ok: false, envelope: businessFailure(tool, session, `文件读取失败: ${absPath}`, [outlineHint(absPath)]) };
-  }
 
   const documentId = makeDocumentId(absPath, statResult.mtimeMs, statResult.size);
-  const cached = sessions.getDoc(session, documentId);
+  const cacheKey = parseCacheKey(absPath, statResult.mtimeMs, statResult.size);
+  let parsed: ParsedDoc;
+  let cacheHit: boolean;
+  const cached = sessions.parseCache.get(cacheKey);
   if (cached) {
-    session.focusDocumentId = documentId;
-    return { ok: true, doc: cached, changed: false, cacheHit: true };
+    sessions.parseCache.recordHit();
+    parsed = cached;
+    cacheHit = true;
+  } else {
+    sessions.parseCache.recordMiss();
+    cacheHit = false;
+    let source: string;
+    try {
+      source = await readFile(absPath, "utf8");
+    } catch {
+      return { ok: false, envelope: businessFailure(tool, session, `文件读取失败: ${absPath}`, [outlineHint(absPath)]) };
+    }
+    parsed = buildParsedDoc(absPath, documentId, statResult.mtimeMs, source);
+    sessions.parseCache.put(cacheKey, parsed);
   }
 
-  // 同路径不同 id = 文件被外部修改（notices 提示 Agent 刷新，PRD §4.2）
+  // 同路径不同版本 = 文件被外部修改（notices 提示 Agent 刷新，PRD §4.2）
   let changed = false;
   const staleKeys: string[] = [];
   const keys = Array.from(session.docs.keys());
   for (const key of keys) {
     const existing = session.docs.get(key);
-    if (existing && existing.absPath === absPath && existing.documentId !== documentId) {
+    if (existing && existing.parsed.absPath === absPath && existing.documentId !== documentId) {
       changed = true;
       staleKeys.push(key);
     }
   }
+  for (const key of staleKeys) sessions.deleteDoc(session, key);
 
-  const empty = source.trim().length === 0;
-  const parse = parseStructure(source);
-  const totalTokens = estimateTokens(source); // 全文只在此编码一次，随 DocState 缓存（设计 §3.2-2）
-  const indexed = indexSections(parse);
-  const mode = empty ? "plain_text" : indexed.mode;
-  const modeReason = empty ? "空文件，无可读内容" : indexed.modeReason;
-  const score = empty ? undefined : scoreStructure(parse, totalTokens);
-  const doc: DocState = {
+  const trajectory = sessions.getDoc(session, documentId);
+  const doc: DocState = trajectory ?? {
     documentId,
-    absPath,
-    title: deriveTitle(indexed.roots, absPath),
-    mtimeMs: statResult.mtimeMs,
-    mode,
-    modeReason,
-    source,
-    totalTokens,
-    roots: indexed.roots,
-    index: indexed.index,
-    lineStarts: buildLineStarts(source),
-    score,
-    frontmatter: parse.frontmatter,
-    // 折叠后的呈现序列随文档版本缓存：翻页请求因此只付窗口成本（设计 §4.2-6）
-    outline: renderOutline(indexed.roots, score, mode === "degraded_summary", totalTokens),
+    parsed,
     readHistory: [],
+    historyTruncated: false,
     lastAccess: Date.now(),
   };
+  doc.parsed = parsed; // 轨迹指向缓存里的那一份，同版本全进程只存一个解析产物
+  doc.lastAccess = Date.now();
   sessions.putDoc(session, doc);
-  // F2：旧版本条目不留存（否则白占缓存额度，且 status 对同一路径返回两条）
-  for (const key of staleKeys) sessions.deleteDoc(session, key);
   session.focusDocumentId = documentId;
-  return { ok: true, doc, changed, cacheHit: false };
+  return { ok: true, doc, changed, cacheHit };
 }
 
 /**
@@ -214,58 +260,60 @@ async function resolveTarget(
       envelope: unresolvedFailure(tool, session, "会话尚无焦点文档，请先调用 smart_read_outline 打开文档，或本次请求带上 path"),
     };
   }
-  const loaded = await loadDocByPath(session, sessions, focus.absPath, tool);
+  const loaded = await loadDocByPath(session, sessions, focus.parsed.absPath, tool);
   if (loaded.ok) return loaded;
   // 焦点文档已不可访问（被删/被移）：仍按 §3.1.5 规则 3 回文档清单语义
   return {
     ok: false,
-    envelope: unresolvedFailure(tool, session, `焦点文档当前不可访问：${focus.absPath}`),
+    envelope: unresolvedFailure(tool, session, `焦点文档当前不可访问：${focus.parsed.absPath}`),
   };
 }
 
 export async function handleOutline(args: OutlineArgs, sessions: SessionManager): Promise<Envelope> {
   sessions.sweep();
-  const session = sessions.getOrCreate(args.session_id);
+  const { session } = sessions.getOrCreate(args.session_id);
+  const staleSession = staleSessionNotice(args.session_id, session);
   const loaded = await loadDocByPath(session, sessions, args.path, "smart_read_outline");
-  if (!loaded.ok) return loaded.envelope;
+  if (!loaded.ok) return withSessionNotice(loaded.envelope, staleSession);
   const { doc, changed, cacheHit } = loaded;
+  const p = doc.parsed;
 
-  const degraded = doc.mode === "degraded_summary";
+  const degraded = p.mode === "degraded_summary";
   // 管线顺序钉死：先按评分折叠出呈现序列（已随文档缓存），再在序列上截窗（裁定 11）
-  const rendered = doc.outline;
+  const rendered = p.outline;
   const offset = args.outline_offset ?? 0;
   const window = paginateOutline(rendered.entries, CONFIG.overviewTokenBudget, offset);
   const beyondEnd = rendered.entries.length > 0 && offset >= rendered.entries.length;
   const table = renderRowTable(window.entries, OUTLINE_COLUMNS, rendered.entries.length);
 
   const totalSections = rendered.totalEntries;
-  const totalTokens = doc.totalTokens;
+  const totalTokens = p.totalTokens;
   const pagingNote = window.truncated
-    ? `本窗只含第 ${offset + 1}–${(window.next_outline_offset ?? 0)} 条（呈现序列共 ${rendered.entries.length} 条、全文 ${totalSections} 节），续读用 ${outlineOffsetHint(doc.absPath, window.next_outline_offset ?? 0)}。`
+    ? `本窗只含第 ${offset + 1}–${(window.next_outline_offset ?? 0)} 条（呈现序列共 ${rendered.entries.length} 条、全文 ${totalSections} 节），续读用 ${outlineOffsetHint(p.absPath, window.next_outline_offset ?? 0)}。`
     : "";
 
   const payload = {
     file_meta: {
-      path: doc.absPath,
+      path: p.absPath,
       format: "markdown",
-      size_bytes: doc.source.length, // 字节数 M3 接 stat.size 精确化；utf8 下此处为字符数
+      size_bytes: p.source.length, // 字节数 M3 接 stat.size 精确化；utf8 下此处为字符数
       total_tokens_estimate: totalTokens,
       token_estimate_method: tokenEstimateMethod(),
       // 文档头常含 description/tags，是 Agent 判断相关性的免费线索（设计 §6.1 可选增量）
-      ...(doc.frontmatter ? { frontmatter: doc.frontmatter } : {}),
+      ...(p.frontmatter ? { frontmatter: p.frontmatter } : {}),
     },
     structure: {
       total_sections: totalSections,
-      max_depth: maxTreeDepth(doc.roots),
+      max_depth: maxTreeDepth(p.roots),
       truncated: window.truncated,
       next_outline_offset: window.next_outline_offset,
       presentation: rendered.presentation,
       tree: table.value,
     },
     // 降级模式必带：伪目录不能把"这是在讲什么"弄丢（裁定 4）
-    doc_meta: degraded || doc.mode === "plain_text" ? { title: doc.title } : undefined,
-    structure_quality: doc.score
-      ? { score: doc.score.score, strategy_hint: doc.score.strategy_hint, metrics: doc.score.metrics }
+    doc_meta: degraded || p.mode === "plain_text" ? { title: p.title } : undefined,
+    structure_quality: p.score
+      ? { score: p.score.score, strategy_hint: p.score.strategy_hint, metrics: p.score.metrics }
       : undefined,
     reading_guide: degraded
       ? `本文档未检测到标题结构，已按段落分组（${totalSections} 组）。建议使用 smart_read_section 逐 chunk 阅读，或使用 smart_read_search 定位内容。${pagingNote}`
@@ -274,7 +322,7 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
 
   const hints: string[] = [];
   if (window.truncated && window.next_outline_offset !== null) {
-    hints.push(outlineOffsetHint(doc.absPath, window.next_outline_offset));
+    hints.push(outlineOffsetHint(p.absPath, window.next_outline_offset));
   }
   hints.push(...(window.entries.length > 0 ? outlineHints(window.entries[0]!.section_id) : [searchHint(), statusHint()]));
   if (rendered.presentation.folded_below_level !== null) hints.push(unfoldHint());
@@ -282,41 +330,46 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
   const notices: string[] = [];
   if (changed) notices.push("文件已被修改，结构已重新解析");
   if (beyondEnd) notices.push(`outline_offset=${offset} 超出呈现序列长度（共 ${rendered.entries.length} 条），本次无内容`);
-  if (doc.mode === "plain_text" && doc.modeReason) notices.push(doc.modeReason);
-  return makeEnvelope({
-    tool: "smart_read_outline",
-    sessionId: session.id,
-    documentId: doc.documentId,
-    mode: doc.mode,
-    modeReason: doc.modeReason,
-    payload,
-    nextActionsHint: hints,
-    notices: notices.length > 0 ? notices : undefined,
-    cacheHit,
-  });
+  if (p.mode === "plain_text" && p.modeReason) notices.push(p.modeReason);
+  return withSessionNotice(
+    makeEnvelope({
+      tool: "smart_read_outline",
+      sessionId: session.id,
+      documentId: doc.documentId,
+      mode: p.mode,
+      modeReason: p.modeReason,
+      payload,
+      nextActionsHint: hints,
+      notices: notices.length > 0 ? notices : undefined,
+      cacheHit,
+    }),
+    staleSession,
+  );
 }
 
 export async function handleSection(args: SectionArgs, sessions: SessionManager): Promise<Envelope> {
   sessions.sweep();
-  const session = sessions.getOrCreate(args.session_id);
+  const { session } = sessions.getOrCreate(args.session_id);
+  const staleSession = staleSessionNotice(args.session_id, session);
   const loaded = await resolveTarget("smart_read_section", args, session, sessions);
-  if (!loaded.ok) return loaded.envelope;
+  if (!loaded.ok) return withSessionNotice(loaded.envelope, staleSession);
   const { doc, changed, cacheHit } = loaded;
+  const p = doc.parsed;
 
-  const node = doc.index.get(args.section_id);
+  const node = p.index.get(args.section_id);
   if (!node) {
-    return unresolvedFailure("smart_read_section", session, `section_id 在焦点文档 ${doc.absPath} 内不存在: ${args.section_id}`, {
+    return unresolvedFailure("smart_read_section", session, `section_id 在焦点文档 ${p.absPath} 内不存在: ${args.section_id}`, {
       requested: args.section_id,
       documentId: doc.documentId,
-      focusPath: doc.absPath,
+      focusPath: p.absPath,
     });
   }
 
   const depth = args.depth ?? 0;
-  const { payload, notices } = readSection(node, doc.index, doc.source, doc.lineStarts, depth, args.content_offset);
+  const { payload, notices } = readSection(node, p.index, p.source, p.lineStarts, depth, args.content_offset);
 
-  // 会话状态：已读列表有序去重 + 当前焦点（PRD §4.2）
-  if (!doc.readHistory.includes(args.section_id)) doc.readHistory.push(args.section_id);
+  // 会话状态：已读列表有序去重（F5 有上限）+ 当前焦点（PRD §4.2）
+  sessions.recordRead(doc, args.section_id);
   doc.currentFocus = args.section_id;
   doc.lastAccess = Date.now();
 
@@ -329,48 +382,66 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
     hints = [statusHint()];
   }
 
-  const allNotices = changed ? ["文件已被修改，结构已重新解析", ...notices] : notices.length > 0 ? notices : undefined;
-  return makeEnvelope({
-    tool: "smart_read_section",
-    sessionId: session.id,
-    documentId: doc.documentId,
-    mode: doc.mode,
-    modeReason: doc.modeReason,
-    payload,
-    nextActionsHint: hints,
-    notices: allNotices,
-    truncated: payload.truncated,
-    cacheHit,
-  });
+  const allNotices = changed ? ["文件已被修改，结构已重新解析", ...notices] : notices;
+  return withSessionNotice(
+    makeEnvelope({
+      tool: "smart_read_section",
+      sessionId: session.id,
+      documentId: doc.documentId,
+      mode: p.mode,
+      modeReason: p.modeReason,
+      payload,
+      nextActionsHint: hints,
+      notices: allNotices.length > 0 ? allNotices : undefined,
+      truncated: payload.truncated,
+      cacheHit,
+    }),
+    staleSession,
+  );
 }
 
 export async function handleSearch(args: SearchArgs, sessions: SessionManager): Promise<Envelope> {
   sessions.sweep();
-  const session = sessions.getOrCreate(args.session_id);
+  const { session } = sessions.getOrCreate(args.session_id);
+  const staleSession = staleSessionNotice(args.session_id, session);
   const loaded = await resolveTarget("smart_read_search", args, session, sessions);
-  if (!loaded.ok) return loaded.envelope;
+  if (!loaded.ok) return withSessionNotice(loaded.envelope, staleSession);
   const { doc, cacheHit } = loaded;
-  return makeEnvelope({
-    tool: "smart_read_search",
-    sessionId: session.id,
-    documentId: doc.documentId,
-    mode: "structured",
-    payload: { pending: true, query: args.query },
-    nextActionsHint: [statusHint()],
-    notices: ["smart_read_search 将在 M4 实现（当前占位响应）"],
-    cacheHit,
-  });
+  return withSessionNotice(
+    makeEnvelope({
+      tool: "smart_read_search",
+      sessionId: session.id,
+      documentId: doc.documentId,
+      mode: "structured",
+      payload: { pending: true, query: args.query },
+      nextActionsHint: [statusHint()],
+      notices: ["smart_read_search 将在 M4 实现（当前占位响应）"],
+      cacheHit,
+    }),
+    staleSession,
+  );
 }
 
 export function handleStatus(args: StatusArgs, sessions: SessionManager): Envelope {
   sessions.sweep();
-  const session = args.session_id !== undefined ? sessions.getOrCreate(args.session_id) : sessions.mostRecentSession();
+  let session: Session | undefined;
+  let staleSession: string | undefined;
+  if (args.session_id !== undefined) {
+    const got = sessions.getOrCreate(args.session_id);
+    session = got.session;
+    staleSession = staleSessionNotice(args.session_id, got.session);
+  } else {
+    session = sessions.mostRecentSession();
+  }
   if (!session || session.docs.size === 0) {
-    return businessFailure(
-      "smart_read_status",
-      session ?? sessions.getOrCreate(),
-      "当前无阅读会话或会话内无文档，请先调用 smart_read_outline 打开文档",
-      [outlineHint("<markdown 文件路径>")],
+    return withSessionNotice(
+      businessFailure(
+        "smart_read_status",
+        session ?? sessions.getOrCreate().session,
+        "当前无阅读会话或会话内无文档，请先调用 smart_read_outline 打开文档",
+        [outlineHint("<markdown 文件路径>")],
+      ),
+      staleSession,
     );
   }
 
@@ -383,17 +454,27 @@ export function handleStatus(args: StatusArgs, sessions: SessionManager): Envelo
     if (!doc) continue;
     docs.push({
       document_id: doc.documentId,
-      path: doc.absPath,
-      mode: doc.mode,
+      path: doc.parsed.absPath,
+      mode: doc.parsed.mode,
       read_history: doc.readHistory,
+      read_history_truncated: doc.historyTruncated,
       current_focus: doc.currentFocus,
     });
   }
-  return makeEnvelope({
-    tool: "smart_read_status",
-    sessionId: session.id,
-    mode: "structured",
-    payload: { session_id: session.id, focus_document_id: session.focusDocumentId, documents: docs },
-    nextActionsHint: [sectionHint("<section_id>"), searchHint()],
-  });
+  return withSessionNotice(
+    makeEnvelope({
+      tool: "smart_read_status",
+      sessionId: session.id,
+      mode: "structured",
+      // F3：缓存指标是验证 A/F6 改造效果的现成观测面（口径＝进程级解析缓存）
+      payload: {
+        session_id: session.id,
+        focus_document_id: session.focusDocumentId,
+        documents: docs,
+        cache_stats: sessions.cacheStats(),
+      },
+      nextActionsHint: [sectionHint("<section_id>"), searchHint()],
+    }),
+    staleSession,
+  );
 }

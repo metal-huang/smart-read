@@ -129,13 +129,16 @@ export interface StructureScore {
   strategy_hint: string;
 }
 
-/** 会话内单文档解析缓存（设计 §4.3；M1 仅 mock 填充部分字段） */
-export interface DocState {
+/**
+ * 解析产物（进程级共享，设计 §10 裁定 2）：按 absPath + mtime + size 键控，跨会话复用。
+ * 会话只持有阅读轨迹，不复制这些数据。
+ */
+export interface ParsedDoc {
   documentId: string;
   absPath: string;
-  /** 主题线索：首个根标题纯文本，无标题时取文件名（§3.1.5 失败信封的文档清单要用） */
-  title: string;
   mtimeMs: number;
+  /** 主题线索：首个根标题原文行去井号，无标题时取文件名（§3.1.5 失败信封的文档清单要用） */
+  title: string;
   mode: Mode;
   modeReason?: string;
   source: string;
@@ -155,9 +158,29 @@ export interface DocState {
    * 缓存它，翻页请求才是 O(窗) 而非每次重走整棵树——大纲成本口径见设计 §4.2-6（启发式，不付 BPE）
    */
   outline: RenderedOutline;
+  /** 内存记账权重（字节）：解析缓存的独立字节闸按它淘汰（裁定 2②） */
+  weightBytes: number;
+  /** 缓存簿记：最后一次被访问的时刻，空闲 TTL 与 LRU 都由它驱动（一个条目 ≡ 一份产物） */
+  lastAccess: number;
+}
+
+/** 会话内的文档条目：只有轨迹与焦点，解析产物指向共享 ParsedDoc（裁定 2 的"会话只保留阅读轨迹"） */
+export interface DocState {
+  documentId: string;
+  parsed: ParsedDoc;
   readHistory: string[];
+  /** 轨迹是否因长度上限被截过（F5）：status 标注，免得 Agent 以为"已读清单"是完整的 */
+  historyTruncated: boolean;
   currentFocus?: string;
   lastAccess: number;
+}
+
+/** 缓存计数（F3）：验证 A/F6 改造效果的现成观测面 */
+export interface CacheStats {
+  hits: number;
+  misses: number;
+  rebuilds: number;
+  evictions: number;
 }
 
 /** status 响应中单文档摘要（PRD §4.2） */
@@ -166,6 +189,7 @@ export interface DocSummary {
   path: string;
   mode: Mode;
   read_history: string[];
+  read_history_truncated: boolean;
   current_focus?: string;
 }
 

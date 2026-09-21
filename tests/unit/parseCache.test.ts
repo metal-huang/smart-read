@@ -1,0 +1,134 @@
+/**
+ * 进程级解析缓存单测（设计 §10 裁定 2）：TTL 与字节预算两道闸并用、同路径旧版本清退、
+ * 记账（hits/misses/rebuilds/evictions）自洽。
+ */
+import { describe, expect, it } from "vitest";
+import { CONFIG } from "../../src/config.js";
+import { parseCacheKey, parsedWeight, ParseCache } from "../../src/session/parseCache.js";
+import type { ParsedDoc, RenderedOutline } from "../../src/types.js";
+
+const EMPTY_OUTLINE: RenderedOutline = {
+  entries: [],
+  totalEntries: 0,
+  presentation: { form: "tree", folded_below_level: null, encoding: "json" },
+};
+
+function fakeParsed(absPath: string, mtimeMs: number, weightBytes = 1024): ParsedDoc {
+  const documentId = `${absPath}@${mtimeMs}`;
+  return {
+    documentId,
+    absPath,
+    mtimeMs,
+    title: absPath,
+    mode: "structured",
+    source: "",
+    totalTokens: 0,
+    roots: [],
+    index: new Map(),
+    lineStarts: [0],
+    outline: EMPTY_OUTLINE,
+    weightBytes,
+    lastAccess: 0,
+  };
+}
+
+describe("ParseCache：命中与空闲 TTL", () => {
+  it("同 key 取回同一份产物（跨会话共享的就是这个引用）", () => {
+    const cache = new ParseCache();
+    const doc = fakeParsed("/a.md", 1);
+    cache.put(parseCacheKey("/a.md", 1, 10), doc);
+    expect(cache.get(parseCacheKey("/a.md", 1, 10))).toBe(doc);
+    expect(cache.get(parseCacheKey("/a.md", 2, 10))).toBeUndefined(); // mtime 变 ⇒ 键变，无需失效通道
+  });
+
+  it("空闲超过 parseCacheTtlMs ⇒ 当次取不到并计入 evictions", () => {
+    const cache = new ParseCache();
+    const key = parseCacheKey("/a.md", 1, 10);
+    cache.put(key, fakeParsed("/a.md", 1), 1_000);
+    const ttl = CONFIG.parseCacheTtlMs;
+    expect(cache.get(key, 1_000 + ttl)).toBeDefined(); // 恰好到期未超时
+    const before = cache.snapshot().evictions;
+    expect(cache.get(key, 1_000 + ttl * 2 + 1)).toBeUndefined(); // 距上一次访问已超 TTL
+    expect(cache.snapshot().evictions).toBe(before + 1);
+  });
+
+  it("命中会刷新空闲时钟（活跃文档不会被 TTL 掐掉）", () => {
+    const cache = new ParseCache();
+    const key = parseCacheKey("/a.md", 1, 10);
+    cache.put(key, fakeParsed("/a.md", 1), 0);
+    cache.get(key, CONFIG.parseCacheTtlMs); // 触碰
+    expect(cache.get(key, CONFIG.parseCacheTtlMs * 2 - 1)).toBeDefined();
+  });
+
+  it("sweepIdle 一次回收全部空闲条目", () => {
+    const cache = new ParseCache();
+    cache.put(parseCacheKey("/a.md", 1, 1), fakeParsed("/a.md", 1), 0);
+    cache.put(parseCacheKey("/b.md", 1, 1), fakeParsed("/b.md", 1), 0);
+    cache.put(parseCacheKey("/c.md", 1, 1), fakeParsed("/c.md", 1), CONFIG.parseCacheTtlMs);
+    expect(cache.sweepIdle(CONFIG.parseCacheTtlMs * 2)).toBe(2);
+    expect(cache.size).toBe(1);
+    expect(cache.weightBytes).toBe(fakeParsed("/c.md", 1).weightBytes);
+  });
+});
+
+describe("ParseCache：字节预算闸（与 TTL 并用）", () => {
+  it("超预算即按最久未访问淘汰，账本不为负", () => {
+    const cache = new ParseCache();
+    const big = Math.floor(CONFIG.parseCacheByteBudget * 0.6);
+    cache.put("k1", fakeParsed("/1.md", 1, big));
+    cache.put("k2", fakeParsed("/2.md", 1, big)); // 挤掉 k1
+    expect(cache.size).toBe(1);
+    expect(cache.get("k1")).toBeUndefined();
+    expect(cache.get("k2")).toBeDefined();
+    expect(cache.weightBytes).toBeLessThanOrEqual(CONFIG.parseCacheByteBudget);
+    expect(cache.weightBytes).toBeGreaterThan(0);
+  });
+
+  it("淘汰数计入 evictions", () => {
+    const cache = new ParseCache();
+    const big = Math.floor(CONFIG.parseCacheByteBudget * 0.6);
+    cache.put("k1", fakeParsed("/1.md", 1, big));
+    cache.put("k2", fakeParsed("/2.md", 1, big));
+    expect(cache.snapshot().evictions).toBe(1);
+  });
+});
+
+describe("ParseCache：版本更替与记账", () => {
+  it("同一路径写入新版本 ⇒ 旧版本立即清退并记 rebuild（不再为旧结构占内存）", () => {
+    const cache = new ParseCache();
+    cache.put(parseCacheKey("/a.md", 1, 10), fakeParsed("/a.md", 1, 500));
+    expect(cache.size).toBe(1);
+    cache.put(parseCacheKey("/a.md", 2, 20), fakeParsed("/a.md", 2, 500));
+    expect(cache.size).toBe(1);
+    const stats = cache.snapshot();
+    expect(stats.rebuilds).toBe(1);
+    expect(stats.evictions).toBe(1);
+  });
+
+  it("hits/misses 由装载路径记账，snapshot 是副本", () => {
+    const cache = new ParseCache();
+    cache.recordHit();
+    cache.recordMiss();
+    cache.recordMiss();
+    expect(cache.snapshot()).toEqual({ hits: 1, misses: 2, rebuilds: 0, evictions: 0 });
+    const snap = cache.snapshot();
+    snap.hits = 99;
+    expect(cache.snapshot().hits).toBe(1);
+  });
+
+  it("clear 把字节账归零（测试与进程收尾用）", () => {
+    const cache = new ParseCache();
+    cache.put("k", fakeParsed("/a.md", 1, 4096));
+    cache.clear();
+    expect(cache.size).toBe(0);
+    expect(cache.weightBytes).toBe(0);
+  });
+});
+
+describe("parsedWeight：字节闸的输入", () => {
+  it("两个维度各自单调，原文按两字节/码元 + 每节点固定开销", () => {
+    expect(parsedWeight(100, 0)).toBe(200);
+    expect(parsedWeight(100, 2)).toBeGreaterThan(parsedWeight(100, 1));
+    expect(parsedWeight(200, 1)).toBeGreaterThan(parsedWeight(100, 1));
+  });
+});

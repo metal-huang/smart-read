@@ -1,12 +1,13 @@
 /**
- * 会话状态管理（设计 §4.3）：
- * - per session_id 一个 Session；session 内文档桶为 LRU(capacity=10)
- * - TTL 30min，惰性清扫（router 入口每请求调用 sweep()），无后台定时器
- * - 传入未知的 session_id 时生成新 id（不复活旧会话）
+ * 会话状态管理（设计 §4.3 + M2.5 §7.2）：
+ * - per session_id 一个 Session；会话内文档条目是**阅读轨迹**（LRU capacity=10），解析产物在进程级 ParseCache 里共享
+ * - 会话 TTL 30 分钟 + 进程级会话数上限（F4，反模式 7 要求两者皆有），均惰性清扫，无后台定时器
+ * - 传入未知的 session_id 不复活旧会话，新建并回报 reused=false（F1：调用方必须把它写成 notice）
  */
 import { createHash, randomBytes } from "node:crypto";
 import { CONFIG } from "../config.js";
-import type { DocState } from "../types.js";
+import { ParseCache } from "./parseCache.js";
+import type { CacheStats, DocState } from "../types.js";
 
 export class LRUCache<V> {
   private map = new Map<string, V>();
@@ -55,6 +56,7 @@ export interface Session {
   id: string;
   createdAt: number;
   lastAccess: number;
+  /** 会话内文档条目（轨迹），LRU 上限 = perSessionDocLimit */
   docs: LRUCache<DocState>;
   /** §3.1.5 规则 2：不带 path 的 section/search 在此文档内解析 */
   focusDocumentId?: string;
@@ -71,14 +73,19 @@ export function makeDocumentId(absPath: string, mtimeMs: number, size: number): 
 
 export class SessionManager {
   private sessions = new Map<string, Session>();
+  /** 进程级解析缓存（裁定 2）：跨会话共享，生命周期短于会话 */
+  readonly parseCache = new ParseCache();
 
-  /** 获取或创建会话；传入的 id 未知时不复活，生成新 id（响应中回传让 Agent 更新） */
-  getOrCreate(sessionId?: string): Session {
+  /**
+   * F1：返回 `{ session, reused }`。调用方传了 id 而 reused=false ⇒ 会话不存在或已过期，
+   * 必须写进 notices——静默换新会让 Agent 一直以为旧 id 上的阅读状态还在。
+   */
+  getOrCreate(sessionId?: string): { session: Session; reused: boolean } {
     if (sessionId !== undefined) {
       const existing = this.sessions.get(sessionId);
       if (existing) {
         existing.lastAccess = Date.now();
-        return existing;
+        return { session: existing, reused: true };
       }
     }
     const session: Session = {
@@ -88,7 +95,8 @@ export class SessionManager {
       docs: new LRUCache<DocState>(CONFIG.perSessionDocLimit),
     };
     this.sessions.set(session.id, session);
-    return session;
+    this.evictOverflowSessions();
+    return { session, reused: false };
   }
 
   getSession(sessionId: string): Session | undefined {
@@ -120,19 +128,46 @@ export class SessionManager {
     if (session.focusDocumentId === documentId) session.focusDocumentId = undefined;
   }
 
-  /** TTL 惰性清扫：每次请求入口调用，删除超时会话 */
+  /** F5：已读清单只留最近 N 条，超出即丢最旧并标注截断（防长会话无界增长） */
+  recordRead(doc: DocState, sectionId: string): void {
+    if (!doc.readHistory.includes(sectionId)) doc.readHistory.push(sectionId);
+    while (doc.readHistory.length > CONFIG.readHistoryLimit) {
+      doc.readHistory.shift();
+      doc.historyTruncated = true;
+    }
+  }
+
+  /** TTL 惰性清扫：每次请求入口调用，删除超时会话并顺带回收空闲的解析条目 */
   sweep(now: number = Date.now()): number {
     let removed = 0;
-    for (const [id, session] of this.sessions) {
+    for (const [id, session] of [...this.sessions]) {
       if (now - session.lastAccess > CONFIG.sessionTtlMs) {
         this.sessions.delete(id);
         removed++;
       }
     }
+    this.parseCache.sweepIdle(now);
     return removed;
+  }
+
+  /** F4：会话数超上限时淘汰最久未访问（TTL 管时间、上限管体量，反模式 7 要求两者皆有） */
+  private evictOverflowSessions(): void {
+    while (this.sessions.size > CONFIG.sessionCountLimit) {
+      let oldest: Session | undefined;
+      for (const session of this.sessions.values()) {
+        if (!oldest || session.lastAccess < oldest.lastAccess) oldest = session;
+      }
+      if (!oldest) return;
+      this.sessions.delete(oldest.id);
+    }
   }
 
   get sessionCount(): number {
     return this.sessions.size;
+  }
+
+  /** F3：status 暴露的缓存指标（口径＝进程级解析缓存，见 IMPL F 组） */
+  cacheStats(): CacheStats {
+    return this.parseCache.snapshot();
   }
 }

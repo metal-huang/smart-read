@@ -6,8 +6,19 @@ export const CONFIG = {
   depthTokenBudget: 8000,
   /** 会话 TTL：30 分钟无访问即失效，惰性清扫 */
   sessionTtlMs: 30 * 60_000,
+  /** 进程级会话数上限（反模式 7：TTL 与上限两者皆有），超限淘汰最久未访问 */
+  sessionCountLimit: 50,
+  /** 单会话已读清单保留条数（F5），超出即丢弃最旧并在 status 标注截断 */
+  readHistoryLimit: 50,
   /** Q3 每 session 文档解析缓存上限（LRU 淘汰） */
   perSessionDocLimit: 10,
+  /**
+   * 解析缓存提为进程级共享（裁定 2）：生命周期显著短于会话 TTL——
+   * 产品判断"文档读完三五分钟后很少再读"。终值校准见 IMPL F 组。
+   */
+  parseCacheTtlMs: 5 * 60_000,
+  /** 解析缓存独立字节预算（与 TTL 并用：TTL 管生命周期，字节闸管并发体量） */
+  parseCacheByteBudget: 64 * 1024 * 1024,
   /**
    * 大纲首窗预算（启发式 token 单位，与信封 token_estimate 同口径）。
    * 取值理由与校准过程见 IMPL M2.5 B 组；刻意小于 sectionTokenBudget——大纲是地图不是领土。
