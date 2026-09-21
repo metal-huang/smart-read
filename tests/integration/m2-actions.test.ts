@@ -50,7 +50,12 @@ const status = (client: Client, extra: Record<string, unknown> = {}) =>
   call(client, "smart_read_status", extra);
 
 interface OutlinePayload {
-  file_meta: { path: string; total_tokens_estimate: number; token_estimate_method: string };
+  file_meta: {
+    path: string;
+    total_tokens_estimate: number;
+    token_estimate_method: string;
+    frontmatter?: Record<string, string>;
+  };
   structure: {
     total_sections: number;
     max_depth: number;
@@ -514,6 +519,48 @@ describe("AC-3 降级路径（M2 已覆盖部分）", () => {
     const rs = await section(client, "s-不存在的章节", { session_id: opened.session_id });
     expect(rs.mode).toBe("plain_text");
     expect(rs.mode_reason).toContain("不存在");
+  });
+});
+
+describe("§6 结构保真端到端（D 组）", () => {
+  const TITLE_DOC = `${FIXTURES}title-fidelity.md`;
+
+  it("文档头不产章节、不进 id，顶层标量走 file_meta.frontmatter", async () => {
+    const { client } = await setup();
+    const { firstEnvelope, entries } = await collectOutline(client, TITLE_DOC);
+    const payload = firstEnvelope.payload as OutlinePayload;
+    expect(payload.file_meta.frontmatter).toEqual({
+      title: "部署手册",
+      date: "2026-09-14",
+      tags: "[ops, mcp]",
+      draft: "false",
+    });
+    expect(entries.some((e) => e.title.includes("部署手册"))).toBe(false);
+    // 4 个真标题：第一章 / 含标记的二级 / setext 一级 / emoji 三级
+    expect(entries.map((e) => e.title)).toEqual([
+      "# 第一章 架构总览",
+      "## 含**粗体**与`行内代码`的标题 ##",
+      "Setext 一级标题",
+      "### 表情🚀标题",
+    ]);
+  });
+
+  it("line_range 与源文件真实行号对齐（文档头占的行不算正文）", async () => {
+    const { client } = await setup();
+    const lines = readFileSync(TITLE_DOC, "utf8").split("\n");
+    const { entries } = await collectOutline(client, TITLE_DOC);
+    for (const entry of entries) {
+      expect(lines[entry.line_range[0] - 1]).toBe(entry.title);
+    }
+  });
+
+  it("section_path 继承保真：闭合井号与行内标记原样出现在末段", async () => {
+    const { client } = await setup();
+    const opened = await outline(client, TITLE_DOC);
+    const rs = await section(client, "s-第一章-架构总览--含粗体与行内代码的标题", { session_id: opened.session_id });
+    const p = rs.payload as { section_path: string; content: string };
+    expect(p.section_path).toBe("第一章 架构总览 > 含**粗体**与`行内代码`的标题 ##");
+    expect(p.content).toContain("这段是代码块之后的第一个段落");
   });
 });
 

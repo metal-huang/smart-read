@@ -181,6 +181,7 @@ async function loadDocByPath(
     index: indexed.index,
     lineStarts: buildLineStarts(source),
     score,
+    frontmatter: parse.frontmatter,
     // 折叠后的呈现序列随文档版本缓存：翻页请求因此只付窗口成本（设计 §4.2-6）
     outline: renderOutline(indexed.roots, score, mode === "degraded_summary", totalTokens),
     readHistory: [],
@@ -250,6 +251,8 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
       size_bytes: doc.source.length, // 字节数 M3 接 stat.size 精确化；utf8 下此处为字符数
       total_tokens_estimate: totalTokens,
       token_estimate_method: tokenEstimateMethod(),
+      // 文档头常含 description/tags，是 Agent 判断相关性的免费线索（设计 §6.1 可选增量）
+      ...(doc.frontmatter ? { frontmatter: doc.frontmatter } : {}),
     },
     structure: {
       total_sections: totalSections,

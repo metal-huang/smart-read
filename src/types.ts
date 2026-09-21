@@ -142,6 +142,8 @@ export interface DocState {
   lineStarts: number[];
   /** 结构质量评分（overview 的 structure_quality，解析时现算随缓存） */
   score?: StructureScore;
+  /** 文档头顶层标量键值（设计 §6.1）；无文档头时为 undefined */
+  frontmatter?: Record<string, string>;
   /**
    * 折叠后的呈现序列（派生数据：随文档版本失效重建）。
    * 缓存它，翻页请求才是 O(窗) 而非每次重走整棵树——大纲成本口径见设计 §4.2-6（启发式，不付 BPE）

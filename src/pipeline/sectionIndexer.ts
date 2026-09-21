@@ -102,14 +102,18 @@ function makeNode(
   directEndLine: number,
   source: string,
   lineStarts: number[],
+  paragraphs: Span[],
   meta: Omit<SectionMeta, "directEndLine">,
 ): IndexedNode {
   // 只编码「直接内容」（标题行至 directEndLine）；子树估算由 build() 自底向上求和（设计 §3.2-1）
   const directText = sliceLines(source, lineStarts, startLine, directEndLine);
   const bodyStart = Math.min(startLine + 1, directEndLine);
   const bodyText = sliceLines(source, lineStarts, bodyStart, directEndLine);
+  // preview 取节内第一个段落的首行（设计 §6 D4）：正文以代码块开头时不给出围栏标记
+  const firstParagraph = paragraphs.find((p) => p.startLine >= bodyStart && p.endLine <= directEndLine);
+  const previewSource = firstParagraph ? sliceLines(source, lineStarts, firstParagraph.startLine, firstParagraph.startLine) : bodyText;
   const previewLine =
-    bodyText
+    previewSource
       .split("\n")
       .map((l) => l.trim())
       .find((l) => l.length > 0) ?? "";
@@ -167,13 +171,16 @@ export function indexSections(parse: ParseResult): IndexResult {
     const f = flatByDraft.get(draft)!;
     const node = makeNode(
       meta.id,
-      `#${"#".repeat(draft.level)} ${draft.titleText}`,
+      // D1：title 逐字取原文标题行（setext 取文本行，D2），闭合井号等瑕疵一并保留是有意行为；
+      // slug 仍用 mdast 纯文本，两者职责分离（设计 §6）
+      sliceLines(parse.sourceText, lineStarts, draft.startLine, draft.startLine),
       draft.level,
       draft.startLine,
       f.subtreeEndLine,
       f.directEndLine,
       parse.sourceText,
       lineStarts,
+      parse.paragraphs,
       { parentId: meta.parentId, siblingIds: meta.siblingIds },
     );
     node.children = draft.children.map(build);
@@ -197,10 +204,18 @@ function indexAsChunks(parse: ParseResult, lineStarts: number[]): IndexResult {
   const ids = spans.map((_, i) => `chunk-${i + 1}`);
   spans.forEach((span, i) => {
     const id = ids[i]!;
-    const node = makeNode(id, `（段落组 ${i + 1}）`, 0, span.startLine, span.endLine, span.endLine, parse.sourceText, lineStarts, {
-      siblingIds: ids.filter((x) => x !== id),
-      isChunk: true,
-    });
+    const node = makeNode(
+      id,
+      `（段落组 ${i + 1}）`,
+      0,
+      span.startLine,
+      span.endLine,
+      span.endLine,
+      parse.sourceText,
+      lineStarts,
+      parse.paragraphs,
+      { siblingIds: ids.filter((x) => x !== id), isChunk: true },
+    );
     node.children = [];
     index.set(id, node);
     roots.push(node);

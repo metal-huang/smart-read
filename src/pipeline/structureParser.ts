@@ -1,14 +1,17 @@
 /**
  * StructureParser（设计 §4.2）：remark-parse + mdast 提取标题树与段落。
  * 严禁正则解析标题——mdast 天然忽略代码块内的 #，且 position 自带 1-based 行号。
+ * 文档头由 remark-frontmatter 识别成 `yaml` 节点后跳过（设计 §6.1）：手工剥离前置元数据会
+ * 让所有行号整体错位，破坏 line_range 与续读闭环；插件产出的节点自带 position，天然对齐。
  */
 import { unified } from "unified";
 import remarkParse from "remark-parse";
+import remarkFrontmatter from "remark-frontmatter";
 import type { Heading } from "mdast";
 
 export interface HeadingDraft {
   level: number;
-  titleText: string; // 去行内标记后的纯文本（NFC）
+  titleText: string; // 去行内标记后的纯文本（NFC），只服务 slug；wire 的 title 取原文行（设计 §6 D1）
   startLine: number; // 1-based
   children: HeadingDraft[];
 }
@@ -26,12 +29,28 @@ export interface BlockSpan extends Span {
 export interface ParseResult {
   headings: HeadingDraft[]; // 树（≥2 个标题时使用）
   blocks: BlockSpan[]; // 根级块（段落/列表/代码等），降级分段用
-  paragraphs: Span[]; // 根级段落，评分器衔接度用
+  paragraphs: Span[]; // 根级段落，preview（§6 D4）与评分器衔接度共用
+  frontmatter?: Record<string, string>; // 文档头顶层标量键值（§6.1 可选增量）
   lineCount: number;
   sourceText: string;
 }
 
-const parser = unified().use(remarkParse);
+const parser = unified().use(remarkParse).use(remarkFrontmatter, ["yaml"]);
+
+/** 文档头只取顶层 `key: value` 标量：嵌套结构/列表/锚点要真 YAML 解析器，而这里只给 Agent 判断相关性 */
+function readFrontmatter(raw: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const m = /^([A-Za-z_][\w.-]*)\s*:\s*(.*?)\s*$/.exec(line);
+    if (!m) continue;
+    const value = m[2]!;
+    if (value.length > 0 && value !== "|" && value !== ">") {
+      out[m[1]!] = value.replace(/^['"]|['"]$/g, "");
+    }
+    if (Object.keys(out).length >= 20) break;
+  }
+  return out;
+}
 
 function headingText(node: Heading): string {
   let text = "";
@@ -54,12 +73,15 @@ export function parseStructure(source: string): ParseResult {
   const flat: Array<{ level: number; text: string; startLine: number }> = [];
   const blocks: BlockSpan[] = [];
   const paragraphs: Span[] = [];
+  let frontmatter: Record<string, string> | undefined;
 
   for (const node of tree.children) {
     const pos = node.position;
     if (!pos) continue;
     if (node.type === "heading") {
       flat.push({ level: node.depth, text: headingText(node), startLine: pos.start.line });
+    } else if (node.type === "yaml") {
+      frontmatter = readFrontmatter((node as { value: string }).value);
     } else {
       blocks.push({ startLine: pos.start.line, endLine: pos.end.line, thematicBreak: node.type === "thematicBreak" });
       if (node.type === "paragraph") {
@@ -83,6 +105,7 @@ export function parseStructure(source: string): ParseResult {
     headings: roots,
     blocks,
     paragraphs,
+    ...(frontmatter && Object.keys(frontmatter).length > 0 ? { frontmatter } : {}),
     lineCount: source.length === 0 ? 0 : source.split("\n").length,
     sourceText: source,
   };
