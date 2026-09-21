@@ -148,9 +148,11 @@ async function measureOne(key: Key): Promise<void> {
   if (key === "prose") {
     const [ov, ovMs] = await timed(() => handleOutline({ path }, sessions));
     const os = structureOf(ov);
-    const docTokens = estimateTokens(readFileSync(path, "utf8"));
+    const source = readFileSync(path, "utf8");
+    const docTokens = estimateTokens(source);
+    const paraCount = source.split("\n\n").length;
     metric("outline 冷", `${ovMs} ms`, `${ov.mode}｜${docTokens} token 全文`);
-    metric("降级 chunk 数", String(os.total_sections), "基线为一段一 chunk（合并封组属 C 组）");
+    metric("降级 chunk 数", String(os.total_sections), `${paraCount} 个自然段 ÷ 约 ${Math.round(paraCount / os.total_sections)} 段/组（预算 degradedChunkTokenBudget=${CONFIG.degradedChunkTokenBudget}；C2 前为一段一 chunk=${paraCount}）`);
     const proseBody = wireTokens(os.tree);
     metric("响应体 / 全文 token（首窗）", `${((proseBody / docTokens) * 100).toFixed(0)}%`, `${proseBody} vs ${docTokens}｜大纲载体精确编码｜AC-1 要求 <10%`);
     const full = await pageOutline(sessions, path, ov.session_id);

@@ -68,11 +68,12 @@ describe("稳定 id 与树装配", () => {
 });
 
 describe("降级 chunk 模式", () => {
-  it("无标题散文 → degraded_summary，chunk-N 可索引（no-heading-prose.md）", () => {
+  it("无标题散文 → degraded_summary，按预算累加成段落组（no-heading-prose.md）", () => {
     const { roots, index, mode, modeReason } = indexSections(parseStructure(read("no-heading-prose.md")));
     expect(mode).toBe("degraded_summary");
     expect(modeReason).toContain("段落分组");
-    expect(roots.length).toBeGreaterThan(1);
+    // 整篇不足一个组预算 → 收成一组（分段粒度与不变式见 degradedChunks.test.ts）
+    expect(roots.length).toBeGreaterThanOrEqual(1);
     expect(index.has("chunk-1")).toBe(true);
     expect(index.has(`chunk-${roots.length}`)).toBe(true);
     for (const node of roots) expect(node.meta.isChunk).toBe(true);

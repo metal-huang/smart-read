@@ -23,6 +23,10 @@ const DEEP_RAMBLING = `${TMP}deep-rambling.md`;
 const HOSTILE_DOC = `${TMP}hostile-titles.md`;
 /** 大纲必然超一窗的文档（翻页契约的用例载体）：BIG_DOC 经 C 组瘦身后单窗即装得下，不适合验翻页 */
 const MANY_DOC = `${TMP}many-sections.md`;
+/** 无标题长散文：降级分段粒度的端到端载体（设计 §5.2） */
+const PROSE_DOC = `${TMP}prose-long.md`;
+/** 含单个超预算巨型段落的无标题散文：超大块独占一组 + 续读闭环的载体（设计 §5.2-2） */
+const HUGE_PROSE_DOC = `${TMP}prose-huge-block.md`;
 
 async function setup() {
   const server = createSmartReadServer();
@@ -168,6 +172,20 @@ beforeAll(() => {
   const many: string[] = ["# 手册\n"];
   for (let i = 0; i < 80; i++) many.push(`## 节${i}\n\n第 ${i} 节的正文。\n`);
   writeFileSync(MANY_DOC, many.join("\n"), "utf8");
+
+  // 设计 §5.2：60 个中等段落的纯散文（段落数即根级块数，用于比对分组后的 chunk 数量级）
+  writeFileSync(
+    PROSE_DOC,
+    Array.from({ length: 60 }, (_, i) => paragraph(i * 5, 5)).join("\n\n"),
+    "utf8",
+  );
+
+  // 设计 §5.2-2 的续读闭环：一个自身超预算的巨型段落（单行、无内部空行）独占一组
+  writeFileSync(
+    HUGE_PROSE_DOC,
+    `小段开场。${paragraph(3, 3)}\n\n${paragraph(7, 250)}\n\n小段收尾。${paragraph(11, 3)}`,
+    "utf8",
+  );
 });
 
 afterAll(() => {
@@ -431,6 +449,55 @@ describe("AC-3 降级路径（M2 已覆盖部分）", () => {
     expect(structureOf(opened).presentation.form).toBe("flattened");
     const chunk = await section(client, "chunk-1", { session_id: opened.session_id });
     expect((chunk.payload as { content: string }).content.length).toBeGreaterThan(0);
+  });
+
+  it("长散文按预算累加成组：chunk 数量级下降、单 chunk 一跳读完（§5.2）", async () => {
+    const { client } = await setup();
+    const source = readFileSync(PROSE_DOC, "utf8");
+    const paraCount = source.split("\n\n").length;
+    const { entries, session } = await collectOutline(client, PROSE_DOC);
+
+    expect(entries.length).toBeLessThan(paraCount / 3); // 旧实现是一段一 chunk，累加封组后必须降量级
+    // 组区间按文档序、互不重叠、首尾闭合（块内不切的端到端面）
+    expect(entries[0]!.line_range[0]).toBe(1);
+    expect(entries[entries.length - 1]!.line_range[1]).toBe(source.split("\n").length);
+    for (let i = 1; i < entries.length; i++) {
+      expect(entries[i - 1]!.line_range[1]).toBeLessThan(entries[i]!.line_range[0]);
+    }
+    // 组预算刻意小于读预算：正常组一次即读完，只有超大块才需要续读
+    expect(entries.every((e) => e.token_estimate <= CONFIG.sectionTokenBudget)).toBe(true);
+    const first = await section(client, entries[0]!.section_id, { session_id: session });
+    expect((first.payload as { truncated: boolean }).truncated).toBe(false);
+    expect((first.payload as { content: string }).content.length).toBeGreaterThan(0);
+  });
+
+  it("降级：单个超预算块独占一组，靠 content_offset 续读闭环读完（§5.2-2）", async () => {
+    const { client } = await setup();
+    const source = readFileSync(HUGE_PROSE_DOC, "utf8");
+    const { entries, session } = await collectOutline(client, HUGE_PROSE_DOC);
+    const huge = entries.find((e) => e.token_estimate > CONFIG.sectionTokenBudget);
+    expect(huge).toBeDefined();
+    // 独占：整组行区间就是那一个块（前后小段不与之同组）
+    expect(huge!.line_range).toEqual([3, source.split("\n").length - 2]);
+
+    let offset: number | undefined = undefined;
+    let assembled = "";
+    let hops = 0;
+    for (;;) {
+      const rs = await section(client, huge!.section_id, {
+        session_id: session,
+        ...(offset !== undefined ? { content_offset: offset } : {}),
+      });
+      const p = rs.payload as { content: string; truncated: boolean; next_content_offset: number | null };
+      assembled += p.content;
+      hops++;
+      if (!p.truncated) break;
+      offset = p.next_content_offset!;
+      if (hops > 60) throw new Error("续读未收敛");
+    }
+    const expected = source.split("\n").slice(huge!.line_range[0] - 1, huge!.line_range[1]).join("\n");
+    expect(hops).toBeGreaterThan(1); // 真的需要多跳，否则这条用例没验到续读
+    expect(assembled).toBe(expected);
   });
 
   it("空文件 → Level 2 plain_text 响应，不抛异常", async () => {

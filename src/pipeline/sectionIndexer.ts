@@ -1,10 +1,12 @@
 /**
  * SectionIndexer（设计 §5.1）：稳定 section_id（标题路径 slug + 同名去重后缀）、
  * 行范围、token 估算、preview。绝不基于数组下标。
- * 降级模式（标题 <2）：按根级块分段，chunk-N 编号（组序由段落边界决定，内容稳定）。
+ * 降级模式（无标题）：把根级块按预算累加成段落组，chunk-N 编号。
+ * chunk id 是**序位型**而非内容定 id（设计 §5.2-4）：组边界取决于前序块的 token 累加，
+ * 前文改动会让后续组漂移——只承诺"文件不变期间稳定"，文件一改即整体重建（mtime 失效 notice 兜底）。
  */
 import { CONFIG } from "../config.js";
-import { estimateTokens } from "../tokenEstimator.js";
+import { estimateHeuristic, estimateTokens } from "../tokenEstimator.js";
 import type { ParseResult, Span, HeadingDraft } from "./structureParser.js";
 import type { IndexedNode, SectionMeta } from "../types.js";
 
@@ -190,11 +192,7 @@ function indexAsChunks(parse: ParseResult, lineStarts: number[]): IndexResult {
   const index = new Map<string, IndexedNode>();
   const roots: IndexedNode[] = [];
   const spans: Span[] =
-    parse.blocks.length > 0
-      ? parse.blocks
-      : parse.lineCount > 0
-        ? [{ startLine: 1, endLine: parse.lineCount }]
-        : [];
+    parse.blocks.length > 0 ? groupBlocks(parse, lineStarts) : parse.lineCount > 0 ? [{ startLine: 1, endLine: parse.lineCount }] : [];
 
   const ids = spans.map((_, i) => `chunk-${i + 1}`);
   spans.forEach((span, i) => {
@@ -214,4 +212,42 @@ function indexAsChunks(parse: ParseResult, lineStarts: number[]): IndexResult {
     mode: "degraded_summary",
     modeReason: "未检测到标题结构，已按段落分组",
   };
+}
+
+/**
+ * 按文档序累加根级块封组（设计 §5.2-2/3）：累计成本达预算即封组，**绝不在块内部切**（反模式 4）。
+ * 单块自身超预算 ⇒ 独占一组，读它走既有 content_offset 续读闭环，无需额外机制。
+ * 成本用启发式估算（设计 §3.2：解析路径不引入 BPE）；组预算取读预算的一半，吸收启发式的失准方向
+ * 与信封开销，使正常组一跳读完（取值理由见 IMPL M2.5 C 组）。
+ */
+function groupBlocks(parse: ParseResult, lineStarts: number[]): Span[] {
+  const groups: Span[] = [];
+  let start = -1; // -1 = 无进行中的组
+  let end = 0;
+  let cost = 0;
+  const close = (): void => {
+    if (start !== -1) groups.push({ startLine: start, endLine: end });
+    start = -1;
+    cost = 0;
+  };
+
+  for (const block of parse.blocks) {
+    if (block.thematicBreak) {
+      // 分隔线不作为分组边界：有进行中的组则吸收；刚封组则并入上一组尾部（免得独占出一组只有 `---` 的空洞）
+      if (start === -1 && groups.length > 0) groups[groups.length - 1]!.endLine = block.endLine;
+      else {
+        if (start === -1) start = block.startLine;
+        end = Math.max(end, block.endLine);
+      }
+      continue;
+    }
+    const blockCost = estimateHeuristic(sliceLines(parse.sourceText, lineStarts, block.startLine, block.endLine));
+    if (start !== -1 && cost + blockCost > CONFIG.degradedChunkTokenBudget) close();
+    if (start === -1) start = block.startLine;
+    end = Math.max(end, block.endLine);
+    cost += blockCost;
+    if (blockCost >= CONFIG.degradedChunkTokenBudget) close(); // 超预算块独占一组
+  }
+  close();
+  return groups;
 }

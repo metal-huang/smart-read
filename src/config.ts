@@ -22,6 +22,11 @@ export const CONFIG = {
   outlineCompactOverheadRatio: 0.5,
   /** 表格型负载达到此行数改行式 CSV 编码，以下保持 JSON（裁定 12④） */
   rowTableMinRows: 20,
+  /**
+   * 降级模式一个段落组的启发式 token 预算（设计 §5.2-2）。取值校准见 IMPL M2.5 C 组。
+   * 刻意小于 sectionTokenBudget：组预算只管"封组"，读它时还有截断与标题/面包屑开销。
+   */
+  degradedChunkTokenBudget: 1500,
   searchContextChars: 200,
   /** 结构质量评分权重（M2，设计 §5.4A） */
   scoreWeights: { headingDensity: 0.35, cohesion: 0.35, dispersion: 0.2, paragraphLen: 0.1 },

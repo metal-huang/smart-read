@@ -18,9 +18,14 @@ export interface Span {
   endLine: number; // 1-based inclusive
 }
 
+/** 根级块：降级分段的最小单位，分隔线须被识别出来（它不成组，设计 §5.2-3） */
+export interface BlockSpan extends Span {
+  thematicBreak: boolean;
+}
+
 export interface ParseResult {
   headings: HeadingDraft[]; // 树（≥2 个标题时使用）
-  blocks: Span[]; // 根级块（段落/列表/代码等），降级分段用
+  blocks: BlockSpan[]; // 根级块（段落/列表/代码等），降级分段用
   paragraphs: Span[]; // 根级段落，评分器衔接度用
   lineCount: number;
   sourceText: string;
@@ -47,7 +52,7 @@ export function parseStructure(source: string): ParseResult {
   const tree = parser.parse(source);
 
   const flat: Array<{ level: number; text: string; startLine: number }> = [];
-  const blocks: Span[] = [];
+  const blocks: BlockSpan[] = [];
   const paragraphs: Span[] = [];
 
   for (const node of tree.children) {
@@ -56,7 +61,7 @@ export function parseStructure(source: string): ParseResult {
     if (node.type === "heading") {
       flat.push({ level: node.depth, text: headingText(node), startLine: pos.start.line });
     } else {
-      blocks.push({ startLine: pos.start.line, endLine: pos.end.line });
+      blocks.push({ startLine: pos.start.line, endLine: pos.end.line, thematicBreak: node.type === "thematicBreak" });
       if (node.type === "paragraph") {
         paragraphs.push({ startLine: pos.start.line, endLine: pos.end.line });
       }
