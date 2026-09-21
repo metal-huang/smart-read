@@ -43,6 +43,12 @@ describe("D3 文档头（frontmatter）", () => {
     });
   });
 
+  it("名片区原文逐字留存（不含分隔线），键值挑不出的嵌套条目靠它兜底", () => {
+    expect(parse.frontmatterRaw).toBe(
+      "title: 部署手册\ndate: 2026-09-14\ntags: [ops, mcp]\ndraft: false\nowner:\n  name: 张三",
+    );
+  });
+
   it("文档头占用的行不计入正文块，line_range 与真实行号对齐", () => {
     expect(byId("s-第一章-架构总览").lineRange[0]).toBe(lineOf("# 第一章 架构总览"));
     expect(byId("s-setext-一级标题").lineRange[0]).toBe(lineOf("Setext 一级标题"));

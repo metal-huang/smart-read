@@ -30,6 +30,8 @@ const PROSE_DOC = `${TMP}prose-long.md`;
 const HUGE_PROSE_DOC = `${TMP}prose-huge-block.md`;
 /** 超过大小上限的文档（G2 的用例载体，配 1KB 上限的配置使用） */
 const OVERSIZE_DOC = `${TMP}oversize.md`;
+/** 名片区原文超字符上限的文档（2026-09-22 裁定"原文整段也给"的截断护栏载体） */
+const HUGE_FM_DOC = `${TMP}frontmatter-huge.md`;
 /** BOM 用码点构造，免得源码里藏一个看不见的字符 */
 const BOM = String.fromCharCode(0xfeff);
 
@@ -68,6 +70,8 @@ interface OutlinePayload {
     total_tokens_estimate: number;
     token_estimate_method: string;
     frontmatter?: Record<string, string>;
+    frontmatter_raw?: string;
+    frontmatter_raw_truncated?: boolean;
   };
   structure: {
     total_sections: number;
@@ -214,6 +218,10 @@ beforeAll(() => {
     `小段开场。${paragraph(3, 3)}\n\n${paragraph(7, 250)}\n\n小段收尾。${paragraph(11, 3)}`,
     "utf8",
   );
+
+  // 名片区原文超上限：300 条键值，每条含 30 个汉字，必然越过 frontmatterRawCharLimit
+  const pad = Array.from({ length: 300 }, (_, i) => `note_${i}: ${"细节".repeat(15)}`).join("\n");
+  writeFileSync(HUGE_FM_DOC, `---\ntitle: 巨型名片\n${pad}\n---\n\n# 首节\n\n正文。\n`, "utf8");
 });
 
 afterAll(() => {
@@ -636,6 +644,40 @@ describe("§6 结构保真端到端（D 组）", () => {
     const p = rs.payload as { section_path: string; content: string };
     expect(p.section_path).toBe("第一章 架构总览 > 含**粗体**与`行内代码`的标题 ##");
     expect(p.content).toContain("这段是代码块之后的第一个段落");
+  });
+
+  it("名片区原文整段给出（2026-09-22 裁定）：挑不出的嵌套条目也在里面", async () => {
+    const { client } = await setup();
+    const { firstEnvelope } = await collectOutline(client, TITLE_DOC);
+    const fm = (firstEnvelope.payload as OutlinePayload).file_meta;
+    // 逐字原文，不含两侧分隔线；owner 是嵌套结构，键值挑不出，但原文带得回
+    expect(fm.frontmatter_raw).toBe("title: 部署手册\ndate: 2026-09-14\ntags: [ops, mcp]\ndraft: false\nowner:\n  name: 张三");
+    expect(fm.frontmatter?.owner).toBeUndefined();
+    expect(fm.frontmatter_raw_truncated).toBe(false);
+  });
+
+  it("名片原文超字符上限：只给到换行边界并显式标注，键值不受影响", async () => {
+    const { client } = await setup();
+    const opened = await outline(client, HUGE_FM_DOC);
+    const fm = (opened.payload as OutlinePayload).file_meta;
+    const raw = fm.frontmatter_raw!;
+    expect(fm.frontmatter_raw_truncated).toBe(true);
+    expect(raw.length).toBeLessThanOrEqual(CONFIG.frontmatterRawCharLimit);
+    // 断口不落在半条键值上：末条必须是完整一行，且不以换行结尾
+    expect(raw.endsWith("\n")).toBe(false);
+    expect(raw.split("\n").pop()).toMatch(/^note_\d+: (?:细节){15}$/);
+    // 开头不丢：第一行仍是 title，Agent 不会因为截断丢掉主题线索
+    expect(raw.startsWith("title: 巨型名片\n")).toBe(true);
+    expect(fm.frontmatter?.title).toBe("巨型名片");
+  });
+
+  it("无名片区的文档：原文与键值两个字段一起缺席", async () => {
+    const { client } = await setup();
+    const opened = await outline(client, BIG_DOC);
+    const fm = (opened.payload as OutlinePayload).file_meta;
+    expect("frontmatter" in fm).toBe(false);
+    expect("frontmatter_raw" in fm).toBe(false);
+    expect("frontmatter_raw_truncated" in fm).toBe(false);
   });
 });
 

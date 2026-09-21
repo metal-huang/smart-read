@@ -31,6 +31,8 @@ export interface ParseResult {
   blocks: BlockSpan[]; // 根级块（段落/列表/代码等），降级分段用
   paragraphs: Span[]; // 根级段落，preview（§6 D4）与评分器衔接度共用
   frontmatter?: Record<string, string>; // 文档头顶层标量键值（§6.1 可选增量）
+  /** 文档头整段原文（不含两侧分隔线）：产品主人 2026-09-22 裁定连原文一起给，出口在 router */
+  frontmatterRaw?: string;
   lineCount: number;
   sourceText: string;
 }
@@ -74,6 +76,7 @@ export function parseStructure(source: string): ParseResult {
   const blocks: BlockSpan[] = [];
   const paragraphs: Span[] = [];
   let frontmatter: Record<string, string> | undefined;
+  let frontmatterRaw: string | undefined;
 
   for (const node of tree.children) {
     const pos = node.position;
@@ -81,7 +84,9 @@ export function parseStructure(source: string): ParseResult {
     if (node.type === "heading") {
       flat.push({ level: node.depth, text: headingText(node), startLine: pos.start.line });
     } else if (node.type === "yaml") {
-      frontmatter = readFrontmatter((node as { value: string }).value);
+      const raw = (node as { value: string }).value;
+      frontmatter = readFrontmatter(raw);
+      frontmatterRaw = raw;
     } else {
       blocks.push({ startLine: pos.start.line, endLine: pos.end.line, thematicBreak: node.type === "thematicBreak" });
       if (node.type === "paragraph") {
@@ -106,6 +111,7 @@ export function parseStructure(source: string): ParseResult {
     blocks,
     paragraphs,
     ...(frontmatter && Object.keys(frontmatter).length > 0 ? { frontmatter } : {}),
+    ...(frontmatterRaw && frontmatterRaw.trim().length > 0 ? { frontmatterRaw } : {}),
     lineCount: source.length === 0 ? 0 : source.split("\n").length,
     sourceText: source,
   };

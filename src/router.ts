@@ -163,6 +163,7 @@ function buildParsedDoc(absPath: string, documentId: string, mtimeMs: number, si
     lineStarts: buildLineStarts(source),
     score,
     frontmatter: parse.frontmatter,
+    frontmatterRaw: parse.frontmatterRaw,
     // 折叠后的呈现序列随文档版本缓存：翻页请求因此只付窗口成本（设计 §4.2-6）
     outline: renderOutline(indexed.roots, score, mode === "degraded_summary", totalTokens),
     weightBytes: parsedWeight(source.length, indexed.index.size),
@@ -298,6 +299,24 @@ async function resolveTarget(
   };
 }
 
+/**
+ * 文档头出口（设计 §6.1；2026-09-22 裁定"名片原文整段也给"）：
+ * 挑出的单行条目 + 整段原文并列。原文超限只给前段并显式带 truncated 位——
+ * 不给一份看着完整实则缺尾的原文，比不给更坑。
+ */
+function frontmatterFields(p: ParsedDoc): Record<string, unknown> {
+  const fields: Record<string, unknown> = {};
+  if (p.frontmatter) fields.frontmatter = p.frontmatter;
+  const raw = p.frontmatterRaw;
+  if (!raw) return fields;
+  const limit = CONFIG.frontmatterRawCharLimit;
+  const truncated = raw.length > limit;
+  const cut = raw.lastIndexOf("\n", limit);
+  fields.frontmatter_raw = truncated ? raw.slice(0, cut > 0 ? cut : limit) : raw;
+  fields.frontmatter_raw_truncated = truncated;
+  return fields;
+}
+
 export async function handleOutline(args: OutlineArgs, sessions: SessionManager): Promise<Envelope> {
   sessions.sweep();
   const { session } = sessions.getOrCreate(args.session_id);
@@ -328,8 +347,8 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
       size_bytes: p.sizeBytes, // stat 的真实字节数（此前用 source.length 是字符数，中文文档会偏小）
       total_tokens_estimate: totalTokens,
       token_estimate_method: tokenEstimateMethod(),
-      // 文档头常含 description/tags，是 Agent 判断相关性的免费线索（设计 §6.1 可选增量）
-      ...(p.frontmatter ? { frontmatter: p.frontmatter } : {}),
+      // 文档头常含 description/tags，是 Agent 判断相关性的免费线索（设计 §6.1）
+      ...frontmatterFields(p),
     },
     structure: {
       total_sections: totalSections,

@@ -15,6 +15,11 @@ export const CONFIG = {
   maxFileSizeBytes: 20 * 1024 * 1024,
   /** 单会话已读清单保留条数（F5），超出即丢弃最旧并在 status 标注截断 */
   readHistoryLimit: 50,
+  /**
+   * 文档头原文进响应的字符上限：名片区动辄含整段摘要，不设闸会顶穿大纲窗预算。
+   * 超限只给前段并置 truncated 位（2026-09-22 裁定"原文整段也给"的配套护栏）。
+   */
+  frontmatterRawCharLimit: 4000,
   /** Q3 每 session 文档解析缓存上限（LRU 淘汰） */
   perSessionDocLimit: 10,
   /**
