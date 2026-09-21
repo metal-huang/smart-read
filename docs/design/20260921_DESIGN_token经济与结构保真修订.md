@@ -241,6 +241,14 @@
 | 8 | **两项预算默认值**（`overviewTokenBudget` / `degradedChunkTokenBudget`） | — | 按纪律**不在本文钉数值**：校准过程与终值记入 IMPL | config / IMPL |
 | 9 | **工具形态**（裁定过程中追加，超出现有 PRD 2.3.1 假设） | (a) 维持单一入口 `smart_read` + action 枚举；(b) 拆为四个语义化工具 | **已拍板（2026-09-21，产品主人裁定）：(b) 语义多工具**——`smart_read_outline` / `smart_read_section` / `smart_read_search` / `smart_read_status`，`session_id` 贯穿。理由：①单工具 schema（action 联合校验 + superRefine 跨字段）比四个独立 schema 更复杂；②Agent 按 description 选工具，独立 description 决策更短更准；③Anthropic 主流方向为多工具 + 清晰描述；④竞品的真缺陷是无状态/下标 id/无降级，与工具数量无关。PRD 已升 v1.6（§2.1/§2.3.1/§3.1 四工具 schema/§六.1/§1.4 护城河表述），AGENTS.md 工具集约定同步。**代码影响**：server.ts 注册四工具、router 拆 handler、S8 单工具红线测试反转为四工具集校验——随 M2.5 落地 | PRD v1.6、AGENTS.md、server.ts、router、测试 |
 
+### 10.1 裁定过程外采采纳项（2026-09-21 外部 AI 评审）
+
+| 采纳项 | 说明 | 去向 |
+| :--- | :--- | :--- |
+| **降级信封建议回退原生工具** | 降级响应的 `next_actions_hint` 增加"此文档超出本工具能力，可回退到原生 Grep/Read"类提示——与 mode 非闸门原则同构，Agent 卡死比走原生路更糟 | M2.5/M3 小增量（一行字符串） |
+| **大纲条目附高频词 tags** | 标题过短（"配置""注意事项"）时辅助选择；BM25 索引的每节高频词现成，成本近零。**驳回**其 `search_outline` 独立接口（违反多工具约定，功能并入 M4 search 标题加权） | M4（已写入 PRD 里程碑表 M4 行） |
+| **伪标题识别**（加粗当标题 `**一、概述**`） | 真实脏文档形态；v1 靠评分器低分→降级→伪目录兜底已优雅兜住，主动识别有误判风险（普通强调行），**记 v2 候选、需误判率数据**（与裁定 1 同思路：先兜底、拿数据再升级） | v2 backlog |
+
 ---
 
 ## 11. 里程碑重排
