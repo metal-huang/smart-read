@@ -5,8 +5,10 @@
  */
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createSmartReadServer } from "./server.js";
+import { warmEncoder } from "./tokenEstimator.js";
 
 async function main(): Promise<void> {
+  warmEncoder(); // 词表构建挪到启动，避免第一次工具调用背 0.4 秒（设计 M2.5 §3.2-6）
   const server = createSmartReadServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);

@@ -181,6 +181,7 @@ async function loadDocByPath(
 
   const empty = source.trim().length === 0;
   const parse = parseStructure(source);
+  const totalTokens = estimateTokens(source); // 全文只在此编码一次，随 DocState 缓存（设计 §3.2-2）
   const indexed = indexSections(parse);
   const doc: DocState = {
     documentId,
@@ -190,10 +191,11 @@ async function loadDocByPath(
     mode: empty ? "plain_text" : indexed.mode,
     modeReason: empty ? "空文件，无可读内容" : indexed.modeReason,
     source,
+    totalTokens,
     roots: indexed.roots,
     index: indexed.index,
     lineStarts: buildLineStarts(source),
-    score: empty ? undefined : scoreStructure(parse),
+    score: empty ? undefined : scoreStructure(parse, totalTokens),
     readHistory: [],
     lastAccess: Date.now(),
   };
@@ -243,7 +245,7 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
 
   const tree = doc.roots.map(toWire);
   const totalSections = countSections(doc.roots);
-  const totalTokens = estimateTokens(doc.source);
+  const totalTokens = doc.totalTokens;
   const degraded = doc.mode === "degraded_summary";
 
   const payload = {

@@ -13,6 +13,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseStructure } from "../src/pipeline/structureParser.js";
 import { scoreStructure } from "../src/pipeline/structureScorer.js";
+import { estimateTokens } from "../src/tokenEstimator.js";
 
 const OUT_DIR = fileURLToPath(new URL("./corpus/", import.meta.url));
 
@@ -161,7 +162,7 @@ function main(): void {
   for (const shape of SHAPES) {
     const text = shape.build(scale);
     writeFileSync(`${OUT_DIR}${shape.file}`, text, "utf8");
-    const scored = scoreStructure(parseStructure(text));
+    const scored = scoreStructure(parseStructure(text), estimateTokens(text));
     entries.push({
       file: shape.file,
       label: shape.label,

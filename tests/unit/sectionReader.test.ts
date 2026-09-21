@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
 import { buildLineStarts, indexSections, sliceLines } from "../../src/pipeline/sectionIndexer.js";
 import { readSection, truncateAtBudget } from "../../src/pipeline/sectionReader.js";
+import { estimateTokens } from "../../src/tokenEstimator.js";
 import { CONFIG } from "../../src/config.js";
 
 const SOURCE = `# 根节
@@ -113,6 +114,40 @@ describe("预算截断与续读闭环", () => {
     const { payload, notices } = readSection(node, index, SOURCE, lineStarts, 0, 9999);
     expect(payload.content).toBe("");
     expect(notices.join()).toContain("已到节末尾");
+  });
+});
+
+describe("token 账本自洽（设计 §3.2-4/5 比值法与减法）", () => {
+  const para = "这是一段用于撑大篇幅的测试文本，包含足够多的中文常用字，以便触发单节 token 预算截断逻辑，编号";
+  const giantSource = `# 巨型节\n\n${Array.from({ length: 120 }, (_, i) => `${para}${i}。`).join("\n\n")}\n`;
+
+  it("每跳预算守约、remaining 单调递减至 0、各跳 token 之和与整节精确值偏差 <15%", () => {
+    const { index, lineStarts } = setup(giantSource);
+    const node = index.get("s-巨型节")!;
+    const expected = sliceLines(giantSource, lineStarts, node.lineRange[0], node.meta.directEndLine);
+    const exactTotal = estimateTokens(expected);
+
+    let offset: number | undefined = undefined;
+    let deliveredTokens = 0;
+    let prevRemaining = Number.POSITIVE_INFINITY;
+    let hops = 0;
+    for (;;) {
+      const { payload } = readSection(node, index, giantSource, lineStarts, 0, offset);
+      deliveredTokens += payload.content_tokens;
+      expect(payload.content_tokens).toBeLessThanOrEqual(CONFIG.sectionTokenBudget + 50);
+      expect(payload.remaining_tokens).toBeLessThan(prevRemaining);
+      prevRemaining = payload.remaining_tokens;
+      hops++;
+      if (!payload.truncated) {
+        expect(payload.remaining_tokens).toBe(0);
+        break;
+      }
+      offset = payload.next_content_offset!;
+      if (hops > 100) throw new Error("续读未收敛");
+    }
+    // 每跳交付量精确、跳数由预算决定 ⇒ 账本合计应贴近整节精确 token
+    expect(Math.abs(deliveredTokens - exactTotal) / exactTotal).toBeLessThan(0.15);
+    expect(hops).toBeGreaterThan(1);
   });
 });
 

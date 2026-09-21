@@ -11,6 +11,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Envelope, ToolName } from "../../src/types.js";
 import type { SectionWire } from "../../src/router.js";
 import { createSmartReadServer } from "../../src/server.js";
+import { estimateTokens } from "../../src/tokenEstimator.js";
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
 const TMP = fileURLToPath(new URL("../.tmp/", import.meta.url));
@@ -107,8 +108,26 @@ describe("AC-1 结构文档全流程", () => {
     expect(payload.structure.total_sections).toBeGreaterThan(20);
     expect(payload.structure.max_depth).toBe(3);
     expect(payload.structure_quality!.score).toBeGreaterThanOrEqual(0.6);
-    expect(envelope.token_estimate).toBeLessThan(payload.file_meta.total_tokens_estimate * 0.1);
+    // 信封的 token_estimate 走字符数/4 启发式（设计 §3.2-3），不参与预算决策；
+    // AC-1 的"响应远小于全文"两侧须同计量口径，故响应体在测试内离线精确编码
+    const exactResponse = estimateTokens(JSON.stringify(envelope.payload));
+    expect(exactResponse).toBeLessThan(payload.file_meta.total_tokens_estimate * 0.1);
+    expect(envelope.token_estimate).toBeGreaterThan(0);
     expect(["tiktoken", "heuristic"]).toContain(payload.file_meta.token_estimate_method);
+  });
+
+  it("大纲子树估算与 depth 实读内容误差 <15%（AC-1 第 3 项，自底向上求和的精度守卫）", async () => {
+    const { client } = await setup();
+    const opened = await outline(client, BIG_DOC);
+    const session = opened.session_id;
+    // 选一个"子节点全为叶子"的节：depth=1 即覆盖其整棵子树，实读量可与子树估算直接对账
+    const node = flattenTree((opened.payload as OverviewPayload).structure.tree).find(
+      (n) => n.section_id === "s-数据管道--采集",
+    )!;
+    expect(node.children.every((c) => c.children.length === 0)).toBe(true);
+    const rs = await section(client, node.section_id, { depth: 1, session_id: session });
+    const read = (rs.payload as { content_tokens: number }).content_tokens;
+    expect(Math.abs(read - node.token_estimate) / node.token_estimate).toBeLessThan(0.15);
   });
 
   it("section depth=0 内容边界对齐标题层级（AC-1 第 2 项）", async () => {

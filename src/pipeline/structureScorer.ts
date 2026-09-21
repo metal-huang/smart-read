@@ -4,7 +4,6 @@
  * 四指标：标题密度 / 平均段落长度 / 相邻段落 bigram 衔接率 / top 高频词段间分布熵。
  */
 import { CONFIG } from "../config.js";
-import { estimateTokens } from "../tokenEstimator.js";
 import { tokenize, bigramSet, jaccard } from "../search/tokenizer.js";
 import { sliceLines, buildLineStarts } from "./sectionIndexer.js";
 import type { ParseResult, HeadingDraft } from "./structureParser.js";
@@ -37,9 +36,9 @@ function flattenHeadings(nodes: HeadingDraft[]): HeadingDraft[] {
 
 function strategyHint(score: number): string {
   const [low, high] = CONFIG.strategyHintThresholds;
-  if (score >= high) return "结构良好，建议以 read_section 逐层下钻为主";
-  if (score >= low) return "结构中等，建议下钻与 search 结合";
-  return "结构稀疏，建议以 search 为主、按段落 chunk 浏览，慎用逐层下钻";
+  if (score >= high) return "结构良好，建议以 smart_read_section 逐层下钻为主";
+  if (score >= low) return "结构中等，建议下钻与 smart_read_search 结合";
+  return "结构稀疏，建议以 smart_read_search 为主、按段落 chunk 浏览，慎用逐层下钻";
 }
 
 /** top 高频词的段间分布熵（归一至 [0,1]）：熵高 = 词均匀散落各段 = 主题离散 */
@@ -88,7 +87,11 @@ function termDispersion(paragraphTexts: string[]): number {
   return total / candidates.length;
 }
 
-export function scoreStructure(parse: ParseResult): StructureScore {
+/**
+ * @param totalTokens 全文精确 token 数，由调用方算好传入——评分器不再自行编码，
+ *   否则同一次请求内同一份全文被分词计数两遍（PRD 第六部分反模式 10）。
+ */
+export function scoreStructure(parse: ParseResult, totalTokens: number): StructureScore {
   // 空文档无可读内容：全部分量 0，直接最低档（避免"无段落=满分中性"的虚高）
   if (parse.sourceText.trim().length === 0) {
     return {
@@ -100,7 +103,6 @@ export function scoreStructure(parse: ParseResult): StructureScore {
   const lineStarts = buildLineStarts(parse.sourceText);
   const paragraphTexts = parse.paragraphs.map((p) => sliceLines(parse.sourceText, lineStarts, p.startLine, p.endLine));
   const headings = flattenHeadings(parse.headings);
-  const totalTokens = estimateTokens(parse.sourceText);
 
   // 指标 1：标题密度（无标题 = 0 分量）
   const headingDensity = totalTokens > 0 ? headings.length / (totalTokens / 1000) : 0;

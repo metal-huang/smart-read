@@ -15,6 +15,7 @@ function fakeDoc(i: number): DocState {
     mtimeMs: i,
     mode: "structured",
     source: "",
+    totalTokens: 0,
     roots: [],
     index: new Map(),
     lineStarts: [0],

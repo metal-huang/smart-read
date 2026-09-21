@@ -57,6 +57,12 @@ function metric(name: string, value: string, note = ""): void {
   rows.push([name, value, note]);
 }
 
+/**
+ * 响应体精确 token：信封字段 `token_estimate` 自 A 组起走字符数/4 启发式（设计 §3.2-3），
+ * 度量台要看"这份大纲到底多大"必须自己精确编码一遍——基准是离线指标，允许付全量编码成本。
+ */
+const bodyTokens = (payload: unknown): number => estimateTokens(JSON.stringify(payload));
+
 async function timed<T>(fn: () => Promise<T>): Promise<[T, number]> {
   const t = Date.now();
   const r = await fn();
@@ -81,11 +87,12 @@ async function measureOne(key: Key): Promise<void> {
     const [hot, hotMs] = await timed(() => handleOutline({ path, session_id: cold.session_id }, sessions));
     const hp = hot.payload as OverviewPayload;
     metric("outline 冷（服务启动后首次调用）", `${coldMs} ms`, `全文 ${cp.file_meta.total_tokens_estimate} token / ${cp.structure.total_sections} 节，含编码器构建与 JIT 冷启动`);
-    metric("outline 热（解析已缓存）", `${hotMs} ms`, "仍每次重算全文 token + 响应体 token");
+    metric("outline 热（解析已缓存）", `${hotMs} ms`, "A 组后全文 token 与响应体编码均已移出请求路径");
     const t = Date.now();
     estimateTokens(readFileSync(path, "utf8"));
-    metric("└ 全文纯编码（稳态）", `${Date.now() - t} ms`, "上项耗时中可归因于重复编码的部分");
-    metric("响应体 / 全文 token", `${((hot.token_estimate / hp.file_meta.total_tokens_estimate) * 100).toFixed(1)}%`, `${hot.token_estimate} vs ${hp.file_meta.total_tokens_estimate}｜AC-1 要求 <10%`);
+    metric("└ 全文纯编码（稳态）", `${Date.now() - t} ms`, "仅作参照：本步后请求路径不再付这笔钱");
+    const outlineBody = bodyTokens(hot.payload);
+    metric("响应体 / 全文 token", `${((outlineBody / hp.file_meta.total_tokens_estimate) * 100).toFixed(1)}%`, `${outlineBody} vs ${hp.file_meta.total_tokens_estimate}｜离线精确编码｜AC-1 要求 <10%`);
   }
 
   if (key === "giant") {
@@ -102,9 +109,9 @@ async function measureOne(key: Key): Promise<void> {
     );
     const hops = Math.ceil(p1.remaining_tokens / HOP_BUDGET_TOKENS) + 1;
     metric("该节规模", `${giantNode.token_estimate} token`, `${readFileSync(path, "utf8").length} 字符的文档，正文集中在单个二级节`);
-    metric("首跳（冷，含编码冷启动）", `${h1Ms} ms`, `交付 ${p1.content.length} 字符｜剩余 ${p1.remaining_tokens} token`);
+    metric("首跳（冷，含编码冷启动）", `${h1Ms} ms`, `交付 ${p1.content.length} 字符｜剩余 ${p1.remaining_tokens} token（密度估算值，A 组后不再编码剩余全文）`);
     metric("续读第二跳（热）", `${h2Ms} ms`, `交付 ${(h2.payload as SectionPayload).content.length} 字符`);
-    metric("读完该节推算总耗时", `${((h1Ms + h2Ms * (hops - 1)) / 1000).toFixed(0)} 秒`, `约 ${hops} 跳 × ${HOP_BUDGET_TOKENS} token/跳`);
+    metric("读完该节推算总耗时", `${((h1Ms + h2Ms * (hops - 1)) / 1000).toFixed(0)} 秒`, `约 ${hops} 跳 × ${HOP_BUDGET_TOKENS} token/跳（跳数按剩余估算推算，非精确）`);
   }
 
   if (key === "prose") {
@@ -113,7 +120,8 @@ async function measureOne(key: Key): Promise<void> {
     const docTokens = estimateTokens(readFileSync(path, "utf8"));
     metric("outline 冷", `${ovMs} ms`, `${ov.mode}｜${docTokens} token 全文`);
     metric("降级 chunk 数", String(op.structure.total_sections), "基线为一段一 chunk");
-    metric("响应体 / 全文 token", `${((ov.token_estimate / docTokens) * 100).toFixed(0)}%`, `${ov.token_estimate} vs ${docTokens}｜AC-1 要求 <10%`);
+    const proseBody = bodyTokens(ov.payload);
+    metric("响应体 / 全文 token", `${((proseBody / docTokens) * 100).toFixed(0)}%`, `${proseBody} vs ${docTokens}｜离线精确编码｜AC-1 要求 <10%`);
   }
 
   if (key === "wide") {
@@ -126,7 +134,8 @@ async function measureOne(key: Key): Promise<void> {
       handleSection({ section_id: target.section_id, session_id: ov.session_id }, sessions),
     );
     const rp = rs.payload as SectionPayload;
-    metric("读单节响应体", `${rs.token_estimate} token`, `正文仅 ${rp.content.length} 字符｜siblings ${rp.breadcrumb.siblings.length} 条`);
+    const wideBody = bodyTokens(rs.payload);
+    metric("读单节响应体", `${wideBody} token`, `离线精确编码｜正文仅 ${rp.content.length} 字符｜siblings ${rp.breadcrumb.siblings.length} 条`);
   }
 
   metric("进程 RSS 峰值", `${(process.memoryUsage().rss / 1048576).toFixed(0)} MB`, fileOf(key));

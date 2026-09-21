@@ -102,9 +102,10 @@ function makeNode(
   lineStarts: number[],
   meta: Omit<SectionMeta, "directEndLine">,
 ): IndexedNode {
-  const fullText = sliceLines(source, lineStarts, startLine, endLine);
-  const bodyStart = Math.min(startLine + 1, endLine);
-  const bodyText = sliceLines(source, lineStarts, bodyStart, endLine);
+  // 只编码「直接内容」（标题行至 directEndLine）；子树估算由 build() 自底向上求和（设计 §3.2-1）
+  const directText = sliceLines(source, lineStarts, startLine, directEndLine);
+  const bodyStart = Math.min(startLine + 1, directEndLine);
+  const bodyText = sliceLines(source, lineStarts, bodyStart, directEndLine);
   const previewLine =
     bodyText
       .split("\n")
@@ -115,7 +116,7 @@ function makeNode(
     title,
     level,
     lineRange: [startLine, endLine],
-    tokenEstimate: estimateTokens(fullText),
+    tokenEstimate: estimateTokens(directText),
     preview: previewLine.slice(0, CONFIG.overviewPreviewChars),
     children: [],
     meta: { ...meta, directEndLine },
@@ -174,6 +175,9 @@ export function indexSections(parse: ParseResult): IndexResult {
       { parentId: meta.parentId, siblingIds: meta.siblingIds },
     );
     node.children = draft.children.map(build);
+    // 子树估算 = 直接内容 + 各子树（自底向上，全文因此只整体编码一次）。
+    // BPE 不跨边界可加，求和漏掉拼接换行——偏差由 AC-1 的「误差 <15%」约束兜住（设计 §3.2-1）
+    node.tokenEstimate += node.children.reduce((sum, c) => sum + c.tokenEstimate, 0);
     index.set(meta.id, node);
     return node;
   };

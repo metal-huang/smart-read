@@ -4,25 +4,32 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
 import { scoreStructure } from "../../src/pipeline/structureScorer.js";
+import { estimateTokens } from "../../src/tokenEstimator.js";
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
 const read = (name: string) => readFileSync(`${FIXTURES}${name}`, "utf8");
 
+/** 全文 token 由调用方算好传入（评分器自身不编码，反模式 10） */
+const scoreOf = (text: string) => {
+  const parse = parseStructure(text);
+  return scoreStructure(parse, estimateTokens(text));
+};
+
 describe("分档", () => {
   it("结构良好的文档 → score ≥ 0.6，hint 导向下钻（structured-3-levels.md）", () => {
-    const score = scoreStructure(parseStructure(read("structured-3-levels.md")));
+    const score = scoreOf(read("structured-3-levels.md"));
     expect(score.score).toBeGreaterThanOrEqual(0.6);
-    expect(score.strategy_hint).toBe("结构良好，建议以 read_section 逐层下钻为主");
+    expect(score.strategy_hint).toBe("结构良好，建议以 smart_read_section 逐层下钻为主");
   });
 
   it("东拉西扯的烂文档 → score < 0.3，hint 导向 search（messy-rambling.md）", () => {
-    const score = scoreStructure(parseStructure(read("messy-rambling.md")));
+    const score = scoreOf(read("messy-rambling.md"));
     expect(score.score).toBeLessThan(0.3);
-    expect(score.strategy_hint).toBe("结构稀疏，建议以 search 为主、按段落 chunk 浏览，慎用逐层下钻");
+    expect(score.strategy_hint).toBe("结构稀疏，建议以 smart_read_search 为主、按段落 chunk 浏览，慎用逐层下钻");
   });
 
   it("四指标均在合理数值范围", () => {
-    const { metrics } = scoreStructure(parseStructure(read("structured-3-levels.md")));
+    const { metrics } = scoreOf(read("structured-3-levels.md"));
     expect(metrics.heading_density).toBeGreaterThan(0);
     expect(metrics.avg_paragraph_tokens).toBeGreaterThan(0);
     expect(metrics.lexical_cohesion).toBeGreaterThanOrEqual(0);
@@ -34,20 +41,18 @@ describe("分档", () => {
 
 describe("确定性", () => {
   it("同输入两次评分结果全等", () => {
-    const parse = parseStructure(read("messy-rambling.md"));
-    expect(scoreStructure(parse)).toEqual(scoreStructure(parseStructure(read("messy-rambling.md"))));
+    expect(scoreOf(read("messy-rambling.md"))).toEqual(scoreOf(read("messy-rambling.md")));
   });
 });
 
 describe("退化输入", () => {
   it("无标题散文（degraded 路径仍可评分）不抛错", () => {
-    const score = scoreStructure(parseStructure(read("no-heading-prose.md")));
+    const score = scoreOf(read("no-heading-prose.md"));
     expect(score.score).toBeGreaterThanOrEqual(0);
     expect(score.score).toBeLessThanOrEqual(1);
   });
 
   it("空文档 → score 0 + 最低档 hint，不抛错", () => {
-    const score = scoreStructure(parseStructure(""));
-    expect(score.score).toBeLessThan(0.3);
+    expect(scoreOf("").score).toBeLessThan(0.3);
   });
 });

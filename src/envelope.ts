@@ -1,5 +1,5 @@
 /** 信封构造器 + next_actions_hint 生成（设计 §4.1）。 */
-import { estimateTokens } from "./tokenEstimator.js";
+import { estimateHeuristic } from "./tokenEstimator.js";
 import { recordMetric } from "./metrics.js";
 import type { Envelope, Mode, ToolName } from "./types.js";
 
@@ -18,10 +18,13 @@ export interface EnvelopeInput {
 }
 
 export function makeEnvelope(input: EnvelopeInput): Envelope {
+  const text = JSON.stringify(input.payload ?? null);
   const envelope: Envelope = {
     session_id: input.sessionId,
     mode: input.mode,
-    token_estimate: estimateTokens(JSON.stringify(input.payload ?? null)),
+    // 响应体计量走启发式（设计 §3.2-3）：它只回答"这次响应多大"，不参与任何预算决策，
+    // 而预算决策依赖的节级/全文/交付量一律精确 BPE。每个响应全量编码一遍等于把成本税摊给调用方。
+    token_estimate: estimateHeuristic(text),
     payload: input.payload,
   };
   if (input.documentId !== undefined) envelope.document_id = input.documentId;

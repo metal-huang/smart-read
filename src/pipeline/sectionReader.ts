@@ -81,17 +81,45 @@ function assemblePieces(
   return { full: texts.join("\n"), pieces };
 }
 
-/** 预算 → 字符上限：估算 prefix ≤ budget 的最大长度（二分） */
-function charCapForBudget(text: string, budget: number): number {
-  if (estimateTokens(text) <= budget) return text.length;
-  let lo = 0;
-  let hi = text.length;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (estimateTokens(text.slice(0, mid)) <= budget) lo = mid;
-    else hi = mid - 1;
+/**
+ * 预算 → 切点：比值法（设计 §3.2-4），取代原"整窗编码 + 二分"。
+ *
+ * 原实现的成本是 O(窗长)：每次续读都要把剩余全文编码一遍（实测 61.6 万字符的巨型节
+ * 单跳 5.8 秒）。本法先编码一个**有界样本**（≤ 预算×4 字符）得到局部"字符/token 密度"，
+ * 据密度定候选切点，再对候选前缀做至多 2 次精确编码校正——每次编码规模都是预算量级，
+ * 与文档大小无关。样本覆盖整窗时窗口 token 为精确值，否则为估算（字段名本就是 estimate）。
+ */
+const SAMPLE_CHARS_PER_BUDGET_TOKEN = 4;
+const MAX_CORRECTIONS = 2;
+
+interface WindowFit {
+  /** 预算内可交付的字符数（未做段落边界回退前的硬切点） */
+  cutChars: number;
+  truncated: boolean;
+  /** 整窗 token（精确或密度估算，见上） */
+  windowTokens: number;
+  /** cutChars 的精确 token */
+  cutTokens: number;
+}
+
+function fitWindow(window: string, budget: number): WindowFit {
+  const chars = window.length;
+  const sampleLen = Math.min(chars, budget * SAMPLE_CHARS_PER_BUDGET_TOKEN);
+  const sampleTokens = estimateTokens(window.slice(0, sampleLen));
+  const density = sampleTokens > 0 ? sampleLen / sampleTokens : SAMPLE_CHARS_PER_BUDGET_TOKEN; // 字符/token
+  const windowTokens = sampleLen === chars ? sampleTokens : Math.ceil(chars / density);
+  if (windowTokens <= budget) {
+    // 整窗装得下：此时窗长 ≤ 预算×密度，编码规模受预算约束而非文档规模约束
+    return { cutChars: chars, truncated: false, windowTokens, cutTokens: sampleLen === chars ? sampleTokens : estimateTokens(window) };
   }
-  return lo;
+
+  let cut = Math.min(chars, Math.max(1, Math.floor(budget * density)));
+  let tokens = estimateTokens(window.slice(0, cut));
+  for (let i = 0; i < MAX_CORRECTIONS && tokens > budget && cut > 1; i++) {
+    cut = Math.max(1, Math.floor(cut * (budget / tokens)));
+    tokens = estimateTokens(window.slice(0, cut));
+  }
+  return { cutChars: cut, truncated: cut < chars, windowTokens, cutTokens: tokens };
 }
 
 const HIGH_SURROGATE_MIN = 0xd800;
@@ -101,41 +129,48 @@ export interface TruncationResult {
   content: string;
   truncated: boolean;
   deliveredEnd: number; // 窗口内实际交付的字符数
-  remainingTokens: number;
+  contentTokens: number; // 交付部分的精确 token
+  remainingTokens: number; // 剩余 token = 整窗 − 交付（设计 §3.2-5，不再编码剩余全文）
 }
 
 /**
  * §5.2 截断流程：预算字符上限内向前找最近 "\n\n"（段落边界）；
- * 找不到则硬切（码点对齐：切点落在代理对中间时回退 1 个 code unit）。
+ * 找不到则硬切（码点对齐：切点落在代理对中间时前进 1 个 code unit）。
  */
 export function truncateAtBudget(full: string, offset: number, budget: number): TruncationResult {
   const window = full.slice(offset);
-  if (window.length === 0) return { content: "", truncated: false, deliveredEnd: 0, remainingTokens: 0 };
-
-  let cutAt = charCapForBudget(window, budget);
-  if (cutAt < window.length) {
-    const paraBoundary = window.lastIndexOf("\n\n", cutAt - 1);
-    if (paraBoundary !== -1) {
-      cutAt = paraBoundary + 2;
-    } else {
-      // 硬切 fallback：码点对齐。切点劈开代理对时前进 1 个 code unit（而非回退——
-      // 回退到 0 会让续读 offset 永不前进造成死循环；前进的预算过冲 ≤1 code unit）
-      const prev = window.charCodeAt(cutAt - 1);
-      const next = window.charCodeAt(cutAt);
-      const isHigh = prev >= HIGH_SURROGATE_MIN && prev <= HIGH_SURROGATE_MAX;
-      const isLow = next >= 0xdc00 && next <= 0xdfff;
-      if (isHigh && isLow) cutAt++;
-    }
-    cutAt = Math.min(Math.max(1, cutAt), window.length);
-    const content = window.slice(0, cutAt);
-    return {
-      content,
-      truncated: true,
-      deliveredEnd: cutAt,
-      remainingTokens: estimateTokens(window.slice(cutAt)),
-    };
+  if (window.length === 0) {
+    return { content: "", truncated: false, deliveredEnd: 0, contentTokens: 0, remainingTokens: 0 };
   }
-  return { content: window, truncated: false, deliveredEnd: cutAt, remainingTokens: 0 };
+
+  const fit = fitWindow(window, budget);
+  if (!fit.truncated) {
+    return { content: window, truncated: false, deliveredEnd: window.length, contentTokens: fit.cutTokens, remainingTokens: 0 };
+  }
+
+  let cut = fit.cutChars;
+  const paraBoundary = window.lastIndexOf("\n\n", cut - 1);
+  if (paraBoundary !== -1) {
+    cut = paraBoundary + 2;
+  } else {
+    // 硬切 fallback：码点对齐。切点劈开代理对时前进 1 个 code unit（而非回退——
+    // 回退到 0 会让续读 offset 永不前进造成死循环；前进的预算过冲 ≤1 code unit）
+    const prev = window.charCodeAt(cut - 1);
+    const next = window.charCodeAt(cut);
+    const isHigh = prev >= HIGH_SURROGATE_MIN && prev <= HIGH_SURROGATE_MAX;
+    const isLow = next >= 0xdc00 && next <= 0xdfff;
+    if (isHigh && isLow) cut++;
+  }
+  cut = Math.min(Math.max(1, cut), window.length);
+  const content = window.slice(0, cut);
+  const contentTokens = cut === fit.cutChars ? fit.cutTokens : estimateTokens(content);
+  return {
+    content,
+    truncated: true,
+    deliveredEnd: cut,
+    contentTokens,
+    remainingTokens: Math.max(0, fit.windowTokens - contentTokens),
+  };
 }
 
 /**
@@ -156,6 +191,7 @@ export function readSection(
   const atEnd = contentOffset !== undefined && contentOffset >= full.length;
   let content: string;
   let truncated: boolean;
+  let contentTokens = 0;
   let remainingTokens = 0;
   let nextContentOffset: number | null = null;
   let deliveredGlobalEnd = full.length;
@@ -164,21 +200,15 @@ export function readSection(
     content = "";
     truncated = false;
     notices.push("已到节末尾，无剩余内容");
-  } else if (contentOffset !== undefined && contentOffset > 0) {
-    // 续读：从 offset 原样开始（不回退到段首，避免重复内容）
-    const r = truncateAtBudget(full, contentOffset, budget);
-    content = r.content;
-    truncated = r.truncated;
-    remainingTokens = r.remainingTokens;
-    deliveredGlobalEnd = contentOffset + r.deliveredEnd;
-    if (truncated) nextContentOffset = deliveredGlobalEnd;
   } else {
-    const r = truncateAtBudget(full, 0, budget);
+    // 首轮与续读同一条路径：offset=0 与 offset>0 只差起点，续读不回退到段首以免重复内容
+    const r = truncateAtBudget(full, contentOffset ?? 0, budget);
     content = r.content;
     truncated = r.truncated;
+    contentTokens = r.contentTokens;
     remainingTokens = r.remainingTokens;
-    deliveredGlobalEnd = r.deliveredEnd;
-    if (truncated) nextContentOffset = r.deliveredEnd;
+    deliveredGlobalEnd = (contentOffset ?? 0) + r.deliveredEnd;
+    if (truncated) nextContentOffset = deliveredGlobalEnd;
   }
 
   // children 标注：depth 未覆盖 → omitted；被截断切掉（含部分交付）→ omitted
@@ -195,7 +225,7 @@ export function readSection(
       section_path: sectionPath(node, index),
       depth_applied: depth,
       content,
-      content_tokens: estimateTokens(content),
+      content_tokens: contentTokens,
       truncated,
       remaining_tokens: remainingTokens,
       next_content_offset: nextContentOffset,

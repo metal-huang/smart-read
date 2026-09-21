@@ -103,6 +103,8 @@ export interface DocState {
   mode: Mode;
   modeReason?: string;
   source: string;
+  /** 全文精确 token 数：解析时算一次进缓存，outline 直接取（设计 §3.2-2） */
+  totalTokens: number;
   roots: IndexedNode[];
   /** M2：section_id → 节点索引 */
   index: Map<string, IndexedNode>;
