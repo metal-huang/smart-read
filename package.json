@@ -19,7 +19,8 @@
     "dev": "tsx src/index.ts",
     "test": "vitest run",
     "bench:gen": "tsx bench/gen-corpus.ts",
-    "bench:perf": "tsx bench/measure-perf.ts"
+    "bench:perf": "tsx bench/measure-perf.ts",
+    "check:perf": "tsx bench/verify-perf.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",

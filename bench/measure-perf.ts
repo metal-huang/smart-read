@@ -64,8 +64,14 @@ interface SectionPayload {
 const structureOf = (e: Envelope) => (e.payload as OutlinePayload).structure;
 
 const rows: string[][] = [];
+/** 机器可读出口（H3 守卫用）：稳定 id → 数值。人类读的表与守卫读的数是同一次测量的两个投影 */
+const numerics: Record<string, number> = {};
 function metric(name: string, value: string, note = ""): void {
   rows.push([name, value, note]);
+}
+function num(id: string, value: number): number {
+  numerics[id] = value;
+  return value;
 }
 
 /**
@@ -118,11 +124,21 @@ async function measureOne(key: Key): Promise<void> {
     const [hot, hotMs] = await timed(() => handleOutline({ path, session_id: cold.session_id }, sessions));
     const hs = structureOf(hot);
     const docTokens = (hot.payload as OutlinePayload).file_meta.total_tokens_estimate;
+    num("doc_tokens", docTokens);
+    num("total_sections", cs.total_sections);
     metric("outline 冷（服务启动后首次调用）", `${coldMs} ms`, `全文 ${docTokens} token / ${cs.total_sections} 节，含编码器构建与 JIT 冷启动`);
     metric("outline 热（解析已缓存）", `${hotMs} ms`, "全文 token、呈现序列与响应体编码均不在请求路径上");
     const firstBody = wireTokens(hs.tree);
+    num("outline_cold_ms", coldMs);
+    num("outline_hot_ms", hotMs);
+    num("first_window_body_tokens", firstBody);
+    num("first_window_ratio_pct", +((firstBody / docTokens) * 100).toFixed(2));
     metric("响应体 / 全文 token（首窗）", `${((firstBody / docTokens) * 100).toFixed(1)}%`, `${firstBody} vs ${docTokens}｜大纲载体精确编码｜AC-1 要求 <10%`);
     const full = await pageOutline(sessions, path, cold.session_id);
+    num("full_outline_tokens", full.wire);
+    num("full_outline_ratio_pct", +((full.wire / docTokens) * 100).toFixed(2));
+    num("full_outline_windows", full.windows);
+    num("first_window_entries", outlineEntries(hs).length);
     metric("└ 完整大纲 / 全文 token", `${((full.wire / docTokens) * 100).toFixed(1)}%`, `${full.wire} token 分 ${full.windows} 窗交付（presentation=${full.form}）`);
     metric("└ 首窗条目数", String(outlineEntries(hs).length), `预算 ${CONFIG.overviewTokenBudget} 启发式单位/窗，序列共 ${full.entries.length} 条`);
   }
@@ -139,6 +155,10 @@ async function measureOne(key: Key): Promise<void> {
       handleSection({ section_id: giantId, content_offset: p1.next_content_offset!, session_id: ov.session_id }, sessions),
     );
     const hops = Math.ceil(p1.remaining_tokens / HOP_BUDGET_TOKENS) + 1;
+    num("giant_section_tokens", giantNode.token_estimate);
+    num("hop1_ms", h1Ms);
+    num("hop2_ms", h2Ms);
+    num("projected_full_read_seconds", +((h1Ms + h2Ms * (hops - 1)) / 1000).toFixed(1));
     metric("该节规模", `${giantNode.token_estimate} token`, `${readFileSync(path, "utf8").length} 字符的文档，正文集中在单个二级节`);
     metric("首跳（冷，含编码冷启动）", `${h1Ms} ms`, `交付 ${p1.content.length} 字符｜剩余 ${p1.remaining_tokens} token（密度估算值，A 组后不再编码剩余全文）`);
     metric("续读第二跳（热）", `${h2Ms} ms`, `交付 ${(h2.payload as SectionPayload).content.length} 字符`);
@@ -151,11 +171,19 @@ async function measureOne(key: Key): Promise<void> {
     const source = readFileSync(path, "utf8");
     const docTokens = estimateTokens(source);
     const paraCount = source.split("\n\n").length;
+    num("degraded_outline_cold_ms", ovMs);
+    num("doc_tokens", docTokens);
+    num("paragraph_count", paraCount);
+    num("chunk_count", os.total_sections);
     metric("outline 冷", `${ovMs} ms`, `${ov.mode}｜${docTokens} token 全文`);
     metric("降级 chunk 数", String(os.total_sections), `${paraCount} 个自然段 ÷ 约 ${Math.round(paraCount / os.total_sections)} 段/组（预算 degradedChunkTokenBudget=${CONFIG.degradedChunkTokenBudget}；C2 前为一段一 chunk=${paraCount}）`);
     const proseBody = wireTokens(os.tree);
+    num("first_window_body_tokens", proseBody);
+    num("first_window_ratio_pct", +((proseBody / docTokens) * 100).toFixed(2));
     metric("响应体 / 全文 token（首窗）", `${((proseBody / docTokens) * 100).toFixed(0)}%`, `${proseBody} vs ${docTokens}｜大纲载体精确编码｜AC-1 要求 <10%`);
     const full = await pageOutline(sessions, path, ov.session_id);
+    num("full_list_ratio_pct", +((full.wire / docTokens) * 100).toFixed(2));
+    num("full_list_windows", full.windows);
     metric("└ 完整列表 / 全文 token", `${((full.wire / docTokens) * 100).toFixed(0)}%`, `${full.entries.length} 条分 ${full.windows} 窗（presentation=${full.form}）`);
   }
 
@@ -169,11 +197,16 @@ async function measureOne(key: Key): Promise<void> {
     );
     const rp = rs.payload as SectionPayload;
     const wideBody = bodyTokens(rs.payload);
+    num("single_section_body_tokens", wideBody);
+    num("breadcrumb_fields", Object.keys(rp.breadcrumb).length);
     metric("读单节响应体", `${wideBody} token`, `离线精确编码｜正文仅 ${rp.content.length} 字符｜同级 ${rp.breadcrumb.siblings_total} 节而 breadcrumb 只 ${Object.keys(rp.breadcrumb).length} 字段（E 组后恒定）`);
     const full = await pageOutline(sessions, path, ov.session_id);
+    num("outline_windows", full.windows);
+    num("outline_entries", full.entries.length);
     metric("└ 完整大纲窗数", String(full.windows), `${full.entries.length} 条同级节 ÷ 预算 ${CONFIG.overviewTokenBudget} 单位`);
   }
 
+  num("rss_mb", Math.round(process.memoryUsage().rss / 1048576));
   metric("进程 RSS 峰值", `${(process.memoryUsage().rss / 1048576).toFixed(0)} MB`, fileOf(key));
 }
 
@@ -182,27 +215,48 @@ function printRows(key: Key): void {
   for (const [name, value, note] of rows) console.log(`  ${name.padEnd(30)} ${value.padStart(12)}   ${note}`);
 }
 
-function runAll(): void {
-  const manifest = JSON.parse(readFileSync(`${CORPUS}manifest.json`, "utf8")) as { scale: number };
-  console.log(`语料 scale=${manifest.scale}｜每语料独立进程（顺序无关）｜${new Date().toISOString().slice(0, 10)}`);
+/** --json：只出机器可读数值（H3 守卫的输入），人类表照旧走默认输出 */
+function emitJson(key: Key): void {
+  console.log(JSON.stringify({ key, metrics: numerics }));
+}
+
+function runAll(json: boolean): void {
+  if (!json) {
+    const manifest = JSON.parse(readFileSync(`${CORPUS}manifest.json`, "utf8")) as { scale: number };
+    console.log(`语料 scale=${manifest.scale}｜每语料独立进程（顺序无关）｜${new Date().toISOString().slice(0, 10)}`);
+  }
+  const collected: Record<string, Record<string, number>> = {};
   for (const key of KEYS) {
+    if (json) {
+      const out = execFileSync(process.execPath, ["--import", "tsx", SELF, `--only=${key}`, "--json"], { encoding: "utf8" });
+      for (const line of out.trim().split("\n")) {
+        const parsed = JSON.parse(line) as { key: Key; metrics: Record<string, number> };
+        collected[parsed.key] = parsed.metrics;
+      }
+      continue;
+    }
     execFileSync(process.execPath, ["--import", "tsx", SELF, `--only=${key}`], { stdio: "inherit" });
   }
-  console.log("\n本脚本只度量不断言；阈值守卫见 DESIGN M2.5 §8 H3（待建）。");
+  if (json) {
+    console.log(JSON.stringify(collected));
+    return;
+  }
+  console.log("\n本脚本只度量不断言；阈值守卫见 `npm run check:perf`（DESIGN M2.5 §8 H3）。");
   console.log("对照基线快照：DESIGN M2.5 §1（2026-09-21）。");
 }
 
 function main(): void {
   const only = process.argv.find((a) => a.startsWith("--only="))?.split("=")[1];
+  const json = process.argv.includes("--json");
   if (only) {
     if (!KEYS.includes(only as Key)) {
       console.error(`未知语料键：${only}（可用：${KEYS.join(" | ")}）`);
       process.exit(1);
     }
-    void measureOne(only as Key).then(() => printRows(only as Key));
+    void measureOne(only as Key).then(() => (json ? emitJson(only as Key) : printRows(only as Key)));
     return;
   }
-  runAll();
+  runAll(json);
 }
 
 main();
