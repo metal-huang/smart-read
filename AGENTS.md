@@ -8,7 +8,7 @@ SmartRead MCP：面向 Agent 的结构感知渐进式文档阅读 MCP Server（�
 
 ## 2. 技术硬约束（违反即设计违规）
 
-1. **单工具红线**：只暴露 `smart_read` 一个 MCP 工具，严禁分裂出 `get_outline`/`grep` 等。
+1. **工具集约定（2026-09-21 裁定）**：只暴露四个语义化阅读工具 `smart_read_outline` / `smart_read_section` / `smart_read_search` / `smart_read_status`，`session_id` 贯穿实现有状态会话；禁止增删工具、禁止改用单工具 + action 枚举路由（见 PRD 2.3.1）。
 2. **零网络、零外部持久化**：不引入向量库、网络 API 客户端、落盘缓存；会话态仅存内存（TTL 30min 惰性清扫 + LRU 10 文档）。裁定例外仅一个：M4 本地语义模型（transformers.js，权重随包分发，严禁运行时联网下载）。
 3. **严禁正则解析 Markdown 结构**：一律 remark-parse + mdast（`node.position` 提供行号）。
 4. **section_id 基于内容**（标题路径 slug + 同名去重），严禁数组下标。
