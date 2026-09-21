@@ -61,7 +61,13 @@ export interface SectionNode {
 /** 内部导航/范围元数据（wire 输出时剥离） */
 export interface SectionMeta {
   parentId?: string;
-  siblingIds: string[];
+  /**
+   * 同级邻位（文档序）：前一个 / 后一个 + 同级总数（不含自身）。
+   * 全量 siblings 已按 M2.5 §7.1 E 裁定移除——实测 299 条兄弟让 13 字符正文花掉 2158 token。
+   */
+  prevSiblingId?: string;
+  nextSiblingId?: string;
+  siblingsTotal: number;
   /** 直接内容（不含子节）结束行，1-based inclusive */
   directEndLine: number;
   isChunk?: boolean;

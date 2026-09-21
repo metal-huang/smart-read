@@ -56,13 +56,57 @@ describe("depth 组装", () => {
     expect(payload.children.map((c) => c.omitted)).toEqual([true, true]);
   });
 
-  it("breadcrumb 正确反映父子/兄弟关系", () => {
+  it("breadcrumb 给父与同级邻位（E 裁定：不再有全量 siblings）", () => {
     const { index, lineStarts } = setup(SOURCE);
     const child = index.get("s-根节--子节一")!;
     const { payload } = readSection(child, index, SOURCE, lineStarts, 0, undefined);
-    expect(payload.breadcrumb.parent).toBe("s-根节");
-    expect(payload.breadcrumb.siblings).toContain("s-根节--子节二");
+    expect(payload.breadcrumb).toEqual({
+      parent: "s-根节",
+      prev: undefined,
+      next: "s-根节--子节二",
+      siblings_total: 1,
+    });
     expect(payload.section_path).toBe("根节 > 子节一");
+    const second = readSection(index.get("s-根节--子节二")!, index, SOURCE, lineStarts, 0, undefined).payload;
+    expect(second.breadcrumb).toEqual({
+      parent: "s-根节",
+      prev: "s-根节--子节一",
+      next: undefined,
+      siblings_total: 1,
+    });
+  });
+});
+
+describe("E 组：同级邻位与兄弟规模无关（设计 §7.1）", () => {
+  /** 300 个同级节：全量 siblings 时代这条响应要为 299 个 id 付 token */
+  const wide = `# 宽节\n\n${Array.from({ length: 300 }, (_, i) => `## 节${i}\n\n第 ${i} 节正文。\n`).join("\n")}`;
+
+  it("breadcrumb 字段数恒定，且不随同级节数增长", () => {
+    const { index, lineStarts } = setup(wide);
+    const node = index.get("s-宽节--节150")!;
+    const { payload } = readSection(node, index, wide, lineStarts, 0, undefined);
+    expect(Object.keys(payload.breadcrumb)).toHaveLength(4);
+    expect(payload.breadcrumb.siblings_total).toBe(299);
+    expect(JSON.stringify(payload.breadcrumb).length).toBeLessThan(120);
+  });
+
+  it("邻位可反向走回：prev.next === 自身、next.prev === 自身", () => {
+    const { index, lineStarts } = setup(wide);
+    const self = index.get("s-宽节--节150")!;
+    const { payload } = readSection(self, index, wide, lineStarts, 0, undefined);
+    const prev = index.get(payload.breadcrumb.prev!)!;
+    const next = index.get(payload.breadcrumb.next!)!;
+    expect([prev.id, next.id]).toEqual(["s-宽节--节149", "s-宽节--节151"]);
+    expect(readSection(prev, index, wide, lineStarts, 0, undefined).payload.breadcrumb.next).toBe(self.id);
+    expect(readSection(next, index, wide, lineStarts, 0, undefined).payload.breadcrumb.prev).toBe(self.id);
+  });
+
+  it("整节响应体不再随同级数放大（旧口径 2158 token 读 13 字符）", () => {
+    const { index, lineStarts } = setup(wide);
+    const small = readSection(index.get("s-宽节--节7")!, index, wide, lineStarts, 0, undefined).payload;
+    const body = JSON.stringify(small);
+    // 兄弟 299 个，但响应体只由"正文 + 常数级导航"决定
+    expect(estimateTokens(body)).toBeLessThan(200);
   });
 });
 

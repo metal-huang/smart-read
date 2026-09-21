@@ -139,11 +139,14 @@ export function indexSections(parse: ParseResult): IndexResult {
   const flat = collectFlat(parse);
   const flatByDraft = new Map<HeadingDraft, FlatEntry>(flat.map((f) => [f.draft, f]));
 
-  // pass 1：分配 id（父路径 slug 连接 + 完整路径同名去重）与 siblings
-  const info = new Map<HeadingDraft, { id: string; parentId?: string; siblingIds: string[] }>();
+  // pass 1：分配 id（父路径 slug 连接 + 完整路径同名去重）与同级邻位（E 裁定：只留 prev/next/总数）
+  const info = new Map<
+    HeadingDraft,
+    { id: string; parentId?: string; prevSiblingId?: string; nextSiblingId?: string; siblingsTotal: number }
+  >();
   const seen = new Map<string, number>();
   const assignIds = (nodes: HeadingDraft[], parentPath: string | null, parentId?: string): void => {
-    // 先算本组所有 id（siblingIds 需要完整组）
+    // 先算本组所有 id（邻位需要完整组的文档序）
     const group = nodes.map((h) => {
       const own = slugify(h.titleText);
       const fullPath = parentPath === null ? own : `${parentPath}--${own}`;
@@ -156,7 +159,9 @@ export function indexSections(parse: ParseResult): IndexResult {
       info.set(g.draft, {
         id: g.id,
         parentId,
-        siblingIds: groupIds.filter((_, j) => j !== i),
+        prevSiblingId: groupIds[i - 1],
+        nextSiblingId: groupIds[i + 1],
+        siblingsTotal: groupIds.length - 1,
       });
       const childPath = parentPath === null ? slugify(g.draft.titleText) : `${parentPath}--${slugify(g.draft.titleText)}`;
       assignIds(g.draft.children, childPath, g.id);
@@ -181,7 +186,12 @@ export function indexSections(parse: ParseResult): IndexResult {
       parse.sourceText,
       lineStarts,
       parse.paragraphs,
-      { parentId: meta.parentId, siblingIds: meta.siblingIds },
+      {
+        parentId: meta.parentId,
+        prevSiblingId: meta.prevSiblingId,
+        nextSiblingId: meta.nextSiblingId,
+        siblingsTotal: meta.siblingsTotal,
+      },
     );
     node.children = draft.children.map(build);
     // 子树估算 = 直接内容 + 各子树（自底向上，全文因此只整体编码一次）。
@@ -214,7 +224,12 @@ function indexAsChunks(parse: ParseResult, lineStarts: number[]): IndexResult {
       parse.sourceText,
       lineStarts,
       parse.paragraphs,
-      { siblingIds: ids.filter((x) => x !== id), isChunk: true },
+      {
+        prevSiblingId: ids[i - 1],
+        nextSiblingId: ids[i + 1],
+        siblingsTotal: ids.length - 1,
+        isChunk: true,
+      },
     );
     node.children = [];
     index.set(id, node);

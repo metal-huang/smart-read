@@ -90,7 +90,7 @@ const SHAPES: Shape[] = [
     // 基线：根下 300 个同级节，正文各十余字
     file: "wide-siblings.md",
     label: "扁平超宽（300 同级节 @scale1）",
-    purpose: "breadcrumb.siblings 无上限的响应体开销（基线 2158 token 读 13 字符）",
+    purpose: "同级节数无上限时的响应体开销（E 组前基线 2158 token 读 13 字符；E 组后须与兄弟数无关）",
     build: (scale) => {
       const parts: string[] = ["# 根\n"];
       for (let i = 0; i < 300 * scale; i++) parts.push(`## 节${i}\n\n内容 ${i}。\n`);

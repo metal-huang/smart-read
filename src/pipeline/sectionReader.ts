@@ -16,7 +16,8 @@ export interface ReadSectionPayload {
   remaining_tokens: number;
   next_content_offset: number | null;
   children: Array<{ section_id: string; title: string; token_estimate: number; omitted: boolean }>;
-  breadcrumb: { parent?: string; siblings: string[] };
+  /** 同级只给邻位与总数（设计 §7.1 E 裁定）：字段数恒定，不随兄弟节数增长 */
+  breadcrumb: { parent?: string; prev?: string; next?: string; siblings_total: number };
 }
 
 /** 标题去掉 "# " 前缀（wire 的 section_path 用纯文本） */
@@ -230,7 +231,12 @@ export function readSection(
       remaining_tokens: remainingTokens,
       next_content_offset: nextContentOffset,
       children: childrenWire,
-      breadcrumb: { parent: node.meta.parentId, siblings: node.meta.siblingIds },
+      breadcrumb: {
+        parent: node.meta.parentId,
+        prev: node.meta.prevSiblingId,
+        next: node.meta.nextSiblingId,
+        siblings_total: node.meta.siblingsTotal,
+      },
     },
     notices,
   };

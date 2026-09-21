@@ -58,7 +58,7 @@ interface SectionPayload {
   truncated: boolean;
   next_content_offset: number | null;
   remaining_tokens: number;
-  breadcrumb: { siblings: string[] };
+  breadcrumb: { parent?: string; prev?: string; next?: string; siblings_total: number };
 }
 
 const structureOf = (e: Envelope) => (e.payload as OutlinePayload).structure;
@@ -169,7 +169,7 @@ async function measureOne(key: Key): Promise<void> {
     );
     const rp = rs.payload as SectionPayload;
     const wideBody = bodyTokens(rs.payload);
-    metric("读单节响应体", `${wideBody} token`, `离线精确编码｜正文仅 ${rp.content.length} 字符｜siblings ${rp.breadcrumb.siblings.length} 条`);
+    metric("读单节响应体", `${wideBody} token`, `离线精确编码｜正文仅 ${rp.content.length} 字符｜同级 ${rp.breadcrumb.siblings_total} 节而 breadcrumb 只 ${Object.keys(rp.breadcrumb).length} 字段（E 组后恒定）`);
     const full = await pageOutline(sessions, path, ov.session_id);
     metric("└ 完整大纲窗数", String(full.windows), `${full.entries.length} 条同级节 ÷ 预算 ${CONFIG.overviewTokenBudget} 单位`);
   }
