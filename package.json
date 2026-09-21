@@ -16,7 +16,9 @@
   "scripts": {
     "build": "tsc",
     "dev": "tsx src/index.ts",
-    "test": "vitest run"
+    "test": "vitest run",
+    "bench:gen": "tsx bench/gen-corpus.ts",
+    "bench:perf": "tsx bench/measure-perf.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",

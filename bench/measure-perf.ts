@@ -1,0 +1,154 @@
+#!/usr/bin/env tsx
+/**
+ * 性能基线度量（DESIGN M2.5 §1 证据的复现入口，§8 H5）。
+ *
+ * 只度量、不断言——阈值断言属性能守卫测试（§8 H3，待建）。
+ * 语料缺失时先跑：npm run bench:gen
+ *
+ * 每个语料在**独立子进程**中度量：分词编码是纯 CPU 热循环，V8 的 JIT 分层会被前序
+ * 编码预热，同一份文档的耗时可差 2 倍以上。共用进程会让基线随执行顺序漂移，故禁止。
+ * 子进程内不做任何预热，首个调用即生产环境"服务启动后第一次工具调用"的真实路径。
+ *
+ * 用法：
+ *   npm run bench:perf                      全部语料
+ *   npx tsx bench/measure-perf.ts --only=giant   单个（giant|structured|prose|wide）
+ */
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { estimateTokens } from "../src/tokenEstimator.js";
+import { handleSmartRead } from "../src/router.js";
+import { SessionManager } from "../src/session/sessionManager.js";
+import type { SectionWire } from "../src/router.js";
+
+const CORPUS = fileURLToPath(new URL("./corpus/", import.meta.url));
+const SELF = fileURLToPath(import.meta.url);
+const KEYS = ["structured", "giant", "prose", "wide"] as const;
+type Key = (typeof KEYS)[number];
+
+const fileOf = (key: Key): string =>
+  ({ structured: "structured-chapters.md", giant: "giant-section.md", prose: "flat-prose.md", wide: "wide-siblings.md" })[key];
+
+const TITLE = { structured: "三层结构化长文", giant: "单巨型节", prose: "无标题散文", wide: "扁平超宽" } as const;
+
+/** read_section 单跳预算（config.sectionTokenBudget），仅用于推算总跳数 */
+const HOP_BUDGET_TOKENS = 3000;
+
+interface OverviewPayload {
+  file_meta: { total_tokens_estimate: number };
+  structure: { total_sections: number; tree: SectionWire[] };
+}
+
+interface SectionPayload {
+  content: string;
+  truncated: boolean;
+  next_content_offset: number | null;
+  remaining_tokens: number;
+  breadcrumb: { siblings: string[] };
+}
+
+const rows: string[][] = [];
+function metric(name: string, value: string, note = ""): void {
+  rows.push([name, value, note]);
+}
+
+async function timed<T>(fn: () => Promise<T>): Promise<[T, number]> {
+  const t = Date.now();
+  const r = await fn();
+  return [r, Date.now() - t];
+}
+
+function flatten(nodes: SectionWire[]): SectionWire[] {
+  return nodes.flatMap((n) => [n, ...flatten(n.children)]);
+}
+
+async function measureOne(key: Key): Promise<void> {
+  const path = `${CORPUS}${fileOf(key)}`;
+  if (!existsSync(path)) {
+    console.error(`语料缺失：${path}\n先跑：npm run bench:gen`);
+    process.exit(1);
+  }
+  const sessions = new SessionManager();
+
+  if (key === "structured") {
+    const [cold, coldMs] = await timed(() => handleSmartRead({ path }, sessions));
+    const cp = cold.payload as OverviewPayload;
+    const [hot, hotMs] = await timed(() => handleSmartRead({ path, session_id: cold.session_id }, sessions));
+    const hp = hot.payload as OverviewPayload;
+    metric("overview 冷（服务启动后首次调用）", `${coldMs} ms`, `全文 ${cp.file_meta.total_tokens_estimate} token / ${cp.structure.total_sections} 节，含编码器构建与 JIT 冷启动`);
+    metric("overview 热（解析已缓存）", `${hotMs} ms`, "仍每次重算全文 token + 响应体 token");
+    const t = Date.now();
+    estimateTokens(readFileSync(path, "utf8"));
+    metric("└ 全文纯编码（稳态）", `${Date.now() - t} ms`, "上项耗时中可归因于重复编码的部分");
+    metric("响应体 / 全文 token", `${((hot.token_estimate / hp.file_meta.total_tokens_estimate) * 100).toFixed(1)}%`, `${hot.token_estimate} vs ${hp.file_meta.total_tokens_estimate}｜AC-1 要求 <10%`);
+  }
+
+  if (key === "giant") {
+    const [ov] = await timed(() => handleSmartRead({ path }, sessions));
+    const op = ov.payload as OverviewPayload;
+    const giantNode = flatten(op.structure.tree).find((n) => n.title.includes("巨型节"))!;
+    const giantId = giantNode.section_id;
+    const [h1, h1Ms] = await timed(() =>
+      handleSmartRead({ path, action: "read_section", section_id: giantId, session_id: ov.session_id }, sessions),
+    );
+    const p1 = h1.payload as SectionPayload;
+    const [h2, h2Ms] = await timed(() =>
+      handleSmartRead({ path, action: "read_section", section_id: giantId, content_offset: p1.next_content_offset!, session_id: ov.session_id }, sessions),
+    );
+    const hops = Math.ceil(p1.remaining_tokens / HOP_BUDGET_TOKENS) + 1;
+    metric("该节规模", `${giantNode.token_estimate} token`, `${readFileSync(path, "utf8").length} 字符的文档，正文集中在单个二级节`);
+    metric("首跳（冷，含编码冷启动）", `${h1Ms} ms`, `交付 ${p1.content.length} 字符｜剩余 ${p1.remaining_tokens} token`);
+    metric("续读第二跳（热）", `${h2Ms} ms`, `交付 ${(h2.payload as SectionPayload).content.length} 字符`);
+    metric("读完该节推算总耗时", `${((h1Ms + h2Ms * (hops - 1)) / 1000).toFixed(0)} 秒`, `约 ${hops} 跳 × ${HOP_BUDGET_TOKENS} token/跳`);
+  }
+
+  if (key === "prose") {
+    const [ov, ovMs] = await timed(() => handleSmartRead({ path }, sessions));
+    const op = ov.payload as OverviewPayload;
+    const docTokens = estimateTokens(readFileSync(path, "utf8"));
+    metric("overview 冷", `${ovMs} ms`, `${ov.mode}｜${docTokens} token 全文`);
+    metric("降级 chunk 数", String(op.structure.total_sections), "基线为一段一 chunk");
+    metric("响应体 / 全文 token", `${((ov.token_estimate / docTokens) * 100).toFixed(0)}%`, `${ov.token_estimate} vs ${docTokens}｜AC-1 要求 <10%`);
+  }
+
+  if (key === "wide") {
+    const [ov] = await timed(() => handleSmartRead({ path }, sessions));
+    const [rs] = await timed(() =>
+      handleSmartRead({ path, action: "read_section", section_id: "s-根--节5", session_id: ov.session_id }, sessions),
+    );
+    const rp = rs.payload as SectionPayload;
+    metric("读单节响应体", `${rs.token_estimate} token`, `正文仅 ${rp.content.length} 字符｜siblings ${rp.breadcrumb.siblings.length} 条`);
+  }
+
+  metric("进程 RSS 峰值", `${(process.memoryUsage().rss / 1048576).toFixed(0)} MB`, fileOf(key));
+}
+
+function printRows(key: Key): void {
+  console.log(`\n=== ${TITLE[key]}（${fileOf(key)}）===`);
+  for (const [name, value, note] of rows) console.log(`  ${name.padEnd(30)} ${value.padStart(12)}   ${note}`);
+}
+
+function runAll(): void {
+  const manifest = JSON.parse(readFileSync(`${CORPUS}manifest.json`, "utf8")) as { scale: number };
+  console.log(`语料 scale=${manifest.scale}｜每语料独立进程（顺序无关）｜${new Date().toISOString().slice(0, 10)}`);
+  for (const key of KEYS) {
+    execFileSync(process.execPath, ["--import", "tsx", SELF, `--only=${key}`], { stdio: "inherit" });
+  }
+  console.log("\n本脚本只度量不断言；阈值守卫见 DESIGN M2.5 §8 H3（待建）。");
+  console.log("对照基线快照：DESIGN M2.5 §1（2026-09-21）。");
+}
+
+function main(): void {
+  const only = process.argv.find((a) => a.startsWith("--only="))?.split("=")[1];
+  if (only) {
+    if (!KEYS.includes(only as Key)) {
+      console.error(`未知语料键：${only}（可用：${KEYS.join(" | ")}）`);
+      process.exit(1);
+    }
+    void measureOne(only as Key).then(() => printRows(only as Key));
+    return;
+  }
+  runAll();
+}
+
+main();
