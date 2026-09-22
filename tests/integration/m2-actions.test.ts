@@ -16,7 +16,8 @@ import { CONFIG } from "../../src/config.js";
 import { outlineEntries, parseCsv } from "../helpers/csv.js";
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
-const TMP = fileURLToPath(new URL("../.tmp/", import.meta.url));
+/** 独占子目录：afterAll 会整棵删掉 TMP，与本根平级的其它套件（如 unit/accessPolicy 的 .tmp/policy）不能被连带清走 */
+const TMP = fileURLToPath(new URL("../.tmp/m2/", import.meta.url));
 const BIG_DOC = `${TMP}big-doc.md`;
 const DUP_A = `${TMP}dup-a.md`;
 const DUP_B = `${TMP}dup-b.md`;
