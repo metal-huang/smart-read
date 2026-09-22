@@ -34,6 +34,13 @@ export const CONFIG = {
    * 取值理由与校准过程见 IMPL M2.5 B 组；刻意小于 sectionTokenBudget——大纲是地图不是领土。
    */
   overviewTokenBudget: 2000,
+  /**
+   * "大目录先给骨架"的门槛（2026-09-22 裁定）：条目数超它，大纲默认只呈现前两层轮廓。
+   * 动机不是省 token 而是换视角——1040 条的目录按首窗 13 条算要翻 86 趟，Agent 看到的
+   * 全是第一章的细目、摸不到全书轮廓；折叠后同一预算装进来的是一条章节骨架。
+   * 取 80 ≈ 首窗容量的 6 倍：六十条上下的目录一趟两趟就看完，不该对它动手脚。
+   */
+  outlineSkeletonEntryThreshold: 80,
   /** 结构质量落入"稀疏档"时，大纲只呈现前 N 层嵌套（更深层以 children_count 汇总，裁定 3） */
   outlineFoldKeepLevels: 2,
   overviewPreviewChars: 80,

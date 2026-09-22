@@ -138,6 +138,7 @@ async function measureOne(key: Key): Promise<void> {
     num("full_outline_tokens", full.wire);
     num("full_outline_ratio_pct", +((full.wire / docTokens) * 100).toFixed(2));
     num("full_outline_windows", full.windows);
+    num("full_outline_entries", full.entries.length);
     num("first_window_entries", outlineEntries(hs).length);
     metric("└ 完整大纲 / 全文 token", `${((full.wire / docTokens) * 100).toFixed(1)}%`, `${full.wire} token 分 ${full.windows} 窗交付（presentation=${full.form}）`);
     metric("└ 首窗条目数", String(outlineEntries(hs).length), `预算 ${CONFIG.overviewTokenBudget} 启发式单位/窗，序列共 ${full.entries.length} 条`);

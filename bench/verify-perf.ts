@@ -50,9 +50,10 @@ const CHECKS: Check[] = [
   { id: "structured.total_sections", exact: 1_040, why: "大纲节数由语料决定" },
   { id: "structured.first_window_body_tokens", max: 1_800, why: `首窗必须是地图不是领土（预算 ${CONFIG.overviewTokenBudget} 启发式单位，载体精确编码）` },
   { id: "structured.first_window_ratio_pct", max: 1.0, why: "AC-1 要求 <10%，现水位 0.3%，留 3 倍余量仍远低于红线" },
-  { id: "structured.full_outline_ratio_pct", max: 30, why: "完整大纲占全文比：C1 前 32.9%，锁在 30% 防 schema 回退" },
-  { id: "structured.full_outline_windows", exact: 86, why: "翻页窗数是 B/C 组预算机制的行为指纹" },
-  { id: "structured.first_window_entries", min: 10, why: "首窗至少十条，防预算被误调成碎片" },
+  { id: "structured.full_outline_ratio_pct", max: 5, why: "完整大纲占全文比：C1 前 32.9% → C1 后 25.0% → 骨架折叠后 1.8%（条数守卫已锁死，这条是成本面兜底）" },
+  { id: "structured.full_outline_windows", exact: 8, why: "翻页窗数是 B/C 组预算机制的行为指纹；2026-09-22「大目录先给骨架」裁定后由 86 → 8" },
+  { id: "structured.full_outline_entries", exact: 240, why: "呈现序列条数＝前两层骨架。折叠失效会立刻涨回 1040" },
+  { id: "structured.first_window_entries", min: 20, why: `骨架视角下首窗应装几十条（预算 ${CONFIG.overviewTokenBudget} 启发式单位），防预算被误调成碎片` },
   // 巨型节：单节规模与不再编码剩余全文的账本
   { id: "giant.giant_section_tokens", exact: 746_635, why: "该节 token 数（子树求和口径）" },
   // 降级散文：分段粒度 + 列表成本

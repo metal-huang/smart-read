@@ -69,6 +69,43 @@ describe("render：折叠是纯变换", () => {
   });
 });
 
+/** 每章三层：n 章 → 3n 条，用来精确卡在骨架折叠门槛两侧 */
+const chapters = (n: number) =>
+  Array.from({ length: n }, (_, i) => `# 第${i + 1}章${BODY}## ${i + 1}.1 节${BODY}### ${i + 1}.1.1 小节${BODY}`).join("\n");
+
+describe("render：折叠的第二个触发面——大目录先给骨架（2026-09-22 裁定）", () => {
+  it("条目数刚过门槛（81）→ 结构良好的文档也只给前两层，深层以 children_count 表意", () => {
+    const src = chapters(27);
+    const rendered = renderOutline(rootsOf(src), GOOD, false, estimateTokens(src));
+    expect(rendered.totalEntries).toBe(81); // 全文节数不因折叠而改口
+    expect(rendered.entries.length).toBe(54); // 只剩章 + 节
+    expect(rendered.presentation.form).toBe("flattened");
+    expect(rendered.presentation.folded_below_level).toBe(CONFIG.outlineFoldKeepLevels);
+    expect(rendered.entries.every((e) => e.level <= CONFIG.outlineFoldKeepLevels)).toBe(true);
+    expect(rendered.entries.at(-1)!.children_count).toBe(1); // 被折掉的第三层仍可从父节 depth=1 展开
+  });
+
+  it("门槛以下（78 条）三层全铺开——不为小目录动手脚", () => {
+    const src = chapters(26);
+    const rendered = renderOutline(rootsOf(src), GOOD, false, estimateTokens(src));
+    expect(rendered.entries.length).toBe(78);
+    expect(rendered.presentation.folded_below_level).toBeNull();
+  });
+
+  it("降级模式永不按规模折叠（段落组本就是平铺，折无可折）", () => {
+    const src = chapters(27);
+    const rendered = renderOutline(rootsOf(src), GOOD, true, estimateTokens(src));
+    expect(rendered.entries.length).toBe(81);
+    expect(rendered.presentation.folded_below_level).toBeNull();
+  });
+
+  it("折叠是纯变换：同输入的骨架序列逐条全等", () => {
+    const roots = rootsOf(chapters(27));
+    const tokens = estimateTokens(chapters(27));
+    expect(renderOutline(roots, GOOD, false, tokens).entries).toEqual(renderOutline(roots, GOOD, false, tokens).entries);
+  });
+});
+
 describe("render：schema 经济化档位（裁定 12②③）", () => {
   it("内部节点不给 preview，叶子给（preview 自适应）", () => {
     const rendered = renderDeep();

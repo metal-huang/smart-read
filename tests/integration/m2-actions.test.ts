@@ -32,6 +32,8 @@ const HUGE_PROSE_DOC = `${TMP}prose-huge-block.md`;
 const OVERSIZE_DOC = `${TMP}oversize.md`;
 /** 名片区原文超字符上限的文档（2026-09-22 裁定"原文整段也给"的截断护栏载体） */
 const HUGE_FM_DOC = `${TMP}frontmatter-huge.md`;
+/** 90 节 / 三层的大目录：骨架折叠门槛之上的端到端载体（2026-09-22 裁定"大文档先给骨架"） */
+const SKELETON_DOC = `${TMP}skeleton-doc.md`;
 /** BOM 用码点构造，免得源码里藏一个看不见的字符 */
 const BOM = String.fromCharCode(0xfeff);
 
@@ -222,6 +224,16 @@ beforeAll(() => {
   // 名片区原文超上限：300 条键值，每条含 30 个汉字，必然越过 frontmatterRawCharLimit
   const pad = Array.from({ length: 300 }, (_, i) => `note_${i}: ${"细节".repeat(15)}`).join("\n");
   writeFileSync(HUGE_FM_DOC, `---\ntitle: 巨型名片\n${pad}\n---\n\n# 首节\n\n正文。\n`, "utf8");
+
+  // 大目录骨架化（2026-09-22 裁定）：30 章 × 3 层 = 90 节，条目数越过 outlineSkeletonEntryThreshold
+  let skSeed = 0;
+  const skeleton: string[] = [];
+  for (let i = 1; i <= 30; i++) {
+    skeleton.push(`# 第${i}章 主题\n\n${paragraph((skSeed += 6), 8)}\n`);
+    skeleton.push(`## ${i}.1 节\n\n${paragraph((skSeed += 6), 8)}\n`);
+    skeleton.push(`### ${i}.1.1 细目\n\n${paragraph((skSeed += 6), 8)}\n`);
+  }
+  writeFileSync(SKELETON_DOC, skeleton.join("\n"), "utf8");
 });
 
 afterAll(() => {
@@ -678,6 +690,34 @@ describe("§6 结构保真端到端（D 组）", () => {
     expect("frontmatter" in fm).toBe(false);
     expect("frontmatter_raw" in fm).toBe(false);
     expect("frontmatter_raw_truncated" in fm).toBe(false);
+  });
+});
+
+describe("§4.2 大目录先给骨架（2026-09-22 裁定）", () => {
+  it("90 节的三层目录：首窗全是前两层，且折叠是规模触发而非评分触发", async () => {
+    const { client } = await setup();
+    const opened = await outline(client, SKELETON_DOC);
+    const p = opened.payload as OutlinePayload;
+    expect(p.structure.total_sections).toBe(90); // 折叠不改口全文结构
+    expect(p.structure.max_depth).toBe(3);
+    expect(p.structure_quality!.score).toBeGreaterThanOrEqual(CONFIG.strategyHintThresholds[0]); // 评分够好，折叠只能来自规模
+    expect(p.structure.presentation).toMatchObject({ form: "flattened", folded_below_level: CONFIG.outlineFoldKeepLevels });
+    const first = outlineEntries(p.structure);
+    expect(first.every((e) => e.level <= CONFIG.outlineFoldKeepLevels)).toBe(true);
+    expect(first.length).toBeGreaterThan(13); // 骨架视角比细目视角装得多（旧行为首窗 13 条）
+  });
+
+  it("折叠不撤走访问路径：提示语给出 depth=1，展开后第三层真能读到", async () => {
+    const { client } = await setup();
+    const opened = await outline(client, SKELETON_DOC);
+    expect((opened.next_actions_hint ?? []).some((h) => h.includes("depth=1"))).toBe(true);
+    const parent = outlineEntries((opened.payload as OutlinePayload).structure).find(
+      (e) => e.level === CONFIG.outlineFoldKeepLevels && e.children_count > 0,
+    )!;
+    const rs = await section(client, parent.section_id, { depth: 1, session_id: opened.session_id });
+    const p = rs.payload as { content: string; children: Array<{ level: number; title: string }> };
+    expect(p.children.length).toBeGreaterThan(0);
+    expect(p.content).toContain("### ");
   });
 });
 

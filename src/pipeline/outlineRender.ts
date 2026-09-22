@@ -1,5 +1,6 @@
 /**
- * 大纲呈现与翻页（设计 M2.5 §4.2；裁定 7 确定性翻页、裁定 11 先折叠后截窗、裁定 3 折叠由评分驱动）。
+ * 大纲呈现与翻页（设计 M2.5 §4.2；裁定 7 确定性翻页、裁定 11 先折叠后截窗、裁定 3 折叠由评分驱动，
+ * 另加规模触发面：目录大到翻不完时先给前两层骨架，2026-09-22 裁定）。
  *
  * 管线固定为两段：`render(评分, 标题树) → 呈现序列` → `paginate(序列, 预算, 偏移)`。
  * 呈现序列是**文档序前序遍历的扁平条目列表**，层级由 `level` 显式表达而非嵌套 children——
@@ -45,9 +46,11 @@ export function renderOutline(
   totalTokens: number,
 ): RenderedOutline {
   const totalEntries = countNodes(roots);
-  const keepLevels = !degraded && score !== undefined && score.score < CONFIG.strategyHintThresholds[0]
-    ? CONFIG.outlineFoldKeepLevels
-    : null;
+  // 折叠的两个触发面：①评分落入稀疏档（裁定 3，结构不可信就别全铺开）；②目录大到翻不完（2026-09-22 裁定"先给骨架"）。
+  // 两者复用同一条折叠线：骨架层数不该由缺陷种类决定。
+  const sparse = score !== undefined && score.score < CONFIG.strategyHintThresholds[0];
+  const huge = totalEntries > CONFIG.outlineSkeletonEntryThreshold;
+  const keepLevels = !degraded && (sparse || huge) ? CONFIG.outlineFoldKeepLevels : null;
 
   const full: OutlineEntry[] = [];
   const walk = (nodes: IndexedNode[], depth: number): void => {
