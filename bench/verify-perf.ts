@@ -4,8 +4,9 @@
  *
  * 三条纪律（§8 H3 + 门禁方案 G20/G25 同源）：
  * 1. **确定性指标锁死**：token 数、条目数、窗数、占比这类逐次全等的值按精确值/紧区间断言；
- * 2. **耗时只给 ×1.3 缓冲，且取 3 次中位数**——同一指标跨日实测波动可达 2.5 倍（54–135ms），
- *    单次测量的 1.3 倍会把机器噪声判成回归；
+ * 2. **耗时分两条腿**：冷启动腿取 3 次中位数再乘 1.3（同一指标跨日波动可达 2.5 倍，54–135ms，
+ *    单次测量的 1.3 倍会把机器噪声判成回归）；稳态腿乘 1.5 且信任 tinybench 的样本收敛，
+ *    但**额外判离散度**——rme 超 5% 就当本轮数不可信并报错，不拿噪声数去比对基线；
  * 3. **每语料独立子进程**：共用进程被前序用例的 JIT 预热污染，数字不可信（度量台头注同此）。
  *
  * 语料缺失 ⇒ 明确报错退出，绝不静默跳过（跳过会让守卫长期假绿）。
@@ -20,6 +21,7 @@ import { CONFIG } from "../src/config.js";
 
 const CORPUS = fileURLToPath(new URL("./corpus/", import.meta.url));
 const MEASURE = fileURLToPath(new URL("./measure-perf.ts", import.meta.url));
+const MEASURE_HOT = fileURLToPath(new URL("./measure-hot.ts", import.meta.url));
 const KEYS = ["structured", "giant", "prose", "wide"] as const;
 type Key = (typeof KEYS)[number];
 type MetricId = string;
@@ -34,6 +36,23 @@ const TIME_BASELINE: Record<MetricId, number> = {
 };
 const TIME_BUFFER = 1.3;
 const RUNS = 3;
+
+/**
+ * 稳态腿（裁定 18 的第二条腿，`bench/measure-hot.ts` 用 tinybench 原生 API 出数）。
+ * 基线 = 2026-09-22 实测 mean 向上取整；判定给 ×1.5——比冷启动腿的 1.3 宽，
+ * 因为这条测的是 0.1ms 量级、更容易被邻居进程与 GC 撞到。
+ * `HOT_RME_CEILING_PCT` 不是性能判定而是**测量有效性**判定：样本离散度超 5% 说明这台机器
+ * 当时的数不可信，判红并说明原因，好过拿一个噪声数去比对基线。
+ */
+const HOT_BASELINE: Record<string, number> = {
+  outline_structured_hot: 0.16,
+  outline_paged_hot: 0.16,
+  outline_degraded_hot: 0.12,
+  section_full_hot: 0.95,
+  section_chunk_hot: 2.9,
+};
+const HOT_BUFFER = 1.5;
+const HOT_RME_CEILING_PCT = 5;
 
 interface Check {
   id: string;
@@ -94,6 +113,30 @@ function collect(): Record<string, number[]> {
   return acc;
 }
 
+/** 稳态腿：一次 spawn 即含数千样本（tinybench 自己收敛），故不重复三轮 */
+function checkHot(): { rows: string[]; failures: string[] } {
+  const out = execFileSync(process.execPath, ["--import", "tsx", MEASURE_HOT, "--json"], { encoding: "utf8" });
+  const results = JSON.parse(out) as Record<string, { mean_ms: number; rme_pct: number }>;
+  const rows: string[] = [];
+  const failures: string[] = [];
+  for (const [id, base] of Object.entries(HOT_BASELINE)) {
+    const got = results[id];
+    if (!got) {
+      failures.push(`${id}：稳态腿未输出该任务（脚本或任务名被改）`);
+      continue;
+    }
+    const limit = base * HOT_BUFFER;
+    const noisy = got.rme_pct > HOT_RME_CEILING_PCT;
+    const over = got.mean_ms > limit;
+    rows.push(
+      `  ${id.padEnd(24)} mean ${got.mean_ms.toFixed(3)}ms｜上限 ${limit.toFixed(2)}（基线 ×${HOT_BUFFER}）｜rme ±${got.rme_pct}%${over ? "  ✗" : noisy ? "  ⚠" : ""}`,
+    );
+    if (noisy) failures.push(`${id}：样本离散度 ±${got.rme_pct}% 超 ${HOT_RME_CEILING_PCT}% ⇒ 本轮数不可信，先看机器在忙什么`);
+    else if (over) failures.push(`${id}：mean ${got.mean_ms}ms 超稳态上限 ${limit.toFixed(2)}ms`);
+  }
+  return { rows, failures };
+}
+
 function main(): void {
   const manifestPath = `${CORPUS}manifest.json`;
   if (!existsSync(manifestPath)) {
@@ -139,14 +182,20 @@ function main(): void {
     if (check.min !== undefined && med < check.min) failures.push(`${check.id}：${med} < 下限 ${check.min}｜${check.why}`);
   }
 
-  if (timeReport.length) console.log(`\n耗时（软档，${TIME_BUFFER}× 缓冲）：\n${timeReport.join("\n")}`);
+  const hot = checkHot();
+  failures.push(...hot.failures);
+
+  if (timeReport.length) console.log(`\n冷启动耗时（软档，${TIME_BUFFER}× 缓冲）：\n${timeReport.join("\n")}`);
+  if (hot.rows.length) console.log(`\n稳态均值（tinybench 原生，单次即数千样本，${HOT_BUFFER}× 缓冲）：\n${hot.rows.join("\n")}`);
   if (failures.length > 0) {
     console.error(`\n✗ 性能守卫失败 ${failures.length} 项：`);
     for (const f of failures) console.error(`  - ${f}`);
     console.error("\n回归需当场解释：是设计变了（改本文件基线并在 IMPL 记日期）还是实现退化了（修实现）。");
     process.exit(1);
   }
-  console.log(`\n✓ 性能守卫通过（${CHECKS.length} 项确定性断言 + ${Object.keys(TIME_BASELINE).length} 项耗时带宽）`);
+  console.log(
+    `\n✓ 性能守卫通过（${CHECKS.length} 项确定性断言 + ${Object.keys(TIME_BASELINE).length} 项冷启动带宽 + ${Object.keys(HOT_BASELINE).length} 项稳态带宽）`,
+  );
 }
 
 main();

@@ -20,7 +20,7 @@
     "test": "vitest run",
     "bench:gen": "tsx bench/gen-corpus.ts",
     "bench:perf": "tsx bench/measure-perf.ts",
-    "bench:hot": "vitest bench --run bench/hotpath.bench.ts",
+    "bench:hot": "tsx bench/measure-hot.ts",
     "check:perf": "tsx bench/verify-perf.ts"
   },
   "dependencies": {

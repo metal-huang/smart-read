@@ -1,0 +1,80 @@
+/**
+ * 稳态（热身后）基准腿（裁定 18 的第二条腿；判定见 bench/verify-perf.ts）。
+ *
+ * 为什么不用 `vitest bench`：它的 bench 模式在 3.2.7 上拿不到机器可读结果
+ * （`--reporter=json` 配 `--outputFile` / `--outputFile.json` 都不落文件），
+ * 而它底层就是 tinybench——直接用原生 API，统计量一个不少（hz/mean/p75/p99/rme/samples），
+ * 人类表格由 `Bench.table()` 出，守卫要的数据走 `--json` 标准输出。
+ * 只有一处代价：tinybench 目前是 vitest 的传递依赖，本文件直接 import 它（见 IMPL H3 §5）。
+ */
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { Bench } from "tinybench";
+import { handleOutline, handleSection } from "../src/router.js";
+import { SessionManager } from "../src/session/sessionManager.js";
+import { outlineEntries } from "../tests/helpers/csv.js";
+import type { Envelope } from "../src/types.js";
+
+const CORPUS = resolve("bench/corpus");
+const MANIFEST = `${CORPUS}/manifest.json`;
+if (!existsSync(MANIFEST)) {
+  throw new Error(`缺少 ${MANIFEST}：先跑 npm run bench:gen（静默跳过的守卫比没有守卫更糟）`);
+}
+const manifest = JSON.parse(readFileSync(MANIFEST, "utf8")) as { scale: number };
+if (manifest.scale !== 1) throw new Error(`基准腿只认 scale=1 的语料，当前 scale=${manifest.scale}`);
+
+const STRUCTURED = `${CORPUS}/structured-chapters.md`;
+const PROSE = `${CORPUS}/flat-prose.md`;
+
+const sessions = new SessionManager({ configPath: resolve("bench/.absent-config.json") });
+const structureOf = (env: Envelope) => (env.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure;
+
+const coldOutline = await handleOutline({ path: STRUCTURED }, sessions);
+const coldProse = await handleOutline({ path: PROSE }, sessions);
+const sid = coldOutline.session_id!;
+const proseSid = coldProse.session_id!;
+// 带子节的中等规模节：太小则只剩函数调用开销，太大让单次切片淹没每次请求重付的固定成本
+const target = outlineEntries(structureOf(coldOutline)).find(
+  (e) => e.children_count > 0 && e.token_estimate > 300 && e.token_estimate < 3000,
+)!;
+const proseEntry = outlineEntries(structureOf(coldProse))[0]!;
+
+const bench = new Bench({ time: 500, warmupTime: 100 });
+
+bench
+  .add("outline_structured_hot", async () => {
+    await handleOutline({ path: STRUCTURED, session_id: sid }, sessions);
+  })
+  .add("outline_paged_hot", async () => {
+    await handleOutline({ path: STRUCTURED, session_id: sid, outline_offset: 31 }, sessions);
+  })
+  .add("outline_degraded_hot", async () => {
+    await handleOutline({ path: PROSE, session_id: proseSid }, sessions);
+  })
+  .add("section_full_hot", async () => {
+    await handleSection({ section_id: target.section_id, session_id: sid }, sessions);
+  })
+  .add("section_chunk_hot", async () => {
+    await handleSection({ section_id: proseEntry.section_id, session_id: proseSid }, sessions);
+  });
+
+await bench.run();
+
+if (process.argv.includes("--json")) {
+  const out: Record<string, { mean_ms: number; p75_ms: number; p99_ms: number; hz: number; rme_pct: number; samples: number }> = {};
+  for (const t of bench.tasks) {
+    const r = t.result;
+    if (!r) throw new Error(`任务 ${t.name} 无结果：tinybench 未跑成`);
+    out[t.name] = {
+      mean_ms: +r.mean.toFixed(4),
+      p75_ms: +r.p75.toFixed(4),
+      p99_ms: +r.p99.toFixed(4),
+      hz: Math.round(r.hz),
+      rme_pct: +r.rme.toFixed(2),
+      samples: r.samples.length,
+    };
+  }
+  console.log(JSON.stringify(out));
+} else {
+  console.table(bench.table());
+}
