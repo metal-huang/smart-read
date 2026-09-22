@@ -38,6 +38,9 @@ const target = outlineEntries(structureOf(coldOutline)).find(
   (e) => e.children_count > 0 && e.token_estimate > 300 && e.token_estimate < 3000,
 )!;
 const proseEntry = outlineEntries(structureOf(coldProse))[0]!;
+/** 首窗实际装了多少条：翻页用例的偏移量取它，保证测的是"换窗"而不是"窗内重复" */
+const pagedOffset =
+  (coldOutline.payload as { structure: { next_outline_offset: number | null } }).structure.next_outline_offset ?? 1;
 
 const bench = new Bench({ time: 500, warmupTime: 100 });
 
@@ -46,16 +49,17 @@ bench
     await handleOutline({ path: STRUCTURED, session_id: sid }, sessions);
   })
   .add("outline_paged_hot", async () => {
-    await handleOutline({ path: STRUCTURED, session_id: sid, outline_offset: 31 }, sessions);
+        // 翻页点取"上一窗的真实边界"，而不是写死条数（载体一变写死的数就失真）
+    await handleOutline({ path: STRUCTURED, session_id: sid, outline_offset: pagedOffset }, sessions);
   })
   .add("outline_degraded_hot", async () => {
     await handleOutline({ path: PROSE, session_id: proseSid }, sessions);
   })
   .add("section_full_hot", async () => {
-    await handleSection({ section_id: target.section_id, session_id: sid }, sessions);
+    await handleSection({ line: target.line_range[0], document_id: coldOutline.document_id!, session_id: sid }, sessions);
   })
   .add("section_chunk_hot", async () => {
-    await handleSection({ section_id: proseEntry.section_id, session_id: proseSid }, sessions);
+    await handleSection({ line: proseEntry.line_range[0], document_id: coldProse.document_id!, session_id: proseSid }, sessions);
   });
 
 await bench.run();

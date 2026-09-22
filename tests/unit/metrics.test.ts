@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { handleOutline, handleSection } from "../../src/router.js";
 import { setMetricsSink, type RequestMetric } from "../../src/metrics.js";
 import { SessionManager } from "../../src/session/sessionManager.js";
+import { outlineEntries } from "../helpers/csv.js";
 
 const STRUCTURED = fileURLToPath(new URL("../fixtures/structured-3-levels.md", import.meta.url));
 const NOOP = { record: () => {} };
@@ -24,7 +25,9 @@ describe("metrics 钩子", () => {
     const rows = capture();
     const sessions = new SessionManager();
     const opened = await handleOutline({ path: STRUCTURED }, sessions);
-    const rs = await handleSection({ section_id: "s-架构总览", session_id: opened.session_id }, sessions);
+    // 入口把手是"行号 + 文档号"成对（裁定 20）：行号取目录首行的尾注起始行
+    const entries = outlineEntries((opened.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure);
+    const rs = await handleSection({ line: entries[0]!.line_range[0], document_id: opened.document_id!, session_id: opened.session_id }, sessions);
 
     expect(rows.map((r) => r.tool)).toEqual(["smart_read_outline", "smart_read_section"]);
     expect(rows[0]!.session_id).toBe(opened.session_id);

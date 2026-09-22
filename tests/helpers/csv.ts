@@ -1,7 +1,10 @@
 /**
- * 测试侧的 RFC 4180 读取器：产品端只写行式不读行式（读的是 Markdown），
- * 但行式负载的转义必须由"消费方视角"验证一遍——这里就是那个消费方。
- * `outlineEntries()` 再把两种载体归一化成同一种条目对象，让断言不必关心对方是 CSV 还是 JSON。
+ * 测试侧的两种读取器。
+ * 一、RFC 4180 读取器：产品端只写行式不读行式（大纲读的是 Markdown 目录），
+ * 但行式负载的转义必须由"消费方视角"验证一遍——这里就是那个消费方（`src/rowTable.ts` 的读者）。
+ * 二、目录行读取器（裁定 20）：把 `structure.outline` 的 Markdown 行还原成条目对象，
+ * 让断言不必关心尾注语法。注意**还原是有损的**：`section_id` 与正文首行根本不出网，
+ * 规模是缩写值（`2.6k` 还原成 2600），因此这三个字段不可用于精确断言。
  */
 import type { OutlineEntry } from "../../src/types.js";
 
@@ -38,13 +41,43 @@ export function parseCsv(text: string): string[][] {
   return rows;
 }
 
-/** 列序与 `src/router.ts` 的 OUTLINE_COLUMNS 一致——两载体必须给出同一份信息的两种表述 */
+/** 大纲那一行的三列尾注（裁定 20 的目标形态） */
+const OUTLINE_LINE = /^(?<title>.*?) \{(?<start>\d+)-(?<end>\d+) (?<children>\d+) (?<scale>[\d.]+k?)\}$/;
+
+/** 尾注里的规模是缩写值：`2.6k` → 2600、`400` → 400（不可用于精确断言） */
+function parseScale(text: string): number {
+  return text.endsWith("k") ? Math.round(Number(text.slice(0, -1)) * 1000) : Number(text);
+}
+
+/**
+ * 把大纲还原成条目数组。三种历史/在用的载体都接：
+ * `markdown`（裁定 20 后唯一的大纲载体，读 `outline`）、`rows`（行式 CSV，读 `tree`）、`json`（同字段数组）。
+ */
 export function outlineEntries(structure: {
-  presentation: { encoding: "rows" | "json" };
-  tree: unknown;
+  presentation: { encoding: string };
+  outline?: string;
+  tree?: unknown;
 }): OutlineEntry[] {
-  if (structure.presentation.encoding !== "rows") return structure.tree as OutlineEntry[];
-  const [header, ...body] = parseCsv(structure.tree as string);
+  if (structure.presentation.encoding === "markdown") {
+    const text = structure.outline ?? "";
+    if (text.trim().length === 0) return [];
+    return text.split("\n").map((line) => {
+      const got = OUTLINE_LINE.exec(line)?.groups;
+      if (!got) throw new Error(`大纲行不符合 {起-止 子节数 规模} 尾注格式：${JSON.stringify(line)}`);
+      return {
+        section_id: "",
+        title: got.title!,
+        level: /^#+/.test(got.title!) ? (got.title!.match(/^#+/)![0].length) : 0,
+        line_range: [Number(got.start), Number(got.end)] as [number, number],
+        token_estimate: parseScale(got.scale!),
+        summary_preview: "",
+        children_count: Number(got.children),
+      };
+    });
+  }
+  const tree = structure.tree as OutlineEntry[] | string;
+  if (typeof tree !== "string") return tree;
+  const [header, ...body] = parseCsv(tree);
   if (!header) return [];
   const col = (row: string[], name: string): string => row[header.indexOf(name)] ?? "";
   return body.map((row) => ({
@@ -56,4 +89,10 @@ export function outlineEntries(structure: {
     summary_preview: col(row, "preview"),
     children_count: Number(col(row, "children_count")),
   }));
+}
+
+/** 大纲载体的原文（体积类断言用：只比大纲这一块文本，不算信封与元信息） */
+export function outlineWire(structure: { presentation: { encoding: string }; outline?: string; tree?: unknown }): string {
+  if (structure.presentation.encoding === "markdown") return structure.outline ?? "";
+  return typeof structure.tree === "string" ? structure.tree : JSON.stringify(structure.tree ?? []);
 }

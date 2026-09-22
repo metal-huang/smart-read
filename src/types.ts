@@ -16,7 +16,13 @@ export interface OutlineArgs {
 
 /** smart_read_section 入参（PRD §3.1.2；path 缺省时解析于会话焦点文档，见 §3.1.5） */
 export interface SectionArgs {
-  section_id: string;
+  /**
+   * 入口把手：大纲那一行尾注里的起始行（裁定 20）。行号是源文件里真实印出的坐标，
+   * 不是数组下标；落在哪一节就取哪一节（多层同名标题因此天然不歧义）。
+   */
+  line: number;
+  /** 与 `line` 成对出现的版本凭据：来自上次 outline/section 响应的 document_id，对不上即判失败 */
+  document_id: string;
   depth?: number;
   content_offset?: number;
   path?: string;
@@ -98,8 +104,11 @@ export interface Presentation {
   form: "tree" | "compact" | "flattened";
   /** 折叠线（嵌套深度，根为 1）：深度大于它的条目不进序列；null = 未折叠 */
   folded_below_level: number | null;
-  /** 条目载体：rows = CSV 行式文本（表头行在首），json = 对象数组（裁定 12④） */
-  encoding: "rows" | "json";
+  /**
+   * 条目载体：markdown = 大纲目录行文本（裁定 20，大纲唯一载体）；
+   * rows = CSV 行式文本（表头行在首）、json = 对象数组——两者留给列表类负载（裁定 12④，将来的 search 结果）
+   */
+  encoding: "markdown" | "rows" | "json";
 }
 
 /** renderOutline 的产物：折叠后的呈现序列（派生数据，随 DocState 缓存） */

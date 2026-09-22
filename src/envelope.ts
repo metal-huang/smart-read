@@ -50,13 +50,14 @@ export function outlineHint(path: string): string {
   return `smart_read_outline(path=${q(path)})`;
 }
 
-export function sectionHint(sectionId: string, depth = 0): string {
-  return `smart_read_section(section_id=${q(sectionId)}, depth=${depth})`;
+/** 入口把手是"行号 + 文档号"成对（裁定 20），hint 必须把两者都给全，否则照抄即失败 */
+export function sectionHint(line: number, documentId: string, depth = 0): string {
+  return `smart_read_section(line=${line}, document_id=${q(documentId)}, depth=${depth})`;
 }
 
 /** truncated 时的续读示例（PRD §3.2：截断必须含 content_offset 续读示例） */
-export function sectionOffsetHint(sectionId: string, offset: number): string {
-  return `smart_read_section(section_id=${q(sectionId)}, content_offset=${offset})`;
+export function sectionOffsetHint(line: number, documentId: string, offset: number): string {
+  return `smart_read_section(line=${line}, document_id=${q(documentId)}, content_offset=${offset})`;
 }
 
 /** 大纲截断时的续读示例（PRD §3.2：大纲截断必须含 outline_offset 续读示例） */
@@ -66,7 +67,12 @@ export function outlineOffsetHint(path: string, offset: number): string {
 
 /** 折叠可逆是裁定 3 接受误折叠风险的前提，必须把展开路径显式告诉 Agent */
 export function unfoldHint(): string {
-  return "深层已折叠：用 smart_read_section(section_id='<折叠节>', depth=1) 展开，或带 outline_offset 续读大纲";
+  return "深层已折叠：取目录里该行尾注 {起-止 …} 的起始行，用 smart_read_section(line=<起始行>, document_id='<本次响应的 document_id>', depth=1) 展开一层，或带 outline_offset 续读大纲";
+}
+
+/** 还不知道行号时的用法提示（status 用）：入口是"行号 + 文档号"成对，占位符照抄即失败 */
+export function sectionUsageHint(): string {
+  return "smart_read_section(line=<目录行尾注的起始行>, document_id='<outline 响应的 document_id>')";
 }
 
 export function searchHint(): string {
@@ -76,7 +82,7 @@ export function statusHint(): string {
   return "smart_read_status()";
 }
 
-/** outline 首次响应的 hint 必须包含"如何用 section_id 下钻"的示例（PRD §3.2） */
-export function outlineHints(sampleSectionId: string): string[] {
-  return [sectionHint(sampleSectionId), searchHint(), statusHint()];
+/** outline 首次响应的 hint 必须包含"如何下钻"的示例（PRD §3.2） */
+export function outlineHints(sampleLine: number, documentId: string): string[] {
+  return [sectionHint(sampleLine, documentId), searchHint(), statusHint()];
 }

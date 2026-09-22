@@ -8,6 +8,10 @@ import { sliceLines } from "./sectionIndexer.js";
 import type { IndexedNode } from "../types.js";
 
 export interface ReadSectionPayload {
+  /** 内容寻址的章节标识：入口已换成行号（裁定 20），本字段仅供交叉引用与"同节续读" */
+  section_id: string;
+  /** 该节的行号范围（1-based inclusive），与大纲行的尾注同源 */
+  line_range: [number, number];
   section_path: string;
   depth_applied: number;
   content: string;
@@ -15,7 +19,7 @@ export interface ReadSectionPayload {
   truncated: boolean;
   remaining_tokens: number;
   next_content_offset: number | null;
-  children: Array<{ section_id: string; title: string; token_estimate: number; omitted: boolean }>;
+  children: Array<{ section_id: string; line: number; title: string; token_estimate: number; omitted: boolean }>;
   /** 同级只给邻位与总数（设计 §7.1 E 裁定）：字段数恒定，不随兄弟节数增长 */
   breadcrumb: { parent?: string; prev?: string; next?: string; siblings_total: number };
 }
@@ -218,11 +222,13 @@ export function readSection(
     const piece = pieceByNode.get(child);
     const included = piece !== undefined && depth >= 1;
     const omitted = !included || (truncated && piece !== undefined && piece.endOffset > deliveredGlobalEnd);
-    return { section_id: child.id, title: child.title, token_estimate: child.tokenEstimate, omitted };
+    return { section_id: child.id, line: child.lineRange[0], title: child.title, token_estimate: child.tokenEstimate, omitted };
   });
 
   return {
     payload: {
+      section_id: node.id,
+      line_range: node.lineRange,
       section_path: sectionPath(node, index),
       depth_applied: depth,
       content,

@@ -68,10 +68,12 @@ describe("S2 四工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     expect(requiredOf("smart_read_outline")).toEqual(["path"]);
     expect(propsOf("smart_read_outline")).toEqual(["path", "outline_offset", "session_id"]);
 
-    expect(requiredOf("smart_read_section")).toEqual(["section_id"]);
+    // 裁定 20：入口把手换成"行号 + 文档号"成对，section_id 不再是入参（仍由响应回带）
+    expect(requiredOf("smart_read_section")).toEqual(["line", "document_id"]);
     expect(propsOf("smart_read_section")).toEqual(
-      expect.arrayContaining(["section_id", "depth", "content_offset", "path", "session_id"]),
+      expect.arrayContaining(["line", "document_id", "depth", "content_offset", "path", "session_id"]),
     );
+    expect(propsOf("smart_read_section")).not.toContain("section_id");
 
     expect(requiredOf("smart_read_search")).toEqual(["query"]);
     expect(propsOf("smart_read_search")).toEqual(["query", "path", "session_id"]);
@@ -121,10 +123,12 @@ describe("S4 用法错误 → -32602（各工具按动作必填）", () => {
     expect(err.message).toContain("path");
   });
 
-  it("section 缺 section_id → -32602", async () => {
+  it("section 缺行号或缺文档号 → -32602（两者必须成对，裁定 20）", async () => {
     const { client } = await setup();
-    const err = await expectProtocolError(client, "smart_read_section", {}, -32602);
-    expect(err.message).toContain("section_id");
+    const noLine = await expectProtocolError(client, "smart_read_section", { document_id: "ecd6776d39fb" }, -32602);
+    expect(noLine.message).toContain("line");
+    const noDoc = await expectProtocolError(client, "smart_read_section", { line: 3 }, -32602);
+    expect(noDoc.message).toContain("document_id");
   });
 
   it("search 缺 query → -32602", async () => {
@@ -185,11 +189,19 @@ describe("S5/S6 outline 冒烟与会话复用", () => {
     expect(typeof envelope.token_estimate).toBe("number");
     expect(envelope.document_id).toBeTruthy();
     const hints = envelope.next_actions_hint ?? [];
-    expect(hints.some((h) => h.startsWith("smart_read_section(section_id="))).toBe(true);
+    // 裁定 20：下钻把手换成"行号 + 文档号"成对，hint 缺一个就是废提示
+    const drill = hints.find((h) => h.startsWith("smart_read_section(line="));
+    expect(drill).toBeTruthy();
+    expect(drill!).toContain(`document_id=${JSON.stringify(envelope.document_id)}`);
     // PRD §3.2：hint 必须是可被 Agent 直接调用的真工具名，不得残留旧 action 名
     expect(hints.some((h) => /\bread_section\(/.test(h))).toBe(false);
-    const structure = (envelope.payload as { structure: { tree: unknown; presentation: { encoding: "rows" | "json" } } }).structure;
-    expect(outlineEntries(structure).length).toBeGreaterThan(0);
+    const structure = (envelope.payload as {
+      structure: { outline: string; presentation: { encoding: string } };
+    }).structure;
+    // 大纲载体就是 Markdown 目录本身：一行一条，井号来自原文
+    expect(structure.presentation.encoding).toBe("markdown");
+    expect(structure.outline.split("\n")).toHaveLength(outlineEntries(structure).length);
+    expect(structure.outline).toMatch(/^# 架构总览 \{\d+-\d+ \d+ [\d.]+k?\}$/m);
   });
 
   it("携带 session_id 复用同一会话", async () => {
@@ -210,9 +222,17 @@ describe("S5/S6 outline 冒烟与会话复用", () => {
 describe("其余三工具冒烟（不抛异常、走 in-band 信封）", () => {
   it("section 真实返回节内容；search 返回占位信封", async () => {
     const { client } = await setup();
-    const rs = await callTool(client, "smart_read_section", { section_id: "s-架构总览", path: STRUCTURED });
+    const ov = await outline(client);
+    const first = outlineEntries((ov.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure)[0]!;
+    const rs = await callTool(client, "smart_read_section", {
+      line: first.line_range[0],
+      document_id: ov.document_id!,
+      path: STRUCTURED,
+    });
     expect(rs.mode).toBe("structured");
     expect((rs.payload as { content: string }).content).toContain("# 架构总览");
+    // 响应仍回带内容寻址的章节标识（裁定 20：id 不作入口，但没死）
+    expect((rs.payload as { section_id: string }).section_id).toBe("s-架构总览");
     const search = await callTool(client, "smart_read_search", { query: "架构", path: STRUCTURED });
     expect(search.mode).toBe("structured");
   });

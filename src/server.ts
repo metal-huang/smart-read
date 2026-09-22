@@ -38,7 +38,7 @@ const TOOLS: Array<{
   {
     name: "smart_read_outline",
     description:
-      "返回目标 Markdown 文档的结构化大纲与元信息（章节树、行号范围、token 估算、结构质量评分）。对任何文件的首次调用必先经过本工具；对无结构文档自动降级并说明原因。",
+      "返回目标 Markdown 文档的大纲目录与元信息。目录是 Markdown 本身：一行一条，标题原文逐字等于源文件那一行（层级由自带的井号表达），行尾附 {起-止 子节数 规模} 尾注——起始行即 smart_read_section 的入口。大目录默认只铺开前两层。对任何文件的首次调用必先经过本工具；对无结构文档自动降级并说明原因。",
     properties: {
       path: { type: "string", description: "目标 Markdown 文件的绝对路径或相对路径（.md/.markdown）" },
       outline_offset: {
@@ -61,9 +61,17 @@ const TOOLS: Array<{
   {
     name: "smart_read_section",
     description:
-      "按大纲返回的稳定 section_id 读取章节内容。depth 控制展开子节层级；内容超预算按文档顺序截断并提供 content_offset 续读；响应自带 breadcrumb 与续读提示。",
+      "按大纲目录行的行号读取章节内容。行号与文档号必须成对给出（成对来自同一次 outline 响应），文件一旦改动文档号即变、旧行号不予解释。depth 控制展开子节层级；内容超预算按文档顺序截断并提供 content_offset 续读；响应自带 breadcrumb 与续读提示。",
     properties: {
-      section_id: { type: "string", description: "来自 outline 响应中的稳定章节 ID" },
+      line: {
+        type: "integer",
+        description:
+          "目标章节的起始行号：取大纲那一行尾注 {起-止 子节数 规模} 里的起始行。落在哪一节就取哪一节，多层嵌套时取最深的一节",
+      },
+      document_id: {
+        type: "string",
+        description: "版本凭据：上次 smart_read_outline 响应顶层的 document_id，原样带回。行号只在该版本内有效",
+      },
       depth: {
         type: "integer",
         default: 0,
@@ -76,14 +84,15 @@ const TOOLS: Array<{
       },
       path: {
         type: "string",
-        description: "可选。跨文档锚定：显式指定 section_id 所属的文档并将其设为会话焦点；不传则在当前焦点文档内解析（见 PRD §3.1.5）",
+        description: "可选。跨文档锚定：显式指定行号所属的文档并将其设为会话焦点；不传则在当前焦点文档内解析（见 PRD §3.1.5）",
       },
       ...sessionIdProp,
     },
-    required: ["section_id"],
+    required: ["line", "document_id"],
     argsSchema: z
       .object({
-        section_id: z.string().min(1, "section_id 不能为空"),
+        line: z.number().int().min(1, "line 必须是 1 以上的行号"),
+        document_id: z.string().min(1, "document_id 不能为空（取自 outline 响应的 document_id）"),
         depth: z.number().int().min(0).max(6).optional(),
         content_offset: z.number().int().min(0).optional(),
         path: z.string().optional(),

@@ -16,16 +16,16 @@ import {
   searchHint,
   sectionHint,
   sectionOffsetHint,
+  sectionUsageHint,
   statusHint,
   unfoldHint,
 } from "./envelope.js";
 import { makeDocumentId, type Session, SessionManager } from "./session/sessionManager.js";
 import { parseCacheKey, parsedWeight } from "./session/parseCache.js";
-import { renderRowTable, type RowColumn } from "./rowTable.js";
 import { parseStructure } from "./pipeline/structureParser.js";
 import { detect } from "./pipeline/formatDetector.js";
 import { buildLineStarts, indexSections } from "./pipeline/sectionIndexer.js";
-import { paginateOutline, renderOutline } from "./pipeline/outlineRender.js";
+import { paginateOutline, renderOutline, renderOutlineLines } from "./pipeline/outlineRender.js";
 import { scoreStructure } from "./pipeline/structureScorer.js";
 import { readSection } from "./pipeline/sectionReader.js";
 import { estimateTokens, tokenEstimateMethod } from "./tokenEstimator.js";
@@ -37,7 +37,6 @@ import type {
   IndexedNode,
   Mode,
   OutlineArgs,
-  OutlineEntry,
   ParsedDoc,
   SearchArgs,
   SectionArgs,
@@ -57,18 +56,6 @@ function maxTreeDepth(nodes: IndexedNode[]): number {
   walk(nodes, 1);
   return max;
 }
-
-/** 大纲条目的行式列序（encoding=rows 时即 CSV 表头；列序即 schema，裁定 12④） */
-const OUTLINE_COLUMNS: RowColumn<OutlineEntry>[] = [
-  { header: "section_id", get: (e) => e.section_id },
-  { header: "title", get: (e) => e.title },
-  { header: "level", get: (e) => e.level },
-  { header: "children_count", get: (e) => e.children_count },
-  { header: "line_start", get: (e) => e.line_range[0] },
-  { header: "line_end", get: (e) => e.line_range[1] },
-  { header: "tokens", get: (e) => e.token_estimate },
-  { header: "preview", get: (e) => e.summary_preview },
-];
 
 /** 主题线索：首个根标题纯文本（剥 "# " 前缀），无标题时用文件名——降级也不丢"这是在讲什么" */
 function deriveTitle(roots: IndexedNode[], absPath: string, mode: Mode): string {
@@ -127,14 +114,13 @@ function unresolvedFailure(
   const hints =
     documents.length > 0
       ? [outlineHint(hintPath), `smart_read_${tool === "smart_read_search" ? "search" : "section"}(..., path='<上列某文档>')`]
-      : [outlineHint(hintPath)];
-  return makeEnvelope({
+      : [outlineHint(hintPath)];  return makeEnvelope({
     tool,
     sessionId: session.id,
     documentId: opts.documentId,
     mode: "plain_text",
     modeReason: reason,
-    payload: { requested_section_id: opts.requested, documents },
+    payload: { requested: opts.requested, documents },
     nextActionsHint: hints,
   });
 }
@@ -341,7 +327,6 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
   const offset = args.outline_offset ?? 0;
   const window = paginateOutline(rendered.entries, CONFIG.overviewTokenBudget, offset);
   const beyondEnd = rendered.entries.length > 0 && offset >= rendered.entries.length;
-  const table = renderRowTable(window.entries, OUTLINE_COLUMNS, rendered.entries.length);
 
   const totalSections = rendered.totalEntries;
   const totalTokens = p.totalTokens;
@@ -365,7 +350,8 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
       truncated: window.truncated,
       next_outline_offset: window.next_outline_offset,
       presentation: rendered.presentation,
-      tree: table.value,
+      // 裁定 20：大纲的对外载体是 Markdown 目录行（一行一条，井号来自原文，尾注 {起-止 子节数 规模}）
+      outline: renderOutlineLines(window.entries),
     },
     // 降级模式必带：伪目录不能把"这是在讲什么"弄丢（裁定 4）
     doc_meta: degraded || p.mode === "plain_text" ? { title: p.title } : undefined,
@@ -381,7 +367,7 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
   if (window.truncated && window.next_outline_offset !== null) {
     hints.push(outlineOffsetHint(p.absPath, window.next_outline_offset));
   }
-  hints.push(...(window.entries.length > 0 ? outlineHints(window.entries[0]!.section_id) : [searchHint(), statusHint()]));
+  hints.push(...(window.entries.length > 0 ? outlineHints(window.entries[0]!.line_range[0], doc.documentId) : [searchHint(), statusHint()]));
   if (rendered.presentation.folded_below_level !== null) hints.push(unfoldHint());
 
   const notices: string[] = [];
@@ -404,6 +390,22 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
   );
 }
 
+/** 行号 → 章节：落在哪一节就取哪一节，多层嵌套时取最深的那一节（裁定 20 的"锚点"语义） */
+function sectionAtLine(roots: IndexedNode[], line: number): IndexedNode | undefined {
+  let best: IndexedNode | undefined;
+  let walk = (nodes: IndexedNode[]): void => {
+    for (const node of nodes) {
+      const [start, end] = node.lineRange;
+      if (line >= start && line <= end) {
+        best = node;
+        walk(node.children);
+      }
+    }
+  };
+  walk(roots);
+  return best;
+}
+
 export async function handleSection(args: SectionArgs, sessions: SessionManager): Promise<Envelope> {
   sessions.sweep();
   const { session } = sessions.getOrCreate(args.session_id);
@@ -413,28 +415,43 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
   const { doc, changed, cacheHit } = loaded;
   const p = doc.parsed;
 
-  const node = p.index.get(args.section_id);
+  // 版本闸门：行号是"版本内"的坐标，文件一改就全部重新排队。对不上宁可让重取目录，
+  // 也绝不拿旧行号解释新文件——那会静默给错内容，比报错糟得多
+  if (args.document_id !== doc.documentId) {
+    return withSessionNotice(
+      businessFailure(
+        "smart_read_section",
+        session,
+        `文档已换版本：请求带的 document_id=${args.document_id}，${p.absPath} 当前是 ${doc.documentId}。行号只在版本内有效，旧行号不予解释，请重取目录`,
+        [outlineHint(p.absPath)],
+      ),
+      staleSession,
+    );
+  }
+
+  const node = sectionAtLine(p.roots, args.line);
   if (!node) {
-    return unresolvedFailure("smart_read_section", session, `section_id 在焦点文档 ${p.absPath} 内不存在: ${args.section_id}`, {
-      requested: args.section_id,
-      documentId: doc.documentId,
-      focusPath: p.absPath,
-    });
+    return unresolvedFailure(
+      "smart_read_section",
+      session,
+      `第 ${args.line} 行不落在 ${p.absPath} 任何章节的行号范围内（全文 ${p.lineStarts.length} 行）。取目录行尾注 {起-止 …} 里的起始行`,
+      { requested: String(args.line), documentId: doc.documentId, focusPath: p.absPath },
+    );
   }
 
   const depth = args.depth ?? 0;
   const { payload, notices } = readSection(node, p.index, p.source, p.lineStarts, depth, args.content_offset);
 
-  // 会话状态：已读列表有序去重（F5 有上限）+ 当前焦点（PRD §4.2）
-  sessions.recordRead(doc, args.section_id);
-  doc.currentFocus = args.section_id;
+  // 会话状态：已读列表有序去重（F5 有上限）+ 当前焦点（PRD §4.2），仍按内容寻址 id 记账
+  sessions.recordRead(doc, node.id);
+  doc.currentFocus = node.id;
   doc.lastAccess = Date.now();
 
   let hints: string[];
   if (payload.truncated && payload.next_content_offset !== null) {
-    hints = [sectionOffsetHint(args.section_id, payload.next_content_offset), searchHint()];
+    hints = [sectionOffsetHint(node.lineRange[0], doc.documentId, payload.next_content_offset), searchHint()];
   } else if (node.children.length > 0) {
-    hints = [sectionHint(node.children[0]!.id), searchHint()];
+    hints = [sectionHint(node.children[0]!.lineRange[0], doc.documentId), searchHint()];
   } else {
     hints = [statusHint()];
   }
@@ -530,7 +547,7 @@ export function handleStatus(args: StatusArgs, sessions: SessionManager): Envelo
         documents: docs,
         cache_stats: sessions.cacheStats(),
       },
-      nextActionsHint: [sectionHint("<section_id>"), searchHint()],
+      nextActionsHint: [sectionUsageHint(), searchHint()],
     }),
     staleSession,
   );

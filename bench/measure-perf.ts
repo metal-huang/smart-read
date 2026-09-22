@@ -25,8 +25,8 @@ import { handleOutline, handleSection } from "../src/router.js";
 import { SessionManager } from "../src/session/sessionManager.js";
 import { CONFIG } from "../src/config.js";
 import type { Envelope, OutlineEntry } from "../src/types.js";
-// 度量台与测试共用同一个"消费方视角"读取器：产品只写行式不读行式，读回来自谁就得由谁验
-import { outlineEntries } from "../tests/helpers/csv.js";
+// 度量台与测试共用同一个"消费方视角"读取器：大纲读 Markdown 目录行，行式那套由 rowTable 的单测自证
+import { outlineEntries, outlineWire } from "../tests/helpers/csv.js";
 
 const CORPUS = fileURLToPath(new URL("./corpus/", import.meta.url));
 const SELF = fileURLToPath(import.meta.url);
@@ -47,9 +47,9 @@ interface OutlinePayload {
     total_sections: number;
     truncated: boolean;
     next_outline_offset: number | null;
-    presentation: { form: string; folded_below_level: number | null; encoding: "rows" | "json" };
-    /** OutlineEntry[] 或行式 CSV 文本 */
-    tree: unknown;
+    presentation: { form: string; folded_below_level: number | null; encoding: string };
+    /** 裁定 20：大纲载体是 Markdown 目录行文本 */
+    outline: string;
   };
 }
 
@@ -77,10 +77,10 @@ function num(id: string, value: number): number {
 /**
  * 响应体精确 token：信封字段 `token_estimate` 自 A 组起走启发式估算（设计 §3.2-3），
  * 度量台要看"这份大纲到底多大"必须自己精确编码一遍——基准是离线指标，允许付全量编码成本。
- * 大纲自 C 组起可能是行式文本，故按载体分别编码（把 CSV 再 JSON.stringify 一遍会虚高）。
+ * 大纲自裁定 20 起是 Markdown 目录行文本，体积类指标一律直接量这块文本（连同信封一起编码会虚高）。
  */
 const bodyTokens = (payload: unknown): number => estimateTokens(JSON.stringify(payload));
-const wireTokens = (tree: unknown): number => estimateTokens(typeof tree === "string" ? tree : JSON.stringify(tree));
+const wireTokens = (wire: string): number => estimateTokens(wire);
 
 async function timed<T>(fn: () => Promise<T>): Promise<[T, number]> {
   const t = Date.now();
@@ -100,7 +100,7 @@ async function pageOutline(sessions: SessionManager, path: string, sessionId: st
       await handleOutline({ path, session_id: sessionId, ...(offset === undefined ? {} : { outline_offset: offset }) }, sessions),
     );
     entries.push(...outlineEntries(structure));
-    wire += wireTokens(structure.tree);
+    wire += wireTokens(outlineWire(structure));
     form = structure.presentation.form;
     windows++;
     if (!structure.truncated) break;
@@ -128,7 +128,7 @@ async function measureOne(key: Key): Promise<void> {
     num("total_sections", cs.total_sections);
     metric("outline 冷（服务启动后首次调用）", `${coldMs} ms`, `全文 ${docTokens} token / ${cs.total_sections} 节，含编码器构建与 JIT 冷启动`);
     metric("outline 热（解析已缓存）", `${hotMs} ms`, "全文 token、呈现序列与响应体编码均不在请求路径上");
-    const firstBody = wireTokens(hs.tree);
+    const firstBody = wireTokens(outlineWire(hs));
     num("outline_cold_ms", coldMs);
     num("outline_hot_ms", hotMs);
     num("first_window_body_tokens", firstBody);
@@ -147,13 +147,13 @@ async function measureOne(key: Key): Promise<void> {
   if (key === "giant") {
     const [ov] = await timed(() => handleOutline({ path }, sessions));
     const giantNode = (await pageOutline(sessions, path, ov.session_id)).entries.find((n) => n.title.includes("巨型节"))!;
-    const giantId = giantNode.section_id;
+    const giantLine = giantNode.line_range[0];
     const [h1, h1Ms] = await timed(() =>
-      handleSection({ section_id: giantId, session_id: ov.session_id }, sessions),
+      handleSection({ line: giantLine, document_id: ov.document_id!, session_id: ov.session_id }, sessions),
     );
     const p1 = h1.payload as SectionPayload;
     const [h2, h2Ms] = await timed(() =>
-      handleSection({ section_id: giantId, content_offset: p1.next_content_offset!, session_id: ov.session_id }, sessions),
+      handleSection({ line: giantLine, document_id: h1.document_id!, content_offset: p1.next_content_offset!, session_id: ov.session_id }, sessions),
     );
     const hops = Math.ceil(p1.remaining_tokens / HOP_BUDGET_TOKENS) + 1;
     num("giant_section_tokens", giantNode.token_estimate);
@@ -178,7 +178,7 @@ async function measureOne(key: Key): Promise<void> {
     num("chunk_count", os.total_sections);
     metric("outline 冷", `${ovMs} ms`, `${ov.mode}｜${docTokens} token 全文`);
     metric("降级 chunk 数", String(os.total_sections), `${paraCount} 个自然段 ÷ 约 ${Math.round(paraCount / os.total_sections)} 段/组（预算 degradedChunkTokenBudget=${CONFIG.degradedChunkTokenBudget}；C2 前为一段一 chunk=${paraCount}）`);
-    const proseBody = wireTokens(os.tree);
+    const proseBody = wireTokens(outlineWire(os));
     num("first_window_body_tokens", proseBody);
     num("first_window_ratio_pct", +((proseBody / docTokens) * 100).toFixed(2));
     metric("响应体 / 全文 token（首窗）", `${((proseBody / docTokens) * 100).toFixed(0)}%`, `${proseBody} vs ${docTokens}｜大纲载体精确编码｜AC-1 要求 <10%`);
@@ -194,7 +194,7 @@ async function measureOne(key: Key): Promise<void> {
     const target = (await pageOutline(sessions, path, ov.session_id)).entries.find((n) => n.title.replace(/^#+\s*/, "") === "节5");
     if (!target) throw new Error(`未找到目标节「节5」，slug 规则可能已变更`);
     const [rs] = await timed(() =>
-      handleSection({ section_id: target.section_id, session_id: ov.session_id }, sessions),
+      handleSection({ line: target.line_range[0], document_id: ov.document_id!, session_id: ov.session_id }, sessions),
     );
     const rp = rs.payload as SectionPayload;
     const wideBody = bodyTokens(rs.payload);

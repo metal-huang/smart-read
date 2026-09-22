@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
 import { indexSections } from "../../src/pipeline/sectionIndexer.js";
-import { paginateOutline, renderOutline } from "../../src/pipeline/outlineRender.js";
+import { outlineLine, paginateOutline, renderOutline, renderOutlineLines } from "../../src/pipeline/outlineRender.js";
 import { estimateHeuristic, estimateTokens } from "../../src/tokenEstimator.js";
 import { CONFIG } from "../../src/config.js";
 import type { StructureScore } from "../../src/types.js";
@@ -19,15 +19,16 @@ const GOOD: StructureScore = { score: 0.8, metrics: { heading_density: 3, avg_pa
 const POOR: StructureScore = { ...GOOD, score: 0.2 };
 
 const rootsOf = (src: string) => indexSections(parseStructure(src)).roots;
+/** 与生产同口径：大纲成本按渲染出的目录行算（裁定 20 换了载体，成本口径随载体走） */
 const cost = (entries: ReturnType<typeof renderOutline>["entries"]): number =>
-  entries.reduce((sum, e) => sum + estimateHeuristic(JSON.stringify(e)), 0);
+  entries.reduce((sum, e) => sum + estimateHeuristic(outlineLine(e)), 0);
 const renderDeep = (score: StructureScore | undefined = GOOD) =>
   renderOutline(rootsOf(DEEP), score, false, estimateTokens(DEEP));
 
 describe("render：折叠是纯变换", () => {
   it("高分 → 完整树按文档序展开（前序），form=tree 且条目数=节数", () => {
     const rendered = renderOutline(rootsOf(DEEP), GOOD, false, estimateTokens(DEEP));
-    expect(rendered.presentation).toEqual({ form: "tree", folded_below_level: null, encoding: "json" });
+    expect(rendered.presentation).toEqual({ form: "tree", folded_below_level: null, encoding: "markdown" });
     expect(rendered.entries.map((e) => e.section_id)).toEqual([
       "s-a", "s-a--a1", "s-a--a1--a11", "s-a--a1--a11--a111", "s-a--a2", "s-b",
     ]);
@@ -39,7 +40,7 @@ describe("render：折叠是纯变换", () => {
     expect(rendered.presentation).toEqual({
       form: "flattened",
       folded_below_level: CONFIG.outlineFoldKeepLevels,
-      encoding: "json",
+      encoding: "markdown",
     });
     expect(rendered.entries.map((e) => e.section_id)).toEqual(["s-a", "s-a--a1", "s-a--a2", "s-b"]);
     expect(rendered.entries.length).toBeLessThan(rendered.totalEntries);
@@ -57,7 +58,7 @@ describe("render：折叠是纯变换", () => {
   it("降级段落组列表即 flattened，且没有折叠线", () => {
     const src = "第一段内容。\n\n第二段内容。\n";
     const rendered = renderOutline(rootsOf(src), POOR, true, estimateTokens(src));
-    expect(rendered.presentation).toEqual({ form: "flattened", folded_below_level: null, encoding: "json" });
+    expect(rendered.presentation).toEqual({ form: "flattened", folded_below_level: null, encoding: "markdown" });
     expect(rendered.entries.length).toBeGreaterThan(0);
   });
 
@@ -128,15 +129,34 @@ describe("render：schema 经济化档位（裁定 12②③）", () => {
     expect(cost(thick.entries)).toBeLessThanOrEqual(estimateTokens(DEEP) * CONFIG.outlineCompactOverheadRatio);
   });
 
-  it("整表条目达阈值 → encoding=rows；不足则 json", () => {
+  it("大纲载体恒为 markdown（裁定 20）——条目多少不再换载体", () => {
     const many = ["# 根\n"];
     for (let i = 0; i < CONFIG.rowTableMinRows; i++) many.push(`## 节${i}\n\n正文${i}。\n`);
     const src = many.join("\n");
     const big = renderOutline(rootsOf(src), GOOD, false, estimateTokens(src));
-    expect(big.presentation.encoding).toBe("rows");
     expect(big.totalEntries).toBeGreaterThanOrEqual(CONFIG.rowTableMinRows);
+    // 原口径是"整表达阈值切 CSV、不足给 JSON"；裁定 20 之后大纲只有一种载体。
+    // 行式那套（src/rowTable.ts）留给列表类负载，其转义行为由 rowTable 单测自证
+    expect(big.presentation.encoding).toBe("markdown");
     const small = renderOutline(rootsOf("# 甲\n\n内容。\n\n## 乙\n\n内容。\n"), GOOD, false, 100);
-    expect(small.presentation.encoding).toBe("json");
+    expect(small.presentation.encoding).toBe("markdown");
+  });
+
+  it("目录行形态：井号来自原文、尾注三项齐（{起-止 子节数 规模}）", () => {
+    const src = "# 根\n\n正文。\n\n## 甲 服务划分\n\n内容若干。\n\n## 乙\n\n内容。\n";
+    const rendered = renderOutline(rootsOf(src), GOOD, false, estimateTokens(src));
+    const lines = renderOutlineLines(rendered.entries).split("\n");
+    expect(lines).toHaveLength(rendered.entries.length);
+    expect(lines[0]).toMatch(/^# 根 \{\d+-\d+ \d+ [\d.]+k?\}$/);
+    // 层级不合成：井号数就是原文的井号数，多印一遍会让"这一行逐字等于源文件那一行"破功
+    expect(lines[1]!.startsWith("## 甲 服务划分 {")).toBe(true);
+    expect(renderOutlineLines([])).toBe("");
+  });
+
+  it("setext 标题在目录里没有井号——按裁定照原文印、不补", () => {
+    const src = "概述\n=====\n\n正文。\n\n# 另一节\n\n内容。\n";
+    const rendered = renderOutline(rootsOf(src), GOOD, false, estimateTokens(src));
+    expect(renderOutlineLines(rendered.entries).split("\n")[0]).toMatch(/^概述 \{/);
   });
 });
 
