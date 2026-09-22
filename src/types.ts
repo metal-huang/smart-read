@@ -155,7 +155,7 @@ export interface ParsedDoc {
   score?: StructureScore;
   /** 文档头顶层标量键值（设计 §6.1）；无文档头时为 undefined */
   frontmatter?: Record<string, string>;
-  /** 文档头整段原文（设计 §6.1，2026-09-22 裁定）；出口处按字符上限截断后放进 file_meta.frontmatter_raw */
+  /** 文档头整段原文（设计 §6.1，2026-09-22 裁定）；出口处按字符上限截断后放进顶层 `frontmatter.raw`，切掉的数量报 `raw_omitted_chars`（裁定 19） */
   frontmatterRaw?: string;
   /**
    * 折叠后的呈现序列（派生数据：随文档版本失效重建）。

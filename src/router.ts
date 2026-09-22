@@ -35,6 +35,7 @@ import type {
   DocSummary,
   Envelope,
   IndexedNode,
+  Mode,
   OutlineArgs,
   OutlineEntry,
   ParsedDoc,
@@ -70,7 +71,9 @@ const OUTLINE_COLUMNS: RowColumn<OutlineEntry>[] = [
 ];
 
 /** 主题线索：首个根标题纯文本（剥 "# " 前缀），无标题时用文件名——降级也不丢"这是在讲什么" */
-function deriveTitle(roots: IndexedNode[], absPath: string): string {
+function deriveTitle(roots: IndexedNode[], absPath: string, mode: Mode): string {
+  // 降级/纯文本的"根标题"是我们生成的段落组标签（「（段落组 1）」），拿它当文档名等于冒充（裁定 19）
+  if (mode !== "structured") return basename(absPath);
   const first = roots[0];
   if (!first) return basename(absPath);
   const text = first.title.replace(/^#+\s*/, "").trim();
@@ -153,7 +156,7 @@ function buildParsedDoc(absPath: string, documentId: string, mtimeMs: number, si
     absPath,
     mtimeMs,
     sizeBytes,
-    title: deriveTitle(indexed.roots, absPath),
+    title: deriveTitle(indexed.roots, absPath, mode),
     mode,
     modeReason: empty ? "空文件，无可读内容" : indexed.modeReason,
     source,
@@ -300,21 +303,27 @@ async function resolveTarget(
 }
 
 /**
- * 文档头出口（设计 §6.1；2026-09-22 裁定"名片原文整段也给"）：
- * 挑出的单行条目 + 整段原文并列。原文超限只给前段并显式带 truncated 位——
- * 不给一份看着完整实则缺尾的原文，比不给更坑。
+ * 文档头出口（设计 §6.1 + 裁定 19：名片与大纲在响应体里分家）。
+ * 与 `file_meta`（文件的物理事实）、`structure`（大纲）平级的顶层字段，三键：
+ * 挑出的单行键值 / 整段原文 / **被切掉的字符数**。封顶各记各账，互不挤占；
+ * 超限不许静默切——只报"是否截断"不算可见，丢失量必须自己站在字段里。
  */
-function frontmatterFields(p: ParsedDoc): Record<string, unknown> {
-  const fields: Record<string, unknown> = {};
-  if (p.frontmatter) fields.frontmatter = p.frontmatter;
+function frontmatterField(p: ParsedDoc): { fields: Record<string, unknown>; raw?: string; raw_omitted_chars: number } | undefined {
   const raw = p.frontmatterRaw;
-  if (!raw) return fields;
+  if (!p.frontmatter && !raw) return undefined;
+  let given = raw;
+  let omitted = 0;
   const limit = CONFIG.frontmatterRawCharLimit;
-  const truncated = raw.length > limit;
-  const cut = raw.lastIndexOf("\n", limit);
-  fields.frontmatter_raw = truncated ? raw.slice(0, cut > 0 ? cut : limit) : raw;
-  fields.frontmatter_raw_truncated = truncated;
-  return fields;
+  if (raw && raw.length > limit) {
+    const cut = raw.lastIndexOf("\n", limit);
+    given = raw.slice(0, cut > 0 ? cut : limit);
+    omitted = raw.length - given.length;
+  }
+  return {
+    fields: p.frontmatter ?? {},
+    ...(given && given.trim().length > 0 ? { raw: given } : {}),
+    raw_omitted_chars: omitted,
+  };
 }
 
 export async function handleOutline(args: OutlineArgs, sessions: SessionManager): Promise<Envelope> {
@@ -347,9 +356,9 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
       size_bytes: p.sizeBytes, // stat 的真实字节数（此前用 source.length 是字符数，中文文档会偏小）
       total_tokens_estimate: totalTokens,
       token_estimate_method: tokenEstimateMethod(),
-      // 文档头常含 description/tags，是 Agent 判断相关性的免费线索（设计 §6.1）
-      ...frontmatterFields(p),
     },
+    // 裁定 19：名片与文件物理事实分家——它不是"文件的属性"，是"文档在讲什么"的免费线索
+    frontmatter: frontmatterField(p),
     structure: {
       total_sections: totalSections,
       max_depth: maxTreeDepth(p.roots),

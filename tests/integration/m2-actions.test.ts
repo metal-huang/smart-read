@@ -72,9 +72,12 @@ interface OutlinePayload {
     path: string;
     total_tokens_estimate: number;
     token_estimate_method: string;
-    frontmatter?: Record<string, string>;
-    frontmatter_raw?: string;
-    frontmatter_raw_truncated?: boolean;
+  };
+  /** 裁定 19：名片与大纲在响应体里分家，与 file_meta/structure 平级 */
+  frontmatter?: {
+    fields: Record<string, string>;
+    raw?: string;
+    raw_omitted_chars: number;
   };
   structure: {
     total_sections: number;
@@ -621,16 +624,19 @@ describe("AC-3 降级路径（M2 已覆盖部分）", () => {
 describe("§6 结构保真端到端（D 组）", () => {
   const TITLE_DOC = `${FIXTURES}title-fidelity.md`;
 
-  it("文档头不产章节、不进 id，顶层标量走 file_meta.frontmatter", async () => {
+  it("文档头不产章节、不进 id，名片与大纲分家（裁定 19）", async () => {
     const { client } = await setup();
     const { firstEnvelope, entries } = await collectOutline(client, TITLE_DOC);
     const payload = firstEnvelope.payload as OutlinePayload;
-    expect(payload.file_meta.frontmatter).toEqual({
+    expect(payload.frontmatter?.fields).toEqual({
       title: "部署手册",
       date: "2026-09-14",
       tags: "[ops, mcp]",
       draft: "false",
     });
+    // 名片不再住在文件物理事实里
+    expect("frontmatter" in payload.file_meta).toBe(false);
+    expect("frontmatter_raw" in payload.file_meta).toBe(false);
     expect(entries.some((e) => e.title.includes("部署手册"))).toBe(false);
     // 4 个真标题：第一章 / 含标记的二级 / setext 一级 / emoji 三级
     expect(entries.map((e) => e.title)).toEqual([
@@ -659,38 +665,52 @@ describe("§6 结构保真端到端（D 组）", () => {
     expect(p.content).toContain("这段是代码块之后的第一个段落");
   });
 
-  it("名片区原文整段给出（2026-09-22 裁定）：挑不出的嵌套条目也在里面", async () => {
+  it("名片原文整段给出（裁定 14）+ 完整时丢失量为 0（裁定 19）", async () => {
     const { client } = await setup();
     const { firstEnvelope } = await collectOutline(client, TITLE_DOC);
-    const fm = (firstEnvelope.payload as OutlinePayload).file_meta;
+    const fm = firstEnvelope.payload as OutlinePayload;
     // 逐字原文，不含两侧分隔线；owner 是嵌套结构，键值挑不出，但原文带得回
-    expect(fm.frontmatter_raw).toBe("title: 部署手册\ndate: 2026-09-14\ntags: [ops, mcp]\ndraft: false\nowner:\n  name: 张三");
-    expect(fm.frontmatter?.owner).toBeUndefined();
-    expect(fm.frontmatter_raw_truncated).toBe(false);
+    expect(fm.frontmatter?.raw).toBe("title: 部署手册\ndate: 2026-09-14\ntags: [ops, mcp]\ndraft: false\nowner:\n  name: 张三");
+    expect(fm.frontmatter?.fields.owner).toBeUndefined();
+    expect(fm.frontmatter?.raw_omitted_chars).toBe(0);
   });
 
-  it("名片原文超字符上限：只给到换行边界并显式标注，键值不受影响", async () => {
+  it("名片原文超字符上限：报出被切掉的字符数，不留布尔位（裁定 19）", async () => {
     const { client } = await setup();
     const opened = await outline(client, HUGE_FM_DOC);
-    const fm = (opened.payload as OutlinePayload).file_meta;
-    const raw = fm.frontmatter_raw!;
-    expect(fm.frontmatter_raw_truncated).toBe(true);
+    const fm = (opened.payload as OutlinePayload).frontmatter!;
+    const raw = fm.raw!;
     expect(raw.length).toBeLessThanOrEqual(CONFIG.frontmatterRawCharLimit);
+    // 丢失量就是丢失量：给回多少 + 欠多少 = 原文全长（布尔位做不到这件事）
+    const full = readFileSync(HUGE_FM_DOC, "utf8").split("---")[1]!.trim();
+    expect(raw.length + fm.raw_omitted_chars).toBe(full.length);
+    expect(fm.raw_omitted_chars).toBeGreaterThan(0);
     // 断口不落在半条键值上：末条必须是完整一行，且不以换行结尾
     expect(raw.endsWith("\n")).toBe(false);
     expect(raw.split("\n").pop()).toMatch(/^note_\d+: (?:细节){15}$/);
     // 开头不丢：第一行仍是 title，Agent 不会因为截断丢掉主题线索
     expect(raw.startsWith("title: 巨型名片\n")).toBe(true);
-    expect(fm.frontmatter?.title).toBe("巨型名片");
+    expect(fm.fields.title).toBe("巨型名片");
   });
 
-  it("无名片区的文档：原文与键值两个字段一起缺席", async () => {
+  it("无名片区的文档：整个 frontmatter 字段缺席（不是空壳）", async () => {
     const { client } = await setup();
     const opened = await outline(client, BIG_DOC);
-    const fm = (opened.payload as OutlinePayload).file_meta;
-    expect("frontmatter" in fm).toBe(false);
-    expect("frontmatter_raw" in fm).toBe(false);
-    expect("frontmatter_raw_truncated" in fm).toBe(false);
+    const payload = opened.payload as OutlinePayload;
+    expect("frontmatter" in payload).toBe(false);
+    expect("frontmatter" in payload.file_meta).toBe(false);
+  });
+
+  it("降级文档的名字用文件名，不拿内部段落组标签冒充（裁定 19）", async () => {
+    const { client } = await setup();
+    const opened = await outline(client, PROSE_DOC);
+    const payload = opened.payload as OutlinePayload;
+    expect(payload.doc_meta?.title).toBe("prose-long.md");
+    expect(payload.doc_meta?.title).not.toContain("段落组");
+    // 失败信封的文档清单同源于此，一并钉住
+    const missed = await section(client, "s-不存在-的节", { session_id: opened.session_id });
+    const listed = missed.payload as { documents: Array<{ path: string; title: string }> };
+    expect(listed.documents[0]?.title).toBe("prose-long.md");
   });
 });
 
