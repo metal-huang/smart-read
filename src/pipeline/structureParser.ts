@@ -24,6 +24,12 @@ export interface Span {
 /** 根级块：降级分段的最小单位，分隔线须被识别出来（它不成组，设计 §5.2-3） */
 export interface BlockSpan extends Span {
   thematicBreak: boolean;
+  /**
+   * 代码块内容的第一个非空行（设计 §6 D4 的 preview 兜底，2026-09-22 裁定）。
+   * 取 mdast 的 code 节点 value 而非源行：value 天然不含围栏标记与缩进，
+   * 所以"整节只有代码"时 preview 给的是真实内容，不必猜哪行是围栏。
+   */
+  codeFirstLine?: string;
 }
 
 export interface ParseResult {
@@ -69,6 +75,14 @@ function headingText(node: Heading): string {
   return text.normalize("NFC");
 }
 
+/** 第一个非空行（去缩进/去行尾空白），代码块 preview 用它取真实内容而非围栏标记 */
+function firstMeaningfulLine(text: string): string | undefined {
+  return text
+    .split("\n")
+    .map((l) => l.trim())
+    .find((l) => l.length > 0);
+}
+
 export function parseStructure(source: string): ParseResult {
   const tree = parser.parse(source);
 
@@ -88,7 +102,12 @@ export function parseStructure(source: string): ParseResult {
       frontmatter = readFrontmatter(raw);
       frontmatterRaw = raw;
     } else {
-      blocks.push({ startLine: pos.start.line, endLine: pos.end.line, thematicBreak: node.type === "thematicBreak" });
+      blocks.push({
+        startLine: pos.start.line,
+        endLine: pos.end.line,
+        thematicBreak: node.type === "thematicBreak",
+        ...(node.type === "code" ? { codeFirstLine: firstMeaningfulLine((node as { value: string }).value) } : {}),
+      });
       if (node.type === "paragraph") {
         paragraphs.push({ startLine: pos.start.line, endLine: pos.end.line });
       }

@@ -100,18 +100,22 @@ function makeNode(
   startLine: number,
   endLine: number,
   directEndLine: number,
-  source: string,
   lineStarts: number[],
-  paragraphs: Span[],
+  parse: ParseResult,
   meta: Omit<SectionMeta, "directEndLine">,
 ): IndexedNode {
+  const source = parse.sourceText;
   // 只编码「直接内容」（标题行至 directEndLine）；子树估算由 build() 自底向上求和（设计 §3.2-1）
   const directText = sliceLines(source, lineStarts, startLine, directEndLine);
   const bodyStart = Math.min(startLine + 1, directEndLine);
   const bodyText = sliceLines(source, lineStarts, bodyStart, directEndLine);
-  // preview 取节内第一个段落的首行（设计 §6 D4）：正文以代码块开头时不给出围栏标记
-  const firstParagraph = paragraphs.find((p) => p.startLine >= bodyStart && p.endLine <= directEndLine);
-  const previewSource = firstParagraph ? sliceLines(source, lineStarts, firstParagraph.startLine, firstParagraph.startLine) : bodyText;
+  // preview 取节内第一个段落的首行（设计 §6 D4）；一节里没有段落时（裁定 17）：
+  // 首块是代码块就给代码内容的第一行——围栏标记当摘要只会让 Agent 以为响应被截断了。
+  const firstParagraph = parse.paragraphs.find((p) => p.startLine >= bodyStart && p.endLine <= directEndLine);
+  const firstBlock = parse.blocks.find((b) => b.startLine >= bodyStart && b.endLine <= directEndLine);
+  const previewSource = firstParagraph
+    ? sliceLines(source, lineStarts, firstParagraph.startLine, firstParagraph.startLine)
+    : firstBlock?.codeFirstLine ?? bodyText;
   const previewLine =
     previewSource
       .split("\n")
@@ -183,9 +187,8 @@ export function indexSections(parse: ParseResult): IndexResult {
       draft.startLine,
       f.subtreeEndLine,
       f.directEndLine,
-      parse.sourceText,
       lineStarts,
-      parse.paragraphs,
+      parse,
       {
         parentId: meta.parentId,
         prevSiblingId: meta.prevSiblingId,
@@ -221,9 +224,8 @@ function indexAsChunks(parse: ParseResult, lineStarts: number[]): IndexResult {
       span.startLine,
       span.endLine,
       span.endLine,
-      parse.sourceText,
       lineStarts,
-      parse.paragraphs,
+      parse,
       {
         prevSiblingId: ids[i - 1],
         nextSiblingId: ids[i + 1],

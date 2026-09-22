@@ -93,11 +93,25 @@ describe("D4 preview 取第一个段落", () => {
     expect(node.preview).toBe("这段是代码块之后的第一个段落，大纲 preview 应当取它而不是围栏标记。");
   });
 
-  it("节内无段落时退回首个非空行（D4 的回退分支，按裁定原样取行）", () => {
-    const { roots: r2 } = indexSections(parseStructure("# 甲\n\n```ts\nconst a = 1;\n```\n\n## 乙\n\n内容。\n"));
-    expect(r2[0]!.children[0]!.preview).toBe("内容。");
-    // 整节只有代码块：没有段落可取，回退到首个非空行——就是围栏标记，此为裁定写明的兜底而非缺陷
-    const only = indexSections(parseStructure("# 甲\n\n```\ncode\n```\n"));
-    expect(only.roots[0]!.preview).toBe("```");
+  it("节内无段落时：整节只有代码块 ⇒ preview 取代码内容首行（裁定 17，不再给围栏标记）", () => {
+    // 带语言标记的围栏
+    const tagged = indexSections(parseStructure("# 甲\n\n```bash\ncurl -sSL install.sh | sh\nexport TOKEN=abc\n```\n"));
+    expect(tagged.roots[0]!.preview).toBe("curl -sSL install.sh | sh");
+    // 无语言标记的围栏：旧行为在这里给出 "```"，被 Agent 读成"响应被截断"
+    const bare = indexSections(parseStructure("# 甲\n\n```\ncode line\n```\n"));
+    expect(bare.roots[0]!.preview).toBe("code line");
+    // 缩进式代码块（无围栏、有缩进）：mdast 的 value 已去缩进，取到的就是内容行
+    const indented = indexSections(parseStructure("# 甲\n\n    const a = 1;\n    const b = 2;\n"));
+    expect(indented.roots[0]!.preview).toBe("const a = 1;");
+  });
+
+  it("首块不是代码时不越级去找代码块（列表仍是它的开头）", () => {
+    const { roots } = indexSections(parseStructure("# 甲\n\n- 第一步\n- 第二步\n\n```ts\nconst a = 1;\n```\n"));
+    expect(roots[0]!.preview).toBe("- 第一步");
+  });
+
+  it("代码块之后还有段落：段落优先，代码只当兜底", () => {
+    const { roots } = indexSections(parseStructure("# 甲\n\n```ts\nconst a = 1;\n```\n\n这段说明代码意图。\n"));
+    expect(roots[0]!.preview).toBe("这段说明代码意图。");
   });
 });
