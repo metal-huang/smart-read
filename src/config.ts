@@ -10,9 +10,11 @@ export const CONFIG = {
   sessionCountLimit: 50,
   /**
    * 单文件大小上限（G2）：超限走 Level 2 信封且**不把文件读进内存**（大小来自 stat）。
-   * 默认值刻意宽松——个人仓库里的巨型文档也不该被误拒；用户可在配置文件里收紧。
+   * 2 MiB 是 2026-09-22 复核期从 20 MiB 收紧来的：这个上限的真实职责是拦住"误把数据转储当文档"，
+   * 不是给正常使用留空间——2 MiB 中文约 70 万 token，早已超出任何 Agent 上下文。
+   * 提醒：度量台语料里最大的一份 1.65 MiB，再往下调会先把 `bench:perf` 拒掉。用户可在配置文件里改。
    */
-  maxFileSizeBytes: 20 * 1024 * 1024,
+  maxFileSizeBytes: 2 * 1024 * 1024,
   /** 单会话已读清单保留条数（F5），超出即丢弃最旧并在 status 标注截断 */
   readHistoryLimit: 50,
   /**

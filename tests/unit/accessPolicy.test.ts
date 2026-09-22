@@ -39,6 +39,10 @@ describe("G3 配置文件发现", () => {
     expect(p.checkPath("/anywhere.md")).toBeUndefined();
     expect(p.maxFileSizeBytes).toBe(1234);
   });
+
+  it("默认大小上限＝2 MiB（2026-09-22 复核期裁定，由 20 MiB 收紧；再调须走裁定）", () => {
+    expect(CONFIG.maxFileSizeBytes).toBe(2 * 1024 * 1024);
+  });
 });
 
 describe("G3 白名单生效", () => {
