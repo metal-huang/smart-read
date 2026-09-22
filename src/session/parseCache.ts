@@ -41,10 +41,13 @@ export class ParseCache {
     this.entries.set(key, doc);
     this.bytes += doc.weightBytes;
     this.dropOtherVersions(doc.absPath, key);
+    // 队首即最久未访问者；单条就超预算时队首正是刚放入的自己 ⇒ 淘汰自己、不缓存。
+    // 刻意如此：字节闸的职责是管住并发体量，不让一条击穿它——巨型文档该在入口按
+    // CONFIG.maxFileSizeBytes 拒，代价是这类文档每次读都重解析。
     while (this.bytes > CONFIG.parseCacheByteBudget) {
       const oldest = this.entries.keys().next().value;
       if (oldest === undefined) break;
-      this.drop(oldest); // 刚放入的就是唯一条目时不淘汰自己
+      this.drop(oldest);
     }
   }
 

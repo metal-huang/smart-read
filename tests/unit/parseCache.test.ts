@@ -92,6 +92,24 @@ describe("ParseCache：字节预算闸（与 TTL 并用）", () => {
     cache.put("k2", fakeParsed("/2.md", 1, big));
     expect(cache.snapshot().evictions).toBe(1);
   });
+
+  it("单条就超预算 ⇒ 淘汰自己、不缓存（字节闸不许被一条击穿）", () => {
+    const cache = new ParseCache();
+    cache.put("k1", fakeParsed("/huge.md", 1, CONFIG.parseCacheByteBudget + 1));
+    expect(cache.size).toBe(0);
+    expect(cache.get("k1")).toBeUndefined();
+    expect(cache.weightBytes).toBe(0);
+    expect(cache.snapshot().evictions).toBe(1);
+  });
+
+  it("超大条目进来 ⇒ 先按最久未访问清掉别人、最后清掉自己，缓存被冲空", () => {
+    const cache = new ParseCache();
+    cache.put("k1", fakeParsed("/1.md", 1, 1024));
+    cache.put("k2", fakeParsed("/huge.md", 1, CONFIG.parseCacheByteBudget + 1));
+    expect(cache.size).toBe(0);
+    expect(cache.weightBytes).toBe(0);
+    expect(cache.snapshot().evictions).toBe(2);
+  });
 });
 
 describe("ParseCache：版本更替与记账", () => {
