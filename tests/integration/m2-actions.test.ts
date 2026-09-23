@@ -493,7 +493,7 @@ describe("大纲载体：Markdown 目录行（裁定 12 的 C 组被裁定 20 �
     expect(entries).toHaveLength(structureOf(await outline(client, HOSTILE_DOC, { session_id: session })).total_sections);
   });
 
-  it("目录行只有「标题 + 尾注」两段：正文首行不进目录（裁定 20 待答③）", async () => {
+  it("目录行只有「标题 + 尾注」两段：正文首行不进目录（裁定 20③）", async () => {
     const { client } = await setup();
     const { session, documentId, firstWire, entries } = await collectOutline(client, BIG_DOC);
     const source = readFileSync(BIG_DOC, "utf8").split("\n");
