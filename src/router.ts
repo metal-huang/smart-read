@@ -364,19 +364,25 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
 
   // 管线顺序钉死：先按评分折叠出呈现序列（已随文档缓存），再在序列上截窗（裁定 11）
   const limits: OutlineLimits = { maxBytes: CONFIG.outlineWindowMaxBytes, maxLines: CONFIG.outlineWindowMaxLines };
+  const firstLineChars = sessions.policy.convenience.outlineFirstLineChars;
   const build = (window: OutlineWindow) =>
-    outlineEnvelope({ doc, session, changed, cacheHit, window, fromLine: args.outline_from_line });
-  const first = paginateOutline(doc.parsed.outline.entries, args.outline_from_line, limits);
+    outlineEnvelope({ doc, session, changed, cacheHit, window, fromLine: args.outline_from_line, firstLineChars });
+  const first = paginateOutline(doc.parsed.outline.entries, args.outline_from_line, limits, firstLineChars);
   const firstEnvelope = build(first);
   // 主闸量的是**整次响应**的字节（裁定 22），而信封其余部分（名片原文、评分、指南、hint）不随窗口变：
   // 撞闸时把这部分真实开销从字节闸里扣掉、重装一次。第二次 paginate 只会更少不会更多，故无需迭代。
   const firstBytes = Buffer.byteLength(JSON.stringify(firstEnvelope), "utf8");
   if (firstBytes <= limits.maxBytes) return withSessionNotice(firstEnvelope, staleSession);
-  const reserve = firstBytes - Buffer.byteLength(renderOutlineLines(first.entries), "utf8");
-  const second = paginateOutline(doc.parsed.outline.entries, args.outline_from_line, {
-    ...limits,
-    maxBytes: limits.maxBytes - reserve,
-  });
+  const reserve = firstBytes - Buffer.byteLength(renderOutlineLines(first.entries, firstLineChars), "utf8");
+  const second = paginateOutline(
+    doc.parsed.outline.entries,
+    args.outline_from_line,
+    {
+      ...limits,
+      maxBytes: limits.maxBytes - reserve,
+    },
+    firstLineChars,
+  );
   return withSessionNotice(build(second), staleSession);
 }
 
@@ -388,9 +394,18 @@ interface OutlineResponseInput {
   cacheHit: boolean;
   window: OutlineWindow;
   fromLine?: number;
+  firstLineChars?: number;
 }
 
-function outlineEnvelope({ doc, session, changed, cacheHit, window, fromLine }: OutlineResponseInput): Envelope {
+function outlineEnvelope({
+  doc,
+  session,
+  changed,
+  cacheHit,
+  window,
+  fromLine,
+  firstLineChars,
+}: OutlineResponseInput): Envelope {
   const p = doc.parsed;
   const rendered = p.outline;
   const degraded = p.mode === "degraded_summary";
@@ -421,7 +436,7 @@ function outlineEnvelope({ doc, session, changed, cacheHit, window, fromLine }: 
       remaining_entries: window.remaining_entries,
       presentation: rendered.presentation,
       // 裁定 20：大纲的对外载体是 Markdown 目录行（一行一条，井号来自原文，尾注 {起-止 子节数 规模}）
-      outline: renderOutlineLines(window.entries),
+      outline: renderOutlineLines(window.entries, firstLineChars),
     },
     // 降级模式必带：伪目录不能把"这是在讲什么"弄丢（裁定 4）
     doc_meta: degraded || p.mode === "plain_text" ? { title: p.title } : undefined,

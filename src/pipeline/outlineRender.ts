@@ -90,9 +90,9 @@ export function renderOutline(
   roots: IndexedNode[],
   score: StructureScore | undefined,
   totalTokens: number,
-  present: { degraded: boolean; firstLineInToc: boolean },
+  present: { degraded: boolean; firstLineInToc: boolean; firstLineChars?: number },
 ): RenderedOutline {
-  const { degraded, firstLineInToc: firstLineOn } = present;
+  const { degraded, firstLineInToc: firstLineOn, firstLineChars = CONFIG.outlineFirstLineChars } = present;
   const totalEntries = countNodes(roots);
   const keepLevels = foldLine(score, totalEntries, degraded);
   const full = flatten(roots, keepLevels);
@@ -100,7 +100,7 @@ export function renderOutline(
   // compact 档由密度触发，与评分无关：wide 型"结构好但导航贵"（评分 1.0 却要为 13 字符正文背 2158 token）
   // 也必须瘦身。判据用**满配成本**（含每节那句正文首行），否则降档后成本变低会自我豁免。
   // 开关关时它瘦的那句话根本不出网，还报 compact 就是假话 ⇒ 该档只在开态可达（2026-09-24 补判③）
-  const fullCost = full.reduce((sum, e) => sum + estimateTokens(outlineBlock(e).join("\n")), 0);
+  const fullCost = full.reduce((sum, e) => sum + estimateTokens(outlineBlock(e, firstLineChars).join("\n")), 0);
   const compact =
     firstLineOn &&
     !degraded &&
@@ -157,30 +157,36 @@ export function outlineLine(entry: OutlineEntry): string {
   return `${chars.slice(0, CONFIG.outlineLineMaxChars).join("")}${LINE_TRUNC_MARK}${note}`;
 }
 
-/** 开关打开时追加的那一行：`- 正文首行前 40 字… {那句话自己的行号}`（裁定 21 细节①② + 补判④） */
-function firstLineRow(entry: OutlineEntry): string {
-  const text = takeChars(entry.summary_preview, CONFIG.outlineFirstLineChars);
-  const clipped = Array.from(entry.summary_preview).length > CONFIG.outlineFirstLineChars ? `${text}…` : text;
+/** 开关打开时追加的那一行：`- 正文首行前 N 字… {那句话自己的行号}`（裁定 21 细节①② + 补判④） */
+function firstLineRow(entry: OutlineEntry, maxChars: number): string {
+  const text = takeChars(entry.summary_preview, maxChars);
+  const clipped = Array.from(entry.summary_preview).length > maxChars ? `${text}…` : text;
   return `- ${clipped} {${entry.preview_line}}`;
 }
 
 /** 一个条目渲染出的物理行：标题行；开关开态且该条给了正文首行时再多一行 */
-function outlineBlock(entry: OutlineEntry): string[] {
+function outlineBlock(entry: OutlineEntry, maxChars: number = CONFIG.outlineFirstLineChars): string[] {
   const line = outlineLine(entry);
-  return entry.summary_preview.length > 0 ? [line, firstLineRow(entry)] : [line];
+  return entry.summary_preview.length > 0 ? [line, firstLineRow(entry, maxChars)] : [line];
 }
 
 /** 本窗的目录文本（文档序；开关关时一行一条，开态下叶子节占两行） */
-export function renderOutlineLines(entries: OutlineEntry[]): string {
-  return entries.flatMap(outlineBlock).join("\n");
+export function renderOutlineLines(
+  entries: OutlineEntry[],
+  firstLineChars: number = CONFIG.outlineFirstLineChars,
+): string {
+  return entries.flatMap((e) => outlineBlock(e, firstLineChars)).join("\n");
 }
 
 /**
  * 一条目录块的字节与物理行数。字节按**渲染出的行**用 Buffer.byteLength 精确算（裁定 22 换口径，
  * 折算估算从此只管信封的 token_estimate 与节级规模）。每行各多算一个换行字节，整窗保守多算 1 字节。
  */
-function blockFootprint(entry: OutlineEntry): { bytes: number; lines: number } {
-  const block = outlineBlock(entry);
+function blockFootprint(
+  entry: OutlineEntry,
+  firstLineChars: number = CONFIG.outlineFirstLineChars,
+): { bytes: number; lines: number } {
+  const block = outlineBlock(entry, firstLineChars);
   return {
     bytes: block.reduce((sum, line) => sum + Buffer.byteLength(line, "utf8") + 1, 0),
     lines: block.length,
@@ -197,6 +203,7 @@ export function paginateOutline(
   entries: OutlineEntry[],
   fromLine: number | undefined,
   limits: OutlineLimits,
+  firstLineChars: number = CONFIG.outlineFirstLineChars,
 ): OutlineWindow {
   let start = entries.length; // fromLine 越过所有起始行 ⇒ 空窗（router 报 notice，不报错）
   for (let i = 0; i < entries.length; i++) {
@@ -209,7 +216,7 @@ export function paginateOutline(
   let lines = 0;
   let end = start;
   while (end < entries.length) {
-    const cost = blockFootprint(entries[end]);
+    const cost = blockFootprint(entries[end], firstLineChars);
     const over = bytes + cost.bytes > limits.maxBytes || lines + cost.lines > limits.maxLines;
     if (end > start && over) break;
     bytes += cost.bytes;
