@@ -1,0 +1,197 @@
+# SmartRead MCP
+
+给 Agent 用的**长文档阅读工具**：不一次把整篇 Markdown 塞进上下文，而是先给目录、再按你点的那一节给正文。方向与 RAG 相反——不在写入时切好块存进库，而是**读取时按文档结构现切**，所以没有任何向量库、没有网络调用、没有落盘缓存（会话态只在内存里）。
+
+值不值，看一个真实对照（2026-09-24 实测，两侧同一把折算尺）：本仓那份 PRD 全文 **48,589 字节 / 约 21,897 token**；第一次调用的整个响应——30 行目录加上元信息与提示——只有 **约 1,028 token**，约 1/21。之后每轮只为你点的那一节正文付费。
+
+```
+smart_read_outline ──目录（一行一节）──▶ 你挑一行
+        ▲                                      │
+        │                          该行尾注里的起始行 + 这次响应的 document_id
+   续读游标（也是行号）                            ▼
+                                   smart_read_section ──▶ 只有那一节的正文
+```
+
+---
+
+## 一、接上它（三分钟）
+
+**Node ≥ 20。** 三种接法，选一种。
+
+**Claude Code（一条命令）**
+
+```bash
+npm install && npm run build
+claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
+```
+
+会话里 `/mcp` 应看到 `smartread` connected 与四个工具；没看到就重启一次客户端。
+
+**通用 MCP 配置（`.mcp.json` / Claude Desktop 等同形）**
+
+```json
+{
+  "mcpServers": {
+    "smartread": {
+      "command": "node",
+      "args": ["<repo>/dist/index.js"]
+    }
+  }
+}
+```
+
+**只在本仓里试**：`npm run dev` 起 stdio 进程，或直接用 `npx tsx` 调 handler（见 `bench/measure-perf.ts` 的用法）。
+
+⚠ 两个容易踩的：路径**必须绝对**（客户端的工作目录不是你项目的目录）；改过 `src/` 之后**必须 `npm run build`**——它跑的是 `dist/index.js`，提交前钩子不会替你构建。
+
+---
+
+## 二、一次真实调用长什么样
+
+下面四段是从编译产物 `dist/index.js` 走 stdio 抓下来的真实响应（2026-09-24，只删长了正文与后续条目）。
+
+**1）第一次调用必先给目录：**`smart_read_outline({ path: "docs/prd/....md" })`
+
+```jsonc
+{
+  "session_id": "sess-e3f24fb6b588",
+  "document_id": "ae671d715893",          // 版本凭据，下钻时要带回来
+  "mode": "structured",
+  "token_estimate": 1028,                  // 仅"这次响应多大"的估算，不是计费数字
+  "payload": {
+    "file_meta": { "size_bytes": 48589, "total_tokens_estimate": 21897 },
+    "structure": {
+      "total_sections": 30, "max_depth": 3,
+      "truncated": false, "next_outline_from_line": null, "remaining_entries": 0,
+      "presentation": { "form": "tree", "folded_below_level": null, "encoding": "markdown" },
+      "outline": "# PRD：SmartRead MCP —— 面向 Agent 的结构感知渐进式文档阅读工具 {1-399 8 21.9k}\n## 第一部分：背景与动机 {9-81 5 3.2k}\n### 1.1 要解决的问题 {11-22 0 366}"
+    },
+    "structure_quality": { "score": 0.49, "strategy_hint": "结构中等，建议下钻与 smart_read_search 结合",
+      "metrics": { "heading_density": 1.37, "avg_paragraph_tokens": 782, "lexical_cohesion": 0.113, "top_term_dispersion": 0.53 } }
+  },
+  "next_actions_hint": [
+    "smart_read_section(line=1, document_id=\"ae671d715893\", depth=0)",
+    "smart_read_search(query='<关键词或问题>')",   // 注：这条当前只会拿到占位响应，见第五节
+    "smart_read_status()"
+  ]
+}
+```
+
+**目录行怎么读**（这是本工具唯一需要你学会的语法，一行一节）：
+
+```
+### 1.1 要解决的问题 {11-22 0 366}
+└── 标题原文，逐字等于源文件那一行 ──┘└起-止 ┘ │ │    └ 该节规模（token 量级，≥1000 缩写成 k）
+                                            │ └ 子节数：0 = 叶子；>0 = 还有更深的没展开
+                                            └ 起始行 = 下钻入口
+```
+
+- 标题**不美化**：闭合井号 `## 标题 ##`、多余空格、行内标记一律原样保留，setext 标题（下面压 `====` 那种）就没有井号——因为"这一行逐字等于源文件那一行"比好看值钱。唯一的例外是**超长标题**：超过 2000 字符只留前 2000，并加 `...(超 2000 字符已截)`。
+- 层级看井号，我们**不按深度补写**；`{}` 从**行尾往前**剥，所以标题里自己写成一串 `{5-24 4 2.6k}` 也能完整还原。
+
+**2）按行号取那一节：**`smart_read_section({ line: 11, document_id: "ae671d715893", depth: 0 })`
+
+返回 `content`（含标题行原文）、`section_id`、`line_range`、`breadcrumb`（父/前/后 + 同级总数）、`children`。正文超过 3000 token 就切在段落边界并给 `next_content_offset`，回传即续读——**绝不会截了就算**。
+
+**3）没有结构的文档也照样给地图**（`mode` 换成 `degraded_summary`，原因写在 `mode_reason`）：
+
+```jsonc
+{ "mode": "degraded_summary", "mode_reason": "未检测到标题结构，已按段落分组",
+  "outline": "（段落组 1） {1-9 0 381}\n..." }
+```
+
+**4）不该读的文件，它明确拒绝且不发内容**（`payload: null`，走业务信封，协议层不报错）：
+
+```jsonc
+{ "mode": "plain_text",
+  "mode_reason": "v1 仅支持 Markdown（.md / .markdown），当前扩展名 .json：...。请转换为 .md 或改用原生 Read/Grep 工具" }
+```
+
+---
+
+## 三、四工具契约速查
+
+| 工具 | 必填 | 可选 | 干什么 |
+| :--- | :--- | :--- | :--- |
+| `smart_read_outline` | `path` | `session_id`、`outline_from_line` | 打开/刷新文档，给目录、元信息、结构质量建议。**任何文件的第一次调用都走它。** |
+| `smart_read_section` | `line`、`document_id` | `session_id`、`path`、`depth`、`content_offset` | 按行号取那一节；`depth=1/2` 连子节一起给（受 8000 token 总预算约束） |
+| `smart_read_status` | — | `session_id` | 会话内文档清单、各自焦点与已读章节、缓存命中/重建/淘汰计数 |
+| `smart_read_search` | `query` | `session_id`、`path` | **尚未交付**（M4），现在只回一句占位说明 |
+
+三条一定要记住的语义：
+
+1. **行号 + 文档号必须成对，且来自同一次目录响应。** 文件一旦被外部改动，`document_id` 就变，旧行号一律不解释（直接判失败并叫重取目录）——静默给错内容比报错危险得多。行号不是数组下标，它是源文件里真实印出来、你也能拿去 Grep 的坐标。
+2. **`mode` 不是闸门。** structured 还是降级只改变默认呈现，`content_offset` 与行号下钻在任何模式下都能用，不会因为"这文档烂"就把你锁死。
+3. **业务失败全在响应体里**（`mode` + `mode_reason` + `payload: null`），只有用法错误（缺必填、参数非法、传了不认识的参数）才会在协议层被拒。
+
+---
+
+## 四、限制与开关
+
+**硬限制**（不是配置项，是 v1 的设计边界）
+
+- 只收 `.md` / `.markdown`；二进制、PDF、ZIP 伪装成 `.md` 都会被魔数嗅探拦下。
+- 单文件 ≤ **2 MiB**（判定用 `stat` 的字节数，超限**不把文件读进内存**即拒）。
+- 零网络、零外部存储：会话态与解析缓存都在进程内存，重启即清空。
+
+**默认行为里几个会被问到的数**（真源在 `src/config.ts`，这里只说职责，取值去读它）
+
+| 行为 | 受什么管 |
+| :--- | :--- |
+| 一窗目录给多少 | 双闸先到先停：**整次响应 ≤ 40 KB** + **目录 ≤ 2000 物理行** |
+| 多大的目录开始只给骨架 | 条目数越过 80 → 默认只铺开前 2 层（深层以"子节数"表意，用 `depth=1` 展开） |
+| 一节正文多少 token 后截断续读 | 3000；`depth` 展开总预算 8000 |
+| 会话/缓存活多久 | 会话 30 分钟无访问失效、进程内最多 50 个会话；解析缓存 5 分钟 + 64 MiB 字节闸 |
+
+**用户配置文件：`~/.smartread/config.json`**（安全边界，用文件不用环境变量）
+
+```json
+{ "allowedDirs": ["D:/docs", "<local-docs-dir>"], "maxFileSizeBytes": 524288 }
+```
+
+- **没有这个文件 = 全放行**（个人使用零摩擦）。
+- 有文件但读不出来（JSON 语法错、字段类型错）= **拒绝一切读取并说明原因**：白名单是你显式划的边界，静默失效比报错危险。
+- 比对前先 `realpath` 解析，符号链接逃不出去；Windows 下大小写与正反斜杠已归一。
+
+**开关：正文首行进不进目录（默认关）**
+
+打开后，叶子节会在目录行之后**另起一行**给出该节正文的第一句话（前 40 字，超出加省略号），行末那个单独的数字是**这句话自己所在的行号**：
+
+```
+### 1.1 要解决的问题 {11-22 0 366}
+- 主流 Agent（Claude Code、Cursor、Open Interpr… {13}
+```
+
+- 有子节的节不给（那类节的首行往往就是第一个子节的标题，重复且没用）；**降级文档的段落组会给**——那种目录里这是唯一线索。
+- 实测它对大目录**零影响**：折叠成骨架的目录全是父节，压根没有可追加的行；只有中小文档和降级散文会变（本仓 PRD 30 行 → 54 行）。
+- 为什么要留这么个东西：它是个**待验证的假设**——同一份文档带/不带每节开头那句话，哪种更容易让读的人选对该去的节。M4 的评测台会拿它当自变量（DESIGN §8.1）。
+- 现在怎么打开：改 `src/config.ts` 的 `outlineFirstLineEnabled: true` 后 `npm run build`。它**还没有配置文件通道**（`~/.smartread/config.json` 目前只解读 `allowedDirs` 与 `maxFileSizeBytes`），这是已知缺口。
+
+---
+
+## 五、还没交付的（别等，也别当 bug 报）
+
+| 项 | 现状 |
+| :--- | :--- |
+| `smart_read_search` | 占位响应，功能在 M4（词法三层：BM25 + CJK bigram + 模糊兜底） |
+| 本地遥测（`telemetry.enabled` + JSONL 落盘 + 分析报告） | 裁定已判（裁定 13），链路未落地；`src/metrics.ts` 只有钩子 |
+| `mode: "degraded_chunks"` | 枚举里有这个值，但代码从不产出它——Level 2（非 Markdown/二进制/空文件）一律走 `plain_text` |
+| 正文首行开关的配置面通道 | 缺，见上一节 |
+| LICENSE 文件、CI | MIT 已判未落文件；CI 去留并进门禁方案另行裁定 |
+| 语义检索（同义改写召回） | 明确 v1 不做，v2 内置回归 |
+
+想核对"到底做到哪了"：跑 `npm test` 与 `npm run check:perf` 看现状，别信任何文档里抄写的进度数字（包括本文件）。
+
+---
+
+## 六、想深挖"为什么这么设计"
+
+设计取舍全在仓内文档（**未随 npm 包发布**，`files` 只发 `dist` 与 README，请看源码仓）：
+
+- `docs/prd/20260914_PRD_结构感知渐进式文档阅读.md` — 接口契约与验收标准（§3 契约、§4 降级与会话行为、§5 AC）
+- `docs/design/20260921_DESIGN_token经济与结构保真修订.md` — 当前里程碑 M2.5 的全部裁定（§10 裁定表、§11 任务与待办）
+- `docs/design/20260914_DESIGN_M1骨架.md` — 技术选型与三条高风险点的方案
+- `docs/tech/impl/` — 每批实现裁定、校准值与踩坑（易腐数值只写在这里，且带测量日）
+- `AGENTS.md` — 协作硬约束（含"章节定位用行号 + 文档号、严禁数组下标"那条红线）
+
+**开发**：`npm run check`（默认档，脏区/依赖/lint 对基线/重复代码/格式/类型/全量测试 + 守卫确定性腿）、`check:fast`（秒级四项）、`check:full`（加构建、knip、完整守卫）。提交前不必手跑——`.husky/pre-commit` 跑的就是默认档，红的提交不出去。度量台：`npm run bench:gen && npm run bench:perf`，断言侧 `npm run check:perf`。
