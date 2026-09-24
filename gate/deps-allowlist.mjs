@@ -8,10 +8,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-/** 2026-09-24 现测的 6 个运行时直接依赖。M2.5 裁定 23（摘掉精确 token 计量）落地后应缩到 5 个：删 js-tiktoken。 */
+/** 2026-09-24 现测的 6 个运行时直接依赖。M2.5 裁定 23（摘掉精确 token 计量）落地后缩到 5 个：js-tiktoken 已删。 */
 const ALLOWED = new Set([
   "@modelcontextprotocol/sdk",
-  "js-tiktoken",
   "remark-frontmatter",
   "remark-parse",
   "unified",
