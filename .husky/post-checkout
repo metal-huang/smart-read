@@ -1,5 +1,7 @@
 #!/usr/bin/env sh
 # 同 post-commit：.git/hooks/post-checkout 也是 Qoder 埋点，core.hooksPath 一改它就不被调用。
-LEGACY="$(git rev-parse --git-dir)/hooks/post-checkout"
+# 用 --git-common-dir 而非 --git-dir：hooks 只存在于共享的 .git 下，linked worktree 的
+# --git-dir 指到 .git/worktrees/<名>（那里没有 hooks/），拼错路径会被下面的 [ -f ] 判否并静默跳过。
+LEGACY="$(git rev-parse --git-common-dir)/hooks/post-checkout"
 [ -f "$LEGACY" ] && sh "$LEGACY" "$@" || true
 exit 0

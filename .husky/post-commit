@@ -2,7 +2,9 @@
 # husky 一旦把 core.hooksPath 指到 .husky/，.git/hooks 里的同名钩子就不再被 git 调用。
 # 本机的 .git/hooks/post-commit 是 Qoder 的 AI 代码统计埋点——不转调就会静默断掉，
 # 而它断了没有任何报错，只会让那套统计从此悄悄少数据。故必须显式转调，且失败不影响提交。
-# 用 --git-dir 而非 --git-path hooks：后者在 core.hooksPath 生效后会指回 .husky，变成自己递归调自己。
-LEGACY="$(git rev-parse --git-dir)/hooks/post-commit"
+# 路径取 --git-common-dir（共享的 .git，hooks 只住在这里）：
+#   --git-path hooks 在 core.hooksPath 生效后会指回 .husky，变成自己递归调自己；
+#   --git-dir 在 linked worktree 下指到 .git/worktrees/<名>，那里没有 hooks/，转调会静默断。
+LEGACY="$(git rev-parse --git-common-dir)/hooks/post-commit"
 [ -f "$LEGACY" ] && sh "$LEGACY" "$@" || true
 exit 0
