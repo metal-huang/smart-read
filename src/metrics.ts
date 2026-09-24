@@ -1,8 +1,8 @@
 /**
- * 运行时度量钩子（裁定 13 的 M2.5 侧义务：只留接口，不落实现）。
+ * 运行时度量钩子 + 本地落盘（裁定 13）。
  *
  * 默认 sink 是空操作——本模块不得成为读取管线的功能依赖（PRD §2.3.6 限定：遥测是旁路观察）。
- * M3 的 telemetry.ts 通过 setMetricsSink 接入本地 JSONL 落盘（默认关、用户配置开启、写失败静默）。
+ * telemetry.ts 通过 setMetricsSink 接入本地 JSONL 落盘（默认关、用户配置开启、写失败静默）。
  */
 import type { Mode, ToolName } from "./types.js";
 
@@ -15,6 +15,18 @@ export interface RequestMetric {
   response_tokens: number;
   truncated: boolean;
   cache_hit: boolean;
+  /** 文件绝对路径（仅元数据，永不记内容） */
+  path?: string;
+  /** 磁盘字节数（stat） */
+  size_bytes?: number;
+  /** 本次响应的续读游标（content_offset 或 outline_from_line），无续读为 0 */
+  continue_offset?: number;
+  /** 解析耗时（毫秒），缓存命中时为 0 */
+  parse_ms?: number;
+  /** 呈现形态（outline 的 form/encoding，section/status 无此字段） */
+  presentation?: string;
+  /** 结构质量评分 [0,1]（outline 响应回带，其余工具无） */
+  score?: number;
 }
 
 export interface MetricsSink {

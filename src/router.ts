@@ -146,6 +146,7 @@ function buildParsedDoc(
   mtimeMs: number,
   sizeBytes: number,
   source: string,
+  firstLineInToc: boolean,
 ): ParsedDoc {
   const empty = source.trim().length === 0;
   const parse = parseStructure(source);
@@ -173,7 +174,7 @@ function buildParsedDoc(
     // 呈现序列随文档缓存：开关（裁定 21）取的是进程启动时读定的 config，故缓存不会跨开关串味
     outline: renderOutline(indexed.roots, score, totalTokens, {
       degraded: mode === "degraded_summary",
-      firstLineInToc: CONFIG.outlineFirstLineEnabled,
+      firstLineInToc,
     }),
     weightBytes: parsedWeight(source.length, indexed.index.size),
     lastAccess: Date.now(),
@@ -261,6 +262,7 @@ async function loadDocByPath(
       statResult.mtimeMs,
       statResult.size,
       bytes.toString("utf8").replace(/^\uFEFF/, ""),
+      sessions.policy.convenience.outlineFirstLineEnabled,
     );
     sessions.parseCache.put(cacheKey, parsed);
   }
@@ -459,6 +461,11 @@ function outlineEnvelope({ doc, session, changed, cacheHit, window, fromLine }: 
     nextActionsHint: hints,
     notices: notices.length > 0 ? notices : undefined,
     cacheHit,
+    path: p.absPath,
+    sizeBytes: p.sizeBytes,
+    continueOffset: window.next_outline_from_line ?? undefined,
+    presentation: `${rendered.presentation.form}/${rendered.presentation.encoding}`,
+    score: p.score?.score,
   });
 }
 
@@ -541,6 +548,9 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
       notices: allNotices.length > 0 ? allNotices : undefined,
       truncated: payload.truncated,
       cacheHit,
+      path: p.absPath,
+      sizeBytes: p.sizeBytes,
+      continueOffset: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
     }),
     staleSession,
   );
@@ -563,6 +573,8 @@ export async function handleSearch(args: SearchArgs, sessions: SessionManager): 
       nextActionsHint: [statusHint()],
       notices: ["smart_read_search 将在 M4 实现（当前占位响应）"],
       cacheHit,
+      path: doc.parsed.absPath,
+      sizeBytes: doc.parsed.sizeBytes,
     }),
     staleSession,
   );

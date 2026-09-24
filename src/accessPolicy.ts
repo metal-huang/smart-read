@@ -17,6 +17,12 @@ import { CONFIG } from "./config.js";
 export interface UserConfig {
   allowedDirs?: string[];
   maxFileSizeBytes?: number;
+  /** 便利字段：遥测开关（裁定 13，默认 false） */
+  telemetry?: { enabled?: boolean };
+  /** 便利字段：正文首行进目录开关（裁定 21，默认 false） */
+  outlineFirstLineEnabled?: boolean;
+  /** 便利字段：正文首行截断长度（裁定 21，默认 40） */
+  outlineFirstLineChars?: number;
 }
 
 /** 配置文件默认位置（测试一律显式传 configPath，避免读到开发者本人的家目录配置） */
@@ -62,9 +68,16 @@ export class AccessPolicy {
   /** 有值即 fail-closed：所有路径都拒，并带回原因 */
   private configError: string | undefined;
   readonly configPath: string;
+  /** 便利字段解读结果（回退默认，不牵连读取） */
+  readonly convenience: { telemetryEnabled: boolean; outlineFirstLineEnabled: boolean; outlineFirstLineChars: number };
 
   constructor(configPath: string = defaultConfigPath()) {
     this.configPath = configPath;
+    this.convenience = {
+      telemetryEnabled: false,
+      outlineFirstLineEnabled: CONFIG.outlineFirstLineEnabled,
+      outlineFirstLineChars: CONFIG.outlineFirstLineChars,
+    };
     this.load();
   }
 
@@ -101,6 +114,7 @@ export class AccessPolicy {
     }
     const applied = this.applySecurityFields(parsed as Record<string, unknown>);
     if (applied) this.configError = applied;
+    else this.applyConvenienceFields(parsed as Record<string, unknown>);
   }
 
   /**
@@ -124,5 +138,27 @@ export class AccessPolicy {
       this.maxFileSizeBytes = limit;
     }
     return undefined;
+  }
+
+  /**
+   * 便利字段：解读失败只回退默认，不牵连读取（与安全项的 fail-closed 相对）。
+   * 安全字段出错时跳过本步——配置不可信时不开任何便利开关。
+   */
+  private applyConvenienceFields(obj: Record<string, unknown>): void {
+    if ("telemetry" in obj) {
+      const t = obj.telemetry;
+      if (typeof t === "object" && t !== null && !Array.isArray(t)) {
+        const enabled = (t as Record<string, unknown>).enabled;
+        if (typeof enabled === "boolean") this.convenience.telemetryEnabled = enabled;
+      }
+    }
+    if ("outlineFirstLineEnabled" in obj) {
+      const v = obj.outlineFirstLineEnabled;
+      if (typeof v === "boolean") this.convenience.outlineFirstLineEnabled = v;
+    }
+    if ("outlineFirstLineChars" in obj) {
+      const v = obj.outlineFirstLineChars;
+      if (typeof v === "number" && Number.isInteger(v) && v >= 1) this.convenience.outlineFirstLineChars = v;
+    }
   }
 }

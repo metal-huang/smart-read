@@ -10,6 +10,8 @@ import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } fr
 import { z } from "zod";
 import { handleOutline, handleSearch, handleSection, handleStatus } from "./router.js";
 import { SessionManager } from "./session/sessionManager.js";
+import { setMetricsSink } from "./metrics.js";
+import { createFileSink } from "./telemetry.js";
 import type { OutlineArgs, SearchArgs, SectionArgs, StatusArgs, ToolName } from "./types.js";
 
 export const SERVER_INFO = { name: "smart-read-mcp", version: "0.1.0" } as const;
@@ -100,7 +102,7 @@ const TOOLS: Array<{
   {
     name: "smart_read_search",
     description:
-      "在文档内做结构感知搜索：关键词/自然语言均可，命中结果定位到章节级并带上下文预览。词法三层检索（BM25 + CJK bigram + 模糊兜底），零网络；同义改写召回由 v2 本地语义模型提供。默认搜索范围是会话当前焦点文档，跨文档搜索 v1 不提供。",
+      "在文档内搜索关键词（当前为占位实现，功能在 M4 交付）。词法三层检索（BM25 + CJK bigram + 模糊兜底）上线后：命中结果定位到章节级并带上下文预览，零网络。默认搜索范围是会话当前焦点文档，跨文档搜索 v1 不提供。",
     properties: {
       query: { type: "string", description: "关键词或自然语言问题" },
       path: {
@@ -133,6 +135,10 @@ const TOOLS: Array<{
 ];
 
 export function createSmartReadServer(sessions: SessionManager = new SessionManager()): Server {
+  // 裁定 13：遥测默认关，用户配置文件显式开启；写失败静默，绝不影响读取
+  if (sessions.policy.convenience.telemetryEnabled) {
+    setMetricsSink(createFileSink());
+  }
   const server = new Server(SERVER_INFO, { capabilities: { tools: {} } });
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({

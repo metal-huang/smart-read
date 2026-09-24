@@ -15,6 +15,13 @@ export interface EnvelopeInput {
   /** 仅供裁定 13 的度量钩子，不进信封 */
   truncated?: boolean;
   cacheHit?: boolean;
+  /** 裁定 13 补全字段：路径、文档大小、续读游标、解析耗时、呈现形态、评分 */
+  path?: string;
+  sizeBytes?: number;
+  continueOffset?: number;
+  parseMs?: number;
+  presentation?: string;
+  score?: number;
 }
 
 export function makeEnvelope(input: EnvelopeInput): Envelope {
@@ -39,6 +46,12 @@ export function makeEnvelope(input: EnvelopeInput): Envelope {
     response_tokens: envelope.token_estimate,
     truncated: input.truncated ?? false,
     cache_hit: input.cacheHit ?? false,
+    path: input.path,
+    size_bytes: input.sizeBytes,
+    continue_offset: input.continueOffset,
+    parse_ms: input.parseMs,
+    presentation: input.presentation,
+    score: input.score,
   });
   return envelope;
 }

@@ -1,5 +1,5 @@
 /** 降级等级（PRD §4.1） */
-export type Mode = "structured" | "degraded_summary" | "degraded_chunks" | "plain_text";
+export type Mode = "structured" | "degraded_summary" | "plain_text";
 /** 四个语义化工具名（PRD §3.1；AGENTS.md §2.1 禁止增删） */
 export type ToolName = "smart_read_outline" | "smart_read_section" | "smart_read_search" | "smart_read_status";
 

@@ -143,15 +143,16 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 | 一节正文多少 token 后截断续读 | 3000；`depth` 展开总预算 8000 |
 | 会话/缓存活多久 | 会话 30 分钟无访问失效、进程内最多 50 个会话；解析缓存 5 分钟 + 64 MiB 字节闸 |
 
-**用户配置文件：`~/.smartread/config.json`**（安全边界，用文件不用环境变量）
+**用户配置文件：`~/.smartread/config.json`**（安全边界 + 便利开关，用文件不用环境变量）
 
 ```json
-{ "allowedDirs": ["D:/docs", "<local-docs-dir>"], "maxFileSizeBytes": 524288 }
+{ "allowedDirs": ["D:/docs", "<local-docs-dir>"], "maxFileSizeBytes": 524288, "telemetry": { "enabled": true }, "outlineFirstLineEnabled": true, "outlineFirstLineChars": 40 }
 ```
 
 - **没有这个文件 = 全放行**（个人使用零摩擦）。
 - 有文件但读不出来（JSON 语法错、字段类型错）= **拒绝一切读取并说明原因**：白名单是你显式划的边界，静默失效比报错危险。
 - 比对前先 `realpath` 解析，符号链接逃不出去；Windows 下大小写与正反斜杠已归一。
+- 便利字段（`telemetry` / `outlineFirstLineEnabled` / `outlineFirstLineChars`）解读失败只回退默认，不牵连读取。
 
 **开关：正文首行进不进目录（默认关）**
 
@@ -165,7 +166,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 - 有子节的节不给（那类节的首行往往就是第一个子节的标题，重复且没用）；**降级文档的段落组会给**——那种目录里这是唯一线索。
 - 实测它对大目录**零影响**：折叠成骨架的目录全是父节，压根没有可追加的行；只有中小文档和降级散文会变（本仓 PRD 30 行 → 54 行）。
 - 为什么要留这么个东西：它是个**待验证的假设**——同一份文档带/不带每节开头那句话，哪种更容易让读的人选对该去的节。M4 的评测台会拿它当自变量（DESIGN §8.1）。
-- 现在怎么打开：改 `src/config.ts` 的 `outlineFirstLineEnabled: true` 后 `npm run build`。它**还没有配置文件通道**（`~/.smartread/config.json` 目前只解读 `allowedDirs` 与 `maxFileSizeBytes`），这是已知缺口。
+- 现在怎么打开：在 `~/.smartread/config.json` 里加 `"outlineFirstLineEnabled": true`（便利字段，写错了只回退默认、不影响读取）。截断长度用 `"outlineFirstLineChars": 60` 调（默认 40）。
 
 ---
 
@@ -174,9 +175,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 | 项 | 现状 |
 | :--- | :--- |
 | `smart_read_search` | 占位响应，功能在 M4（词法三层：BM25 + CJK bigram + 模糊兜底） |
-| 本地遥测（`telemetry.enabled` + JSONL 落盘 + 分析报告） | 裁定已判（裁定 13），链路未落地；`src/metrics.ts` 只有钩子 |
-| `mode: "degraded_chunks"` | 枚举里有这个值，但代码从不产出它——Level 2（非 Markdown/二进制/空文件）一律走 `plain_text` |
-| 正文首行开关的配置面通道 | 缺，见上一节 |
+| 本地遥测（`telemetry.enabled` + JSONL 落盘 + 分析报告） | 已落地（裁定 13）：配置文件加 `"telemetry": { "enabled": true }` 开启，日志在 `~/.smartread/metrics/YYYYMMDD.jsonl`，`npm run analyze:metrics` 回读报告 |
 | CI | 无 `.github`，去留并进门禁方案另行裁定 |
 | 语义检索（同义改写召回） | 明确 v1 不做，v2 内置回归 |
 
