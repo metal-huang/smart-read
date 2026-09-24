@@ -1,0 +1,13 @@
+# 钩子体必须是 LF：带 CRLF 的 shell 钩子在部分 sh 实现下报 "bad interpreter"，
+# 而 Windows 上 core.autocrlf 默认可能把新建文件写成 CRLF。
+.husky/* text eol=lf
+
+*.sh text eol=lf
+*.mjs text eol=lf
+*.ts text eol=lf
+
+# 生成的基线文件由脚本读写，不做换行转换以外的处理
+gate/*_baseline.json text eol=lf
+
+# 度量台语料是脚本生成的，换行不参与比较，别在 checkout 时改写
+bench/corpus/* -text
