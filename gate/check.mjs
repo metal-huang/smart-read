@@ -24,8 +24,16 @@ function run(cmd, args) {
   });
 }
 
+/**
+ * git 默认会把非 ASCII 路径转义成 "\346\226\207…"（core.quotePath），那样既不以 docs/ 开头
+ * 也喂不进 prettier——本仓大量中文文件名，首次实跑 G16 快速通道就是这样静默失效的（实测）。
+ * 所有列文件的地方一律关掉转义。
+ */
+const listStaged = (extraArgs) =>
+  run("git", ["-c", "core.quotePath=false", "diff", "--cached", "--name-only", ...(extraArgs ?? [])]);
+
 const stagedCodeFiles = async () => {
-  const { out } = await run("git", ["diff", "--cached", "--name-only", "--diff-filter=ACM"]);
+  const { out } = await listStaged(["--diff-filter=ACM"]);
   return out.split("\n").filter((f) => /\.(ts|mjs|json)$/.test(f) && !f.startsWith("docs/"));
 };
 
@@ -39,7 +47,7 @@ const checkFormatStaged = async () => {
 /** G16：暂存区只含文档时走快速通道——本仓过半提交是 docs，每次等全量测试就没人还会小步提交 */
 const docsOnly = async () => {
   if (!STAGED) return false;
-  const { out } = await run("git", ["diff", "--cached", "--name-only"]);
+  const { out } = await listStaged();
   const files = out.split("\n").filter(Boolean);
   return files.length > 0 && files.every((f) => f.startsWith("docs/") || f.endsWith(".md"));
 };
