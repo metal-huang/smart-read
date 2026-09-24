@@ -137,7 +137,8 @@ function unresolvedFailure(
   });
 }
 
-type Loaded = { ok: true; doc: DocState; changed: boolean; cacheHit: boolean } | { ok: false; envelope: Envelope };
+type Loaded =
+  { ok: true; doc: DocState; changed: boolean; cacheHit: boolean; parseMs: number } | { ok: false; envelope: Envelope };
 
 /** 解析一份文档 → 进程级共享的解析产物（设计 §3.2-2：全文 BPE 只在这里付一次） */
 function buildParsedDoc(
@@ -147,14 +148,15 @@ function buildParsedDoc(
   sizeBytes: number,
   source: string,
   firstLineInToc: boolean,
-): ParsedDoc {
+): { doc: ParsedDoc; parseMs: number } {
+  const t0 = performance.now();
   const empty = source.trim().length === 0;
   const parse = parseStructure(source);
   const totalTokens = estimateTokens(source);
   const indexed = indexSections(parse);
   const mode = empty ? "plain_text" : indexed.mode;
   const score = empty ? undefined : scoreStructure(parse, totalTokens);
-  return {
+  const doc: ParsedDoc = {
     documentId,
     absPath,
     mtimeMs,
@@ -179,6 +181,7 @@ function buildParsedDoc(
     weightBytes: parsedWeight(source.length, indexed.index.size),
     lastAccess: Date.now(),
   };
+  return { doc, parseMs: Math.round((performance.now() - t0) * 100) / 100 };
 }
 
 /**
@@ -231,6 +234,7 @@ async function loadDocByPath(
   const cacheKey = parseCacheKey(absPath, statResult.mtimeMs, statResult.size);
   let parsed: ParsedDoc;
   let cacheHit: boolean;
+  let parseMs = 0;
   const cached = sessions.parseCache.get(cacheKey);
   if (cached) {
     sessions.parseCache.recordHit();
@@ -256,7 +260,7 @@ async function loadDocByPath(
         envelope: businessFailure(tool, session, sniffed.reason, [outlineHint("<markdown 文件路径>")]),
       };
     }
-    parsed = buildParsedDoc(
+    const built = buildParsedDoc(
       absPath,
       documentId,
       statResult.mtimeMs,
@@ -264,6 +268,8 @@ async function loadDocByPath(
       bytes.toString("utf8").replace(/^\uFEFF/, ""),
       sessions.policy.convenience.outlineFirstLineEnabled,
     );
+    parsed = built.doc;
+    parseMs = built.parseMs;
     sessions.parseCache.put(cacheKey, parsed);
   }
 
@@ -292,7 +298,7 @@ async function loadDocByPath(
   doc.lastAccess = Date.now();
   sessions.putDoc(session, doc);
   session.focusDocumentId = documentId;
-  return { ok: true, doc, changed, cacheHit };
+  return { ok: true, doc, changed, cacheHit, parseMs };
 }
 
 /**
@@ -360,13 +366,22 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
   const staleSession = staleSessionNotice(args.session_id, session);
   const loaded = await loadDocByPath(session, sessions, args.path, "smart_read_outline");
   if (!loaded.ok) return withSessionNotice(loaded.envelope, staleSession);
-  const { doc, changed, cacheHit } = loaded;
+  const { doc, changed, cacheHit, parseMs } = loaded;
 
   // 管线顺序钉死：先按评分折叠出呈现序列（已随文档缓存），再在序列上截窗（裁定 11）
   const limits: OutlineLimits = { maxBytes: CONFIG.outlineWindowMaxBytes, maxLines: CONFIG.outlineWindowMaxLines };
   const firstLineChars = sessions.policy.convenience.outlineFirstLineChars;
   const build = (window: OutlineWindow) =>
-    outlineEnvelope({ doc, session, changed, cacheHit, window, fromLine: args.outline_from_line, firstLineChars });
+    outlineEnvelope({
+      doc,
+      session,
+      changed,
+      cacheHit,
+      window,
+      fromLine: args.outline_from_line,
+      firstLineChars,
+      parseMs,
+    });
   const first = paginateOutline(doc.parsed.outline.entries, args.outline_from_line, limits, firstLineChars);
   const firstEnvelope = build(first);
   // 主闸量的是**整次响应**的字节（裁定 22），而信封其余部分（名片原文、评分、指南、hint）不随窗口变：
@@ -395,6 +410,7 @@ interface OutlineResponseInput {
   window: OutlineWindow;
   fromLine?: number;
   firstLineChars?: number;
+  parseMs?: number;
 }
 
 function outlineEnvelope({
@@ -405,6 +421,7 @@ function outlineEnvelope({
   window,
   fromLine,
   firstLineChars,
+  parseMs,
 }: OutlineResponseInput): Envelope {
   const p = doc.parsed;
   const rendered = p.outline;
@@ -479,6 +496,7 @@ function outlineEnvelope({
     path: p.absPath,
     sizeBytes: p.sizeBytes,
     continueOffset: window.next_outline_from_line ?? undefined,
+    parseMs,
     presentation: `${rendered.presentation.form}/${rendered.presentation.encoding}`,
     score: p.score?.score,
   });
@@ -506,7 +524,7 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
   const staleSession = staleSessionNotice(args.session_id, session);
   const loaded = await resolveTarget("smart_read_section", args, session, sessions);
   if (!loaded.ok) return withSessionNotice(loaded.envelope, staleSession);
-  const { doc, changed, cacheHit } = loaded;
+  const { doc, changed, cacheHit, parseMs } = loaded;
   const p = doc.parsed;
 
   // 版本闸门：行号是"版本内"的坐标，文件一改就全部重新排队。对不上宁可让重取目录，
@@ -566,6 +584,7 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
       path: p.absPath,
       sizeBytes: p.sizeBytes,
       continueOffset: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
+      parseMs,
     }),
     staleSession,
   );
@@ -577,19 +596,20 @@ export async function handleSearch(args: SearchArgs, sessions: SessionManager): 
   const staleSession = staleSessionNotice(args.session_id, session);
   const loaded = await resolveTarget("smart_read_search", args, session, sessions);
   if (!loaded.ok) return withSessionNotice(loaded.envelope, staleSession);
-  const { doc, cacheHit } = loaded;
+  const { doc, cacheHit, parseMs } = loaded;
   return withSessionNotice(
     makeEnvelope({
       tool: "smart_read_search",
       sessionId: session.id,
       documentId: doc.documentId,
-      mode: "structured",
+      mode: doc.parsed.mode,
       payload: { pending: true, query: args.query },
       nextActionsHint: [statusHint()],
       notices: ["smart_read_search 将在 M4 实现（当前占位响应）"],
       cacheHit,
       path: doc.parsed.absPath,
       sizeBytes: doc.parsed.sizeBytes,
+      parseMs,
     }),
     staleSession,
   );

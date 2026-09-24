@@ -175,7 +175,6 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 | 项 | 现状 |
 | :--- | :--- |
 | `smart_read_search` | 占位响应，功能在 M4（词法三层：BM25 + CJK bigram + 模糊兜底） |
-| 本地遥测（`telemetry.enabled` + JSONL 落盘 + 分析报告） | 已落地（裁定 13）：配置文件加 `"telemetry": { "enabled": true }` 开启，日志在 `~/.smartread/metrics/YYYYMMDD.jsonl`，`npm run analyze:metrics` 回读报告 |
 | CI | 无 `.github`，去留并进门禁方案另行裁定 |
 | 语义检索（同义改写召回） | 明确 v1 不做，v2 内置回归 |
 

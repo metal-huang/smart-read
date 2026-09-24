@@ -7,7 +7,7 @@
  * 失效方向（2026-09-22 产品主人裁定）：**安全项 fail-closed，便利项回退默认**。
  * 配置文件一旦存在却读不出来（JSON 语法错、类型错、编码坏），就无法判断白名单到底有没被设过，
  * 此时一律拒绝读取并说明原因——白名单是用户显式划下的安全边界，静默失效比报错危险；
- * 未来 M3 的便利字段（telemetry 等）解读失败只回退默认，不牵连读取。
+ * 便利字段（telemetry 等）解读失败只回退默认，不牵连读取。
  */
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -118,7 +118,7 @@ export class AccessPolicy {
   }
 
   /**
-   * 只校验安全字段：未知字段一律忽略（M3 的 telemetry 等由各自的读取方解读并负责回退默认）。
+   * 只校验安全字段：未知字段一律忽略（便利字段由 applyConvenienceFields 解读并负责回退默认）。
    * 返回错误原因即视为安全字段不可信 ⇒ 上层 fail-closed。
    */
   private applySecurityFields(obj: Record<string, unknown>): string | undefined {

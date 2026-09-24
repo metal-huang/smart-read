@@ -112,8 +112,51 @@ describe("失效方向：安全项 fail-closed，便利项回退", () => {
     expect(p.checkPath("/anything.md")).toContain("无法解读");
   });
 
-  it("未知字段（如 M3 的 telemetry）不解读也不牵连读取", () => {
-    const p = new AccessPolicy(CONF("future", JSON.stringify({ telemetry: { enabled: true }, whatever: [1, 2] })));
+  it("便利字段解读正确：telemetry / outlineFirstLineEnabled / outlineFirstLineChars", () => {
+    const p = new AccessPolicy(
+      CONF(
+        "convenience",
+        JSON.stringify({ telemetry: { enabled: true }, outlineFirstLineEnabled: true, outlineFirstLineChars: 60 }),
+      ),
+    );
+    expect(p.convenience.telemetryEnabled).toBe(true);
+    expect(p.convenience.outlineFirstLineEnabled).toBe(true);
+    expect(p.convenience.outlineFirstLineChars).toBe(60);
+  });
+
+  it("便利字段缺失时保持 CONFIG 默认", () => {
+    const p = new AccessPolicy(CONF("no-convenience", JSON.stringify({ allowedDirs: [ALLOWED] })));
+    expect(p.convenience.telemetryEnabled).toBe(false);
+    expect(p.convenience.outlineFirstLineEnabled).toBe(CONFIG.outlineFirstLineEnabled);
+    expect(p.convenience.outlineFirstLineChars).toBe(CONFIG.outlineFirstLineChars);
+  });
+
+  it.each([
+    ["telemetry 是 string", '{"telemetry": "yes"}'],
+    ["telemetry 是 number", '{"telemetry": 1}'],
+    ["telemetry.enabled 是 string", '{"telemetry": {"enabled": "true"}}'],
+    ["outlineFirstLineEnabled 是 string", '{"outlineFirstLineEnabled": "true"}'],
+    ["outlineFirstLineChars 是 0", '{"outlineFirstLineChars": 0}'],
+    ["outlineFirstLineChars 是负数", '{"outlineFirstLineChars": -5}'],
+    ["outlineFirstLineChars 是小数", '{"outlineFirstLineChars": 1.5}'],
+    ["outlineFirstLineChars 是 string", '{"outlineFirstLineChars": "60"}'],
+  ])("便利字段类型错 ⇒ 回退默认：%s", (_label, body) => {
+    const p = new AccessPolicy(CONF(`bad-conv-${Math.random().toString(36).slice(2, 8)}`, body));
+    expect(p.convenience.telemetryEnabled).toBe(false);
+    expect(p.convenience.outlineFirstLineEnabled).toBe(CONFIG.outlineFirstLineEnabled);
+    expect(p.convenience.outlineFirstLineChars).toBe(CONFIG.outlineFirstLineChars);
+  });
+
+  it("安全字段出错时便利字段不被解读（配置不可信 ⇒ 不开便利开关）", () => {
+    const p = new AccessPolicy(
+      CONF("sec-err-with-conv", JSON.stringify({ allowedDirs: "/not-array", telemetry: { enabled: true } })),
+    );
+    expect(p.checkPath("/anything.md")).toContain("无法解读");
+    expect(p.convenience.telemetryEnabled).toBe(false);
+  });
+
+  it("未知字段不牵连读取", () => {
+    const p = new AccessPolicy(CONF("future", JSON.stringify({ whatever: [1, 2] })));
     expect(p.checkPath("/anything.md")).toBeUndefined();
     expect(p.maxFileSizeBytes).toBe(CONFIG.maxFileSizeBytes);
   });
