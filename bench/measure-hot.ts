@@ -33,10 +33,15 @@ const coldOutline = await handleOutline({ path: STRUCTURED }, sessions);
 const coldProse = await handleOutline({ path: PROSE }, sessions);
 const sid = coldOutline.session_id!;
 const proseSid = coldProse.session_id!;
-// 带子节的中等规模节：太小则只剩函数调用开销，太大让单次切片淹没每次请求重付的固定成本
-const target = outlineEntries(structureOf(coldOutline)).find(
-  (e) => e.children_count > 0 && e.token_estimate > 300 && e.token_estimate < 3000,
-)!;
+/**
+ * 中等规模节的取点：**在"有子节"的候选里按 token_estimate 取中位数**，不写死区间。
+ * 写死数字是口径绑定的：裁定 23 换成折算后，原区间 300~3000 一条都选不中（实测候选最小值已是 3000），
+ * target 变 undefined → 任务内抛错 → tinybench 结果没有 mean，守卫只报一句 toFixed 崩溃，很难查。
+ * 意图不变：太小只剩函数调用开销，太大单次切片会淹没"每次请求重付的固定成本"。
+ */
+const candidates = outlineEntries(structureOf(coldOutline)).filter((e) => e.children_count > 0);
+if (candidates.length === 0) throw new Error("语料里没有带子节的条目：稳态腿无从取点");
+const target = candidates.sort((a, b) => a.token_estimate - b.token_estimate)[Math.floor(candidates.length / 2)]!;
 const proseEntry = outlineEntries(structureOf(coldProse))[0]!;
 /** 首窗实际装了多少条：翻页用例的偏移量取它，保证测的是"换窗"而不是"窗内重复" */
 const pagedOffset =

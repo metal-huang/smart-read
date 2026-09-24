@@ -12,7 +12,7 @@
  * 被折叠的深层靠父节点的 `children_count` 表意，展开路径 = `smart_read_section(被折叠行的行号, depth=1)`。
  */
 import { CONFIG } from "../config.js";
-import { estimateHeuristic } from "../tokenEstimator.js";
+import { estimateTokens } from "../tokenEstimator.js";
 import type { IndexedNode, OutlineEntry, Presentation, RenderedOutline, StructureScore } from "../types.js";
 
 export type { OutlineEntry, Presentation, RenderedOutline } from "../types.js";
@@ -110,7 +110,7 @@ export function renderOutlineLines(entries: OutlineEntry[]): string {
 }
 
 /** 成本按渲染出的行估算（裁定 20 换了载体，口径随载体走），不得为此引入 BPE 编码（设计 §4.2-6） */
-const lineCost = (entry: OutlineEntry): number => estimateHeuristic(outlineLine(entry));
+const lineCost = (entry: OutlineEntry): number => estimateTokens(outlineLine(entry));
 
 /**
  * 序列上的确定性滑动窗口：按文档序累加，装不下的留给下一窗。

@@ -11,7 +11,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Envelope, OutlineEntry, ToolName } from "../../src/types.js";
 import { createSmartReadServer } from "../../src/server.js";
 import { SessionManager } from "../../src/session/sessionManager.js";
-import { estimateHeuristic, estimateTokens } from "../../src/tokenEstimator.js";
+import { estimateTokens } from "../../src/tokenEstimator.js";
 import { CONFIG } from "../../src/config.js";
 import { outlineEntries, outlineWire } from "../helpers/csv.js";
 
@@ -82,7 +82,6 @@ interface OutlinePayload {
   file_meta: {
     path: string;
     total_tokens_estimate: number;
-    token_estimate_method: string;
   };
   /** 裁定 19：名片与大纲在响应体里分家，与 file_meta/structure 平级 */
   frontmatter?: {
@@ -110,7 +109,7 @@ const outline = (client: Client, path: string, extra: Record<string, unknown> = 
   call(client, "smart_read_outline", { path, ...extra });
 
 /** 单窗成本：直接量大纲载体本身（裁定 20 换了载体，口径随载体走） */
-const windowCost = (wire: string): number => estimateHeuristic(wire);
+const windowCost = (wire: string): number => estimateTokens(wire);
 
 /** 翻完整个呈现序列（B 组翻页契约的消费端），并留下首窗信息与版本凭据 */
 async function collectOutline(client: Client, path: string) {
@@ -282,11 +281,10 @@ describe("AC-1 结构文档全流程", () => {
     expect(payload.structure.total_sections).toBeGreaterThan(20);
     expect(payload.structure.max_depth).toBe(3);
     expect(payload.structure_quality!.score).toBeGreaterThanOrEqual(0.6);
-    // 信封的 token_estimate 走启发式（§3.2-3），故"响应远小于全文"两侧同计量口径、离线精确编码
-    const exactResponse = estimateTokens(JSON.stringify(payload.structure));
-    expect(exactResponse).toBeLessThan(payload.file_meta.total_tokens_estimate * 0.1);
+    // 裁定 23 之后只有一个折算口径：结构部分远小于全文，两侧同尺子
+    const responseCost = estimateTokens(JSON.stringify(payload.structure));
+    expect(responseCost).toBeLessThan(payload.file_meta.total_tokens_estimate * 0.1);
     expect(envelope.token_estimate).toBeGreaterThan(0);
-    expect(["tiktoken", "heuristic"]).toContain(payload.file_meta.token_estimate_method);
   });
 
   it("section depth=0 内容边界对齐标题层级（AC-1 第 2 项）", async () => {

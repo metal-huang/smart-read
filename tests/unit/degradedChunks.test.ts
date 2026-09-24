@@ -5,13 +5,13 @@
 import { describe, expect, it } from "vitest";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
 import { buildLineStarts, indexSections, sliceLines } from "../../src/pipeline/sectionIndexer.js";
-import { estimateHeuristic } from "../../src/tokenEstimator.js";
+import { estimateTokens } from "../../src/tokenEstimator.js";
 import { CONFIG } from "../../src/config.js";
 import type { BlockSpan, Span } from "../../src/pipeline/structureParser.js";
 
 const BUDGET = CONFIG.degradedChunkTokenBudget;
 /** 一个 100 汉字段落的启发式成本恰为 150（CJK 按 1.5/字），据此反推「几块塞满一组」 */
-const PARA_TOKENS = estimateHeuristic("文".repeat(100));
+const PARA_TOKENS = estimateTokens("文".repeat(100));
 const PARAS_PER_GROUP = Math.floor(BUDGET / PARA_TOKENS);
 
 /** 段落序 → 单行段落组成的文档（段落 i 落在第 2i+1 行，块与块之间只隔一个空行） */
@@ -27,7 +27,7 @@ function indexed(src: string) {
   const members = (r: [number, number]) =>
     parse.blocks.filter((b) => b.startLine >= r[0] && b.endLine <= r[1] && !b.thematicBreak);
   const memberCost = (r: [number, number]) =>
-    members(r).reduce((sum, b) => sum + estimateHeuristic(sliceLines(src, starts, b.startLine, b.endLine)), 0);
+    members(r).reduce((sum, b) => sum + estimateTokens(sliceLines(src, starts, b.startLine, b.endLine)), 0);
   return { parse, roots, mode, ranges, members, memberCost, starts, src };
 }
 
@@ -62,7 +62,7 @@ describe("降级分段：按预算累加封组", () => {
       if (!next) return;
       const nextFirst = t.members(next)[0];
       expect(nextFirst).toBeDefined();
-      expect(cost + estimateHeuristic(sliceLines(t.src, t.starts, nextFirst!.startLine, nextFirst!.endLine))).toBeGreaterThan(BUDGET);
+      expect(cost + estimateTokens(sliceLines(t.src, t.starts, nextFirst!.startLine, nextFirst!.endLine))).toBeGreaterThan(BUDGET);
     });
   });
 

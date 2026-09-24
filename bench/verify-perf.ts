@@ -26,34 +26,47 @@ const KEYS = ["structured", "giant", "prose", "wide"] as const;
 type Key = (typeof KEYS)[number];
 type MetricId = string;
 
-/** 耗时类指标的基线（ms/秒），按 2026-09-22 三次中位数标定；缓冲见 TIME_BUFFER */
+/**
+ * 耗时类指标的基线（ms），按 2026-09-24 三次中位数标定；缓冲见 TIME_BUFFER。
+ * 这批数字比 09-22 那批低一个量级——不是优化了实现，是**裁定 23 摘掉了 BPE 编码器**：
+ * 装载全文与截断二分都跑真分词，中文长段上还是平方成本（旧基线 outline_cold 3000ms 即其结果）。
+ * 重钉是必须的：留着 3000 的话，将来退回 2000ms 也算"通过"，守卫就成了装饰。
+ */
 const TIME_BASELINE: Record<MetricId, number> = {
-  "structured.outline_cold_ms": 3_000,
-  "structured.outline_hot_ms": 2,
-  "giant.hop1_ms": 80,
-  "giant.hop2_ms": 75,
-  "prose.degraded_outline_cold_ms": 600,
+  "structured.outline_cold_ms": 226,
+  "structured.outline_hot_ms": 1,
+  "giant.hop1_ms": 2,
+  "giant.hop2_ms": 1,
+  "prose.degraded_outline_cold_ms": 60,
 };
 const TIME_BUFFER = 1.3;
+/**
+ * 绝对下限：几条腿现在落在 1~2ms，已经贴到这套测量法（每轮独立子进程）的噪声底。
+ * 不加下限的话，邻居进程抖动就能把 2ms 顶成 8ms 判红——误报一次的守卫，之后没人再信。
+ * 代价写明白：这几条只能守"回到几十毫秒量级"这种量级跃迁，守不住 2 倍退化。
+ */
+const TIME_FLOOR_MS = 10;
 const RUNS = 3;
 
 /**
  * 稳态腿（裁定 18 的第二条腿，`bench/measure-hot.ts` 用 tinybench 原生 API 出数）。
- * 基线 = 2026-09-22 实测 mean 向上取整；判定给 ×1.5——比冷启动腿的 1.3 宽，
+ * 基线 = 2026-09-24 实测 mean 向上取整；判定给 ×1.5——比冷启动腿的 1.3 宽，
  * 因为这条测的是 0.1ms 量级、更容易被邻居进程与 GC 撞到。
  * `HOT_RME_CEILING_PCT` 不是性能判定而是**测量有效性**判定：样本离散度超 5% 说明这台机器
  * 当时的数不可信，判红并说明原因，好过拿一个噪声数去比对基线。
  */
 const HOT_BASELINE: Record<string, number> = {
-  // 2026-09-22 裁定 20 重标：大纲首窗从 31 条涨到 137 条（同一预算、便宜载体装得多），
-  // 且翻页点改为"上一窗的真实边界"（原写死 31，载体一变就失真），故两条 outline 腿的均值都换了量级
-  outline_structured_hot: 0.24,
-  outline_paged_hot: 0.2,
-  outline_degraded_hot: 0.12,
-  section_full_hot: 0.95,
-  section_chunk_hot: 2.92,
+  // 2026-09-24 重标（裁定 23 摘编码器）：section 两条腿掉了一个数量级——截断二分原先每挪一步
+  // 重跑一次全文 BPE，现在只走折算。取点方式也同步改成"候选里取中位"，不再写死 token 区间。
+  outline_structured_hot: 0.22,
+  outline_paged_hot: 0.18,
+  outline_degraded_hot: 0.11,
+  section_full_hot: 0.07,
+  section_chunk_hot: 0.1,
 };
 const HOT_BUFFER = 1.5;
+/** 同 TIME_FLOOR_MS：这些均值已在 0.1ms 量级，留 0.5ms 底以免噪声判红 */
+const HOT_FLOOR_MS = 0.5;
 const HOT_RME_CEILING_PCT = 5;
 
 interface Check {
@@ -67,7 +80,7 @@ interface Check {
 /** 确定性守卫：宁可今天红，也不让回归悄悄溜过去 */
 const CHECKS: Check[] = [
   // 结构化长文（1040 节 / 54 万 token）
-  { id: "structured.doc_tokens", exact: 542_482, why: "全文 token 变了说明语料或词表变了，其余比例类阈值同时失效" },
+  { id: "structured.doc_tokens", exact: 610_619, why: "全文 token 变了说明语料或计量口径变了，其余比例类阈值同时失效。610619 是 2026-09-24 裁定 23 摘掉 BPE、改折算后的值（旧值 542482 是 cl100k 真数）" },
   { id: "structured.total_sections", exact: 1_040, why: "大纲节数由语料决定" },
   { id: "structured.first_window_body_tokens", max: 3_600, why: `首窗必须是地图不是领土。2026-09-22 裁定 20 重标：同一预算 ${CONFIG.overviewTokenBudget} 启发式单位下，便宜载体装得下 137 条（原 31 条），精确 token 随之从 ~1.5k 涨到 3.1k` },
   { id: "structured.first_window_ratio_pct", max: 1.5, why: "AC-1 要求 <10%，现水位 0.6%，仍留 6 倍余量" },
@@ -76,7 +89,7 @@ const CHECKS: Check[] = [
   { id: "structured.full_outline_entries", exact: 240, why: "呈现序列条数＝前两层骨架。折叠失效会立刻涨回 1040" },
   { id: "structured.first_window_entries", min: 100, why: `骨架视角 + 便宜载体：首窗应装下上百条（一窗就看得见全书轮廓），防预算或载体被改回碎片` },
   // 巨型节：单节规模与不再编码剩余全文的账本
-  { id: "giant.giant_section_tokens", exact: 746_600, why: "该节规模——注意这是**大纲尾注的缩写值**（`746.6k`，裁定 20 待答①），不再是内部精确求和；大纲给得起缩写是因为它只做决策，真值在 section 响应里" },
+  { id: "giant.giant_section_tokens", exact: 852_400, why: "该节规模——注意这是**大纲尾注的缩写值**（`852.4k`，裁定 20 待答①），不再是内部精确求和；大纲给得起缩写是因为它只做决策，真值在 section 响应里。852400 是 2026-09-24 裁定 23 改折算后的值（旧值 746600）" },
   // 降级散文：分段粒度 + 列表成本
   { id: "prose.paragraph_count", exact: 600, why: "语料段数" },
   { id: "prose.chunk_count", max: 80, why: "C2 前为 600（一段一 chunk）；80 是能容忍的最低压缩比边界" },
@@ -127,7 +140,7 @@ function checkHot(): { rows: string[]; failures: string[] } {
       failures.push(`${id}：稳态腿未输出该任务（脚本或任务名被改）`);
       continue;
     }
-    const limit = base * HOT_BUFFER;
+    const limit = Math.max(base * HOT_BUFFER, HOT_FLOOR_MS);
     const noisy = got.rme_pct > HOT_RME_CEILING_PCT;
     const over = got.mean_ms > limit;
     rows.push(
@@ -159,8 +172,8 @@ function main(): void {
     const med = median(values);
     const base = TIME_BASELINE[id];
     if (base !== undefined) {
-      const limit = base * TIME_BUFFER;
-      timeReport.push(`  ${id.padEnd(40)} 中位 ${med.toFixed(0)}｜上限 ${limit.toFixed(0)}（基线 ×${TIME_BUFFER}）${med > limit ? "  ✗" : ""}`);
+      const limit = Math.max(base * TIME_BUFFER, TIME_FLOOR_MS);
+      timeReport.push(`  ${id.padEnd(40)} 中位 ${med.toFixed(0)}｜上限 ${limit.toFixed(0)}（基线 ×${TIME_BUFFER}${limit > base * TIME_BUFFER ? `，取下限 ${TIME_FLOOR_MS}ms` : ""}）${med > limit ? "  ✗" : ""}`);
       if (med > limit) failures.push(`${id}：中位 ${med.toFixed(0)} 超耗时上限 ${limit.toFixed(0)}`);
     }
   }

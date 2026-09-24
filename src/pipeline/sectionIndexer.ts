@@ -6,7 +6,7 @@
  * 前文改动会让后续组漂移——只承诺"文件不变期间稳定"，文件一改即整体重建（mtime 失效 notice 兜底）。
  */
 import { CONFIG } from "../config.js";
-import { estimateHeuristic, estimateTokens } from "../tokenEstimator.js";
+import { estimateTokens } from "../tokenEstimator.js";
 import type { ParseResult, Span, HeadingDraft } from "./structureParser.js";
 import type { IndexedNode, SectionMeta } from "../types.js";
 
@@ -273,7 +273,7 @@ function groupBlocks(parse: ParseResult, lineStarts: number[]): Span[] {
       }
       continue;
     }
-    const blockCost = estimateHeuristic(sliceLines(parse.sourceText, lineStarts, block.startLine, block.endLine));
+    const blockCost = estimateTokens(sliceLines(parse.sourceText, lineStarts, block.startLine, block.endLine));
     if (start !== -1 && cost + blockCost > CONFIG.degradedChunkTokenBudget) close();
     if (start === -1) start = block.startLine;
     end = Math.max(end, block.endLine);

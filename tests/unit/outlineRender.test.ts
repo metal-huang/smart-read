@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
 import { indexSections } from "../../src/pipeline/sectionIndexer.js";
 import { outlineLine, paginateOutline, renderOutline, renderOutlineLines } from "../../src/pipeline/outlineRender.js";
-import { estimateHeuristic, estimateTokens } from "../../src/tokenEstimator.js";
+import { estimateTokens } from "../../src/tokenEstimator.js";
 import { CONFIG } from "../../src/config.js";
 import type { StructureScore } from "../../src/types.js";
 
@@ -21,7 +21,7 @@ const POOR: StructureScore = { ...GOOD, score: 0.2 };
 const rootsOf = (src: string) => indexSections(parseStructure(src)).roots;
 /** 与生产同口径：大纲成本按渲染出的目录行算（裁定 20 换了载体，成本口径随载体走） */
 const cost = (entries: ReturnType<typeof renderOutline>["entries"]): number =>
-  entries.reduce((sum, e) => sum + estimateHeuristic(outlineLine(e)), 0);
+  entries.reduce((sum, e) => sum + estimateTokens(outlineLine(e)), 0);
 const renderDeep = (score: StructureScore | undefined = GOOD) =>
   renderOutline(rootsOf(DEEP), score, false, estimateTokens(DEEP));
 

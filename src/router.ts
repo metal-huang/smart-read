@@ -28,7 +28,7 @@ import { buildLineStarts, indexSections } from "./pipeline/sectionIndexer.js";
 import { paginateOutline, renderOutline, renderOutlineLines } from "./pipeline/outlineRender.js";
 import { scoreStructure } from "./pipeline/structureScorer.js";
 import { readSection } from "./pipeline/sectionReader.js";
-import { estimateTokens, tokenEstimateMethod } from "./tokenEstimator.js";
+import { estimateTokens } from "./tokenEstimator.js";
 import type {
   DocListing,
   DocState,
@@ -340,7 +340,6 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
       format: "markdown",
       size_bytes: p.sizeBytes, // stat 的真实字节数（此前用 source.length 是字符数，中文文档会偏小）
       total_tokens_estimate: totalTokens,
-      token_estimate_method: tokenEstimateMethod(),
     },
     // 裁定 19：名片与文件物理事实分家——它不是"文件的属性"，是"文档在讲什么"的免费线索
     frontmatter: frontmatterField(p),
