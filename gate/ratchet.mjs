@@ -1,0 +1,81 @@
+/**
+ * 棘轮基线：init 冷启动建基线（lint 上限按 G7 = 实测 + 10），tighten 只向下写。
+ * 基线文件自描述（tool_version／扫描参数一并写入），换工具版本或改扫描范围时必须重建，
+ * 否则"警告数可比"这个前提就不成立了。
+ */
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = fileURLToPath(new URL("../", import.meta.url));
+const LINT_BASE = join(ROOT, "gate/lint_baseline.json");
+const DUP_BASE = join(ROOT, "gate/dup_baseline.json");
+/** G7：警告上限不锁 0，留 10 条缓冲——零容忍曾被产品主人退回 */
+const WARN_BUFFER = 10;
+
+const eslintVersion = () => execFileSync("npx", ["eslint", "-v"], { cwd: ROOT, encoding: "utf8" }).trim();
+
+function measureLint() {
+  const json = execFileSync("npx", ["eslint", ".", "-f", "json"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 << 20 });
+  const reports = JSON.parse(json);
+  return {
+    errors: reports.reduce((s, r) => s + r.errorCount, 0),
+    warnings: reports.reduce((s, r) => s + r.warningCount, 0),
+  };
+}
+
+const measureDup = () => JSON.parse(execFileSync(process.execPath, ["gate/dup-count.mjs", "--print"], { cwd: ROOT, encoding: "utf8" }));
+
+function init() {
+  const { errors, warnings } = measureLint();
+  if (errors) {
+    console.error(`棘轮 init 中止：当前有 ${errors} 条 error。error 不进棘轮（G19），须先改掉。`);
+    process.exit(1);
+  }
+  const dup = measureDup();
+  const tool = eslintVersion();
+  const lint = { max_warnings: warnings + WARN_BUFFER, measured_warnings: warnings, tool_version: tool, scan_args: "eslint ." };
+  const dupBase = { clones: dup.clones, lines: dup.lines, percentage: dup.percentage, tool_version: dup.tool_version, scan_args: "src --min-tokens 50（排除测试）" };
+  writeFileSync(LINT_BASE, `${JSON.stringify(lint, null, 2)}\n`);
+  writeFileSync(DUP_BASE, `${JSON.stringify(dupBase, null, 2)}\n`);
+  console.log(`基线已建：lint warn 上限 ${lint.max_warnings}（实测 ${warnings} + 缓冲 ${WARN_BUFFER}）；重复 ${dup.clones} 块/${dup.lines} 行/${dup.percentage}%`);
+}
+
+/** 只向下写：把当前实测写进基线，但任一维度不得低于既有值——棘轮的"棘"就是只能收紧不能放松 */
+function tighten() {
+  if (!existsSync(LINT_BASE) || !existsSync(DUP_BASE)) {
+    console.error("棘轮 tighten：基线不存在，请先 node gate/ratchet.mjs init");
+    process.exit(1);
+  }
+  const lint = JSON.parse(readFileSync(LINT_BASE, "utf8"));
+  const dup = JSON.parse(readFileSync(DUP_BASE, "utf8"));
+  const now = { ...measureLint(), ...measureDup() };
+  const next = {
+    ...lint,
+    max_warnings: Math.min(lint.max_warnings, Math.max(now.warnings, 0)),
+    measured_warnings: now.warnings,
+    tool_version: eslintVersion(),
+  };
+  const nextDup = {
+    ...dup,
+    clones: Math.min(dup.clones, now.clones),
+    lines: Math.min(dup.lines, now.lines),
+    percentage: Math.min(dup.percentage, now.percentage),
+  };
+  writeFileSync(LINT_BASE, `${JSON.stringify(next, null, 2)}\n`);
+  writeFileSync(DUP_BASE, `${JSON.stringify(nextDup, null, 2)}\n`);
+  console.log(`棘轮收紧：warn 上限 ${lint.max_warnings} → ${next.max_warnings}；重复块 ${dup.clones} → ${nextDup.clones}`);
+}
+
+const cmd = process.argv[2];
+if (cmd !== "init" && cmd !== "tighten") {
+  console.error("用法：node gate/ratchet.mjs init|tighten");
+  process.exit(2);
+}
+try {
+  cmd === "init" ? init() : tighten();
+} catch (e) {
+  console.error(`棘轮操作失败：${e instanceof Error ? e.message.split("\n").slice(-3).join("\n") : String(e)}`);
+  process.exit(1);
+}

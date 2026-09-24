@@ -1,0 +1,3 @@
+#!/usr/bin/env sh
+# commit-msg：格式校验由仓内脚本做，规则改动只动 gate/commit-msg.mjs（G26）
+node gate/commit-msg.mjs "$1"

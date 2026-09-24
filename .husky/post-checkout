@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+# 同 post-commit：.git/hooks/post-checkout 也是 Qoder 埋点，core.hooksPath 一改它就不被调用。
+LEGACY="$(git rev-parse --git-dir)/hooks/post-checkout"
+[ -f "$LEGACY" ] && sh "$LEGACY" "$@" || true
+exit 0

@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+# pre-commit（G4/G6/G16/G20）：并行跑检查项；暂存区只含文档时走快速通道；
+# 构建不在钩子里（G5）。确定性守卫腿由批 5 接入——bench/verify-perf.ts 目前还没有
+# "只跑确定性 + 自选轮数"的入口，先不假装已接。
+node gate/check.mjs --staged

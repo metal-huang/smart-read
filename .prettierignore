@@ -1,0 +1,14 @@
+# 构建产物与外部内容
+dist/
+node_modules/
+bench/corpus/
+package-lock.json
+
+# 文档不参与格式化：中文正文与表格的换行是人为排的，Prettier 重排会制造无意义 diff
+# （G3 已判"存量格式只约束新代码"，文档更不该进格式链）
+docs/
+*.md
+
+# 钩子与基线文件由脚本读写，格式不该被改
+.git/
+gate/*_baseline.json
