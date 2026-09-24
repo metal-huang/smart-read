@@ -10,9 +10,11 @@
  * 3. **每语料独立子进程**：共用进程被前序用例的 JIT 预热污染，数字不可信（度量台头注同此）。
  *
  * 语料缺失 ⇒ 明确报错退出，绝不静默跳过（跳过会让守卫长期假绿）。
- * 本脚本属于"全量检查"档，不进 pre-commit 钩子。
+ * 档位：全档（默认，含耗时与稳态两条腿）挂 `check:full`；`--deterministic` 只跑确定性断言，
+ * 给 pre-commit 用（G20 第三次拍板：钩子里只放不会因机器忙而误红的那类判定）。
  *
- * 用法：npm run check:perf
+ * 用法：npm run check:perf            全档（3 轮 + 耗时 + 稳态）
+ *      npm run check:guard           确定性腿（2 轮，钩子实跑的就是这条）
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -46,7 +48,14 @@ const TIME_BUFFER = 1.3;
  * 代价写明白：这几条只能守"回到几十毫秒量级"这种量级跃迁，守不住 2 倍退化。
  */
 const TIME_FLOOR_MS = 10;
-const RUNS = 3;
+/**
+ * 档位开关（2026-09-24 G20 第三次拍板的落点）：
+ *   --deterministic 只跑确定性断言——给 pre-commit 用。这类判定逐次全等，不会因为机器忙而误红；
+ *   --runs=N        自定义轮数，默认全档 3 轮、确定性档 2 轮（2 轮是"轮间极差"探针的最低轮数）。
+ * 耗时与稳态两条腿**不进钩子**：它们现在落在 1~2ms，与别的检查抢 CPU 就会被自己的噪声判红。
+ */
+const DETERMINISTIC_ONLY = process.argv.includes("--deterministic");
+const RUNS = Number(process.argv.find((a) => a.startsWith("--runs="))?.split("=")[1] ?? (DETERMINISTIC_ONLY ? 2 : 3));
 
 /**
  * 稳态腿（裁定 18 的第二条腿，`bench/measure-hot.ts` 用 tinybench 原生 API 出数）。
@@ -80,16 +89,40 @@ interface Check {
 /** 确定性守卫：宁可今天红，也不让回归悄悄溜过去 */
 const CHECKS: Check[] = [
   // 结构化长文（1040 节 / 54 万 token）
-  { id: "structured.doc_tokens", exact: 610_619, why: "全文 token 变了说明语料或计量口径变了，其余比例类阈值同时失效。610619 是 2026-09-24 裁定 23 摘掉 BPE、改折算后的值（旧值 542482 是 cl100k 真数）" },
+  {
+    id: "structured.doc_tokens",
+    exact: 610_619,
+    why: "全文 token 变了说明语料或计量口径变了，其余比例类阈值同时失效。610619 是 2026-09-24 裁定 23 摘掉 BPE、改折算后的值（旧值 542482 是 cl100k 真数）",
+  },
   { id: "structured.total_sections", exact: 1_040, why: "大纲节数由语料决定" },
-  { id: "structured.first_window_body_tokens", max: 3_600, why: `首窗必须是地图不是领土。2026-09-22 裁定 20 重标：同一预算 ${CONFIG.overviewTokenBudget} 启发式单位下，便宜载体装得下 137 条（原 31 条），精确 token 随之从 ~1.5k 涨到 3.1k` },
+  {
+    id: "structured.first_window_body_tokens",
+    max: 3_600,
+    why: `首窗必须是地图不是领土。2026-09-22 裁定 20 重标：同一预算 ${CONFIG.overviewTokenBudget} 启发式单位下，便宜载体装得下 137 条（原 31 条），精确 token 随之从 ~1.5k 涨到 3.1k`,
+  },
   { id: "structured.first_window_ratio_pct", max: 1.5, why: "AC-1 要求 <10%，现水位 0.6%，仍留 6 倍余量" },
-  { id: "structured.full_outline_ratio_pct", max: 5, why: "完整大纲占全文比：C1 前 32.9% → 骨架折叠后 1.8% → 裁定 20 换载体后 1.0%（条数守卫已锁死，这条是成本面兜底）" },
-  { id: "structured.full_outline_windows", exact: 2, why: "翻页窗数是预算机制的行为指纹：86 → 8（骨架折叠）→ 2（裁定 20 换 Markdown 载体，2026-09-22）" },
+  {
+    id: "structured.full_outline_ratio_pct",
+    max: 5,
+    why: "完整大纲占全文比：C1 前 32.9% → 骨架折叠后 1.8% → 裁定 20 换载体后 1.0%（条数守卫已锁死，这条是成本面兜底）",
+  },
+  {
+    id: "structured.full_outline_windows",
+    exact: 2,
+    why: "翻页窗数是预算机制的行为指纹：86 → 8（骨架折叠）→ 2（裁定 20 换 Markdown 载体，2026-09-22）",
+  },
   { id: "structured.full_outline_entries", exact: 240, why: "呈现序列条数＝前两层骨架。折叠失效会立刻涨回 1040" },
-  { id: "structured.first_window_entries", min: 100, why: `骨架视角 + 便宜载体：首窗应装下上百条（一窗就看得见全书轮廓），防预算或载体被改回碎片` },
+  {
+    id: "structured.first_window_entries",
+    min: 100,
+    why: `骨架视角 + 便宜载体：首窗应装下上百条（一窗就看得见全书轮廓），防预算或载体被改回碎片`,
+  },
   // 巨型节：单节规模与不再编码剩余全文的账本
-  { id: "giant.giant_section_tokens", exact: 852_400, why: "该节规模——注意这是**大纲尾注的缩写值**（`852.4k`，裁定 20 待答①），不再是内部精确求和；大纲给得起缩写是因为它只做决策，真值在 section 响应里。852400 是 2026-09-24 裁定 23 改折算后的值（旧值 746600）" },
+  {
+    id: "giant.giant_section_tokens",
+    exact: 852_400,
+    why: "该节规模——注意这是**大纲尾注的缩写值**（`852.4k`，裁定 20 待答①），不再是内部精确求和；大纲给得起缩写是因为它只做决策，真值在 section 响应里。852400 是 2026-09-24 裁定 23 改折算后的值（旧值 746600）",
+  },
   // 降级散文：分段粒度 + 列表成本
   { id: "prose.paragraph_count", exact: 600, why: "语料段数" },
   { id: "prose.chunk_count", max: 80, why: "C2 前为 600（一段一 chunk）；80 是能容忍的最低压缩比边界" },
@@ -100,7 +133,11 @@ const CHECKS: Check[] = [
   { id: "wide.single_section_body_tokens", max: 150, why: "E 前 2461（299 条兄弟全枚举），E 后 91" },
   { id: "wide.breadcrumb_fields", max: 4, why: "面包屑字段数恒定，不随同级数增长" },
   { id: "wide.outline_entries", exact: 301, why: "同级节数" },
-  { id: "wide.outline_windows", exact: 2, why: "301 条同级节 ÷ 首窗预算：9 窗（CSV 载体）→ 2 窗（裁定 20 Markdown 载体，2026-09-22）" },
+  {
+    id: "wide.outline_windows",
+    exact: 2,
+    why: "301 条同级节 ÷ 首窗预算：9 窗（CSV 载体）→ 2 窗（裁定 20 Markdown 载体，2026-09-22）",
+  },
   // 内存面：RSS 波动大，只给宽带上限（软档另说，这里按资源类紧一档）
   { id: "structured.rss_mb", max: 320, why: "反模式 7 的内存面；A 组前实测 220–366MB" },
   { id: "giant.rss_mb", max: 320, why: "同上" },
@@ -146,7 +183,8 @@ function checkHot(): { rows: string[]; failures: string[] } {
     rows.push(
       `  ${id.padEnd(24)} mean ${got.mean_ms.toFixed(3)}ms｜上限 ${limit.toFixed(2)}（基线 ×${HOT_BUFFER}）｜rme ±${got.rme_pct}%${over ? "  ✗" : noisy ? "  ⚠" : ""}`,
     );
-    if (noisy) failures.push(`${id}：样本离散度 ±${got.rme_pct}% 超 ${HOT_RME_CEILING_PCT}% ⇒ 本轮数不可信，先看机器在忙什么`);
+    if (noisy)
+      failures.push(`${id}：样本离散度 ±${got.rme_pct}% 超 ${HOT_RME_CEILING_PCT}% ⇒ 本轮数不可信，先看机器在忙什么`);
     else if (over) failures.push(`${id}：mean ${got.mean_ms}ms 超稳态上限 ${limit.toFixed(2)}ms`);
   }
   return { rows, failures };
@@ -160,20 +198,26 @@ function main(): void {
   }
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { scale: number };
   if (manifest.scale !== 1) {
-    console.error(`阈值按 scale=1 标定，当前语料 scale=${manifest.scale}。跑 npm run bench:gen 复原，或改本文件的基线表。`);
+    console.error(
+      `阈值按 scale=1 标定，当前语料 scale=${manifest.scale}。跑 npm run bench:gen 复原，或改本文件的基线表。`,
+    );
     process.exit(1);
   }
 
-  console.log(`性能守卫｜${RUNS} 轮取中位数｜每语料独立子进程｜基线 2026-09-22`);
+  console.log(
+    `性能守卫｜${DETERMINISTIC_ONLY ? "确定性档（钩子用）" : "全档"}｜${RUNS} 轮取中位数｜每语料独立子进程｜基线 2026-09-24`,
+  );
   const samples = collect();
   const failures: string[] = [];
   const timeReport: string[] = [];
   for (const [id, values] of Object.entries(samples)) {
     const med = median(values);
     const base = TIME_BASELINE[id];
-    if (base !== undefined) {
+    if (!DETERMINISTIC_ONLY && base !== undefined) {
       const limit = Math.max(base * TIME_BUFFER, TIME_FLOOR_MS);
-      timeReport.push(`  ${id.padEnd(40)} 中位 ${med.toFixed(0)}｜上限 ${limit.toFixed(0)}（基线 ×${TIME_BUFFER}${limit > base * TIME_BUFFER ? `，取下限 ${TIME_FLOOR_MS}ms` : ""}）${med > limit ? "  ✗" : ""}`);
+      timeReport.push(
+        `  ${id.padEnd(40)} 中位 ${med.toFixed(0)}｜上限 ${limit.toFixed(0)}（基线 ×${TIME_BUFFER}${limit > base * TIME_BUFFER ? `，取下限 ${TIME_FLOOR_MS}ms` : ""}）${med > limit ? "  ✗" : ""}`,
+      );
       if (med > limit) failures.push(`${id}：中位 ${med.toFixed(0)} 超耗时上限 ${limit.toFixed(0)}`);
     }
   }
@@ -186,22 +230,28 @@ function main(): void {
     const med = median(values);
     const spread = Math.max(...values) - Math.min(...values);
     if (check.exact !== undefined && med !== check.exact) {
-      failures.push(`${check.id}：期望恰为 ${check.exact}，实测 ${med}${spread ? `（${RUNS} 轮极差 ${spread}——确定性指标不该有极差）` : ""}｜${check.why}`);
+      failures.push(
+        `${check.id}：期望恰为 ${check.exact}，实测 ${med}${spread ? `（${RUNS} 轮极差 ${spread}——确定性指标不该有极差）` : ""}｜${check.why}`,
+      );
       continue;
     }
     if (spread !== 0 && check.exact !== undefined) {
       failures.push(`${check.id}：确定性指标在 ${RUNS} 轮间抖动（极差 ${spread}）｜${check.why}`);
       continue;
     }
-    if (check.max !== undefined && med > check.max) failures.push(`${check.id}：${med} > 上限 ${check.max}｜${check.why}`);
-    if (check.min !== undefined && med < check.min) failures.push(`${check.id}：${med} < 下限 ${check.min}｜${check.why}`);
+    if (check.max !== undefined && med > check.max)
+      failures.push(`${check.id}：${med} > 上限 ${check.max}｜${check.why}`);
+    if (check.min !== undefined && med < check.min)
+      failures.push(`${check.id}：${med} < 下限 ${check.min}｜${check.why}`);
   }
 
-  const hot = checkHot();
+  /** 确定性档不碰两条耗时腿（钩子里不许出现"本轮数不可信"这种解释不清的红） */
+  const hot = DETERMINISTIC_ONLY ? { rows: [] as string[], failures: [] as string[] } : checkHot();
   failures.push(...hot.failures);
 
   if (timeReport.length) console.log(`\n冷启动耗时（软档，${TIME_BUFFER}× 缓冲）：\n${timeReport.join("\n")}`);
-  if (hot.rows.length) console.log(`\n稳态均值（tinybench 原生，单次即数千样本，${HOT_BUFFER}× 缓冲）：\n${hot.rows.join("\n")}`);
+  if (hot.rows.length)
+    console.log(`\n稳态均值（tinybench 原生，单次即数千样本，${HOT_BUFFER}× 缓冲）：\n${hot.rows.join("\n")}`);
   if (failures.length > 0) {
     console.error(`\n✗ 性能守卫失败 ${failures.length} 项：`);
     for (const f of failures) console.error(`  - ${f}`);
@@ -209,7 +259,7 @@ function main(): void {
     process.exit(1);
   }
   console.log(
-    `\n✓ 性能守卫通过（${CHECKS.length} 项确定性断言 + ${Object.keys(TIME_BASELINE).length} 项冷启动带宽 + ${Object.keys(HOT_BASELINE).length} 项稳态带宽）`,
+    `\n✓ 性能守卫通过（${CHECKS.length} 项确定性断言${DETERMINISTIC_ONLY ? "｜确定性档" : ` + ${Object.keys(TIME_BASELINE).length} 项冷启动带宽 + ${Object.keys(HOT_BASELINE).length} 项稳态带宽`}）`,
   );
 }
 

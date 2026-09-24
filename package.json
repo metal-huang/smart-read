@@ -25,6 +25,7 @@
     "bench:perf": "tsx bench/measure-perf.ts",
     "bench:hot": "tsx bench/measure-hot.ts",
     "check:perf": "tsx bench/verify-perf.ts",
+    "check:guard": "tsx bench/verify-perf.ts --deterministic",
     "check:fast": "node gate/check.mjs --fast",
     "check": "node gate/check.mjs",
     "check:full": "node gate/check.mjs --full",

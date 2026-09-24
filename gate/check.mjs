@@ -52,6 +52,29 @@ const docsOnly = async () => {
   return files.length > 0 && files.every((f) => f.startsWith("docs/") || f.endsWith(".md"));
 };
 
+/**
+ * 性能守卫的确定性腿（G20 第三次拍板：钩子里只放这一条）。
+ * 只在改动真能影响它时才跑——文档提交与无关目录的改动不付这 4 秒（G16 同一条理由）；
+ * 语料缺失时它自己硬报错（静默跳过的守卫比没有守卫更糟，G25），提示跑 bench:gen。
+ */
+const GUARD_PATHS = /^src\/(config\.ts|pipeline\/)|^bench\/|^tests\/unit\/outlineRender/;
+const guardNeeded = async () => {
+  if (!STAGED) return true;
+  const { out } = await listStaged();
+  return out
+    .split("\n")
+    .filter(Boolean)
+    .some((f) => GUARD_PATHS.test(f));
+};
+const GUARD_DET = {
+  label: "性能守卫·确定性腿",
+  serial: true,
+  fn: async () =>
+    (await guardNeeded())
+      ? run("npx", ["tsx", "bench/verify-perf.ts", "--deterministic"])
+      : { code: 0, out: "暂存改动未触及预算/呈现/度量面，跳过确定性腿" },
+};
+
 /** 检查项：fn 存在则用它（要读暂存区），否则跑 cmd/args；advisory 只报告不拦；serial 独占串行 */
 const CORE = [
   { label: "脏区守护（冲突标记与行尾空白）", cmd: "git", args: ["diff", "--check", "--cached"] },
@@ -69,7 +92,8 @@ const KNIP = { label: "死代码 knip（存量未清，暂只报告）", cmd: "n
 
 const TIERS = {
   fast: [...CORE, FORMAT],
-  check: [...CORE, FORMAT, TYPED, TEST],
+  check: [...CORE, FORMAT, TYPED, TEST, GUARD_DET],
+  /** 全量档跑整套守卫（已含确定性断言），不再单独挂一次确定性腿 */
   full: [...CORE, FORMAT, TYPED, TEST, BUILD, KNIP, GUARD],
 };
 
