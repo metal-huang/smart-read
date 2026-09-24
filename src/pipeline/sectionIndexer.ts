@@ -80,17 +80,53 @@ function collectFlat(parse: ParseResult): FlatEntry[] {
     let subtreeEnd = parse.lineCount;
     let directEnd = parse.lineCount;
     if (i + 1 < flat0.length) {
-      const next = flat0[i + 1]!;
+      const next = flat0[i + 1];
       directEnd = next.startLine - 1;
       for (let j = i + 1; j < flat0.length; j++) {
-        if (flat0[j]!.level <= h.level) {
-          subtreeEnd = flat0[j]!.startLine - 1;
+        if (flat0[j].level <= h.level) {
+          subtreeEnd = flat0[j].startLine - 1;
           break;
         }
       }
     }
     return { ...h, subtreeEndLine: subtreeEnd, directEndLine: directEnd };
   });
+}
+
+/** 在 [from, to] 里找第一行 trim 后等于 text 的行号；找不到则返回 from */
+function locateLine(source: string, lineStarts: number[], span: Span, text: string): number {
+  for (let n = span.startLine; n <= span.endLine; n++) {
+    if (sliceLines(source, lineStarts, n, n).trim() === text) return n;
+  }
+  return span.startLine;
+}
+
+/**
+ * 正文首行（裁定 21 追加行的取材）：取该节范围内第一个段落的首行（设计 §6 D4）；
+ * 一节里没有段落时（裁定 17）首块是代码块就给代码内容的第一行——围栏标记当摘要只会让
+ * Agent 以为响应被截断了。**存整句不截断**：截 40 字放在渲染处（2026-09-24 裁定 22 开工清单第①步）。
+ * 一并返回那句话**自己所在的行号**（追加行末尾的 `{N}` 用它，与整节范围各管各的，裁定 21 补④）。
+ */
+function pickPreview(
+  parse: ParseResult,
+  lineStarts: number[],
+  bodyStart: number,
+  directEndLine: number,
+): { text: string; line: number } {
+  const source = parse.sourceText;
+  const firstParagraph = parse.paragraphs.find((p) => p.startLine >= bodyStart && p.endLine <= directEndLine);
+  if (firstParagraph) {
+    const at = firstParagraph.startLine;
+    return { text: sliceLines(source, lineStarts, at, at).trim(), line: at };
+  }
+  const firstBlock = parse.blocks.find((b) => b.startLine >= bodyStart && b.endLine <= directEndLine);
+  const code = firstBlock?.codeFirstLine;
+  if (firstBlock && code !== undefined) {
+    return { text: code, line: locateLine(source, lineStarts, firstBlock, code) };
+  }
+  const bodyLines = sliceLines(source, lineStarts, bodyStart, directEndLine).split("\n");
+  const i = bodyLines.findIndex((l) => l.trim().length > 0);
+  return i === -1 ? { text: "", line: bodyStart } : { text: bodyLines[i].trim(), line: bodyStart + i };
 }
 
 function makeNode(
@@ -107,27 +143,18 @@ function makeNode(
   const source = parse.sourceText;
   // 只编码「直接内容」（标题行至 directEndLine）；子树估算由 build() 自底向上求和（设计 §3.2-1）
   const directText = sliceLines(source, lineStarts, startLine, directEndLine);
-  const bodyStart = Math.min(startLine + 1, directEndLine);
-  const bodyText = sliceLines(source, lineStarts, bodyStart, directEndLine);
-  // preview 取节内第一个段落的首行（设计 §6 D4）；一节里没有段落时（裁定 17）：
-  // 首块是代码块就给代码内容的第一行——围栏标记当摘要只会让 Agent 以为响应被截断了。
-  const firstParagraph = parse.paragraphs.find((p) => p.startLine >= bodyStart && p.endLine <= directEndLine);
-  const firstBlock = parse.blocks.find((b) => b.startLine >= bodyStart && b.endLine <= directEndLine);
-  const previewSource = firstParagraph
-    ? sliceLines(source, lineStarts, firstParagraph.startLine, firstParagraph.startLine)
-    : firstBlock?.codeFirstLine ?? bodyText;
-  const previewLine =
-    previewSource
-      .split("\n")
-      .map((l) => l.trim())
-      .find((l) => l.length > 0) ?? "";
+  // 段落的"标题行"占一行，故正文从它的下一行算起；段落组的假名字「（段落组 N）」不占源行，
+  // 正文首行就是本组起始那一行（2026-09-24 裁定 21③ 要求降级列表也带这句时暴露出来的）
+  const bodyStart = Math.min(meta.isChunk ? startLine : startLine + 1, directEndLine);
+  const preview = pickPreview(parse, lineStarts, bodyStart, directEndLine);
   return {
     id,
     title,
     level,
     lineRange: [startLine, endLine],
     tokenEstimate: estimateTokens(directText),
-    preview: previewLine.slice(0, CONFIG.overviewPreviewChars),
+    preview: preview.text,
+    previewLine: preview.line,
     children: [],
     meta: { ...meta, directEndLine },
   };
@@ -167,7 +194,8 @@ export function indexSections(parse: ParseResult): IndexResult {
         nextSiblingId: groupIds[i + 1],
         siblingsTotal: groupIds.length - 1,
       });
-      const childPath = parentPath === null ? slugify(g.draft.titleText) : `${parentPath}--${slugify(g.draft.titleText)}`;
+      const childPath =
+        parentPath === null ? slugify(g.draft.titleText) : `${parentPath}--${slugify(g.draft.titleText)}`;
       assignIds(g.draft.children, childPath, g.id);
     });
   };
@@ -212,27 +240,21 @@ function indexAsChunks(parse: ParseResult, lineStarts: number[]): IndexResult {
   const index = new Map<string, IndexedNode>();
   const roots: IndexedNode[] = [];
   const spans: Span[] =
-    parse.blocks.length > 0 ? groupBlocks(parse, lineStarts) : parse.lineCount > 0 ? [{ startLine: 1, endLine: parse.lineCount }] : [];
+    parse.blocks.length > 0
+      ? groupBlocks(parse, lineStarts)
+      : parse.lineCount > 0
+        ? [{ startLine: 1, endLine: parse.lineCount }]
+        : [];
 
   const ids = spans.map((_, i) => `chunk-${i + 1}`);
   spans.forEach((span, i) => {
-    const id = ids[i]!;
-    const node = makeNode(
-      id,
-      `（段落组 ${i + 1}）`,
-      0,
-      span.startLine,
-      span.endLine,
-      span.endLine,
-      lineStarts,
-      parse,
-      {
-        prevSiblingId: ids[i - 1],
-        nextSiblingId: ids[i + 1],
-        siblingsTotal: ids.length - 1,
-        isChunk: true,
-      },
-    );
+    const id = ids[i];
+    const node = makeNode(id, `（段落组 ${i + 1}）`, 0, span.startLine, span.endLine, span.endLine, lineStarts, parse, {
+      prevSiblingId: ids[i - 1],
+      nextSiblingId: ids[i + 1],
+      siblingsTotal: ids.length - 1,
+      isChunk: true,
+    });
     node.children = [];
     index.set(id, node);
     roots.push(node);
@@ -266,7 +288,7 @@ function groupBlocks(parse: ParseResult, lineStarts: number[]): Span[] {
   for (const block of parse.blocks) {
     if (block.thematicBreak) {
       // 分隔线不作为分组边界：有进行中的组则吸收；刚封组则并入上一组尾部（免得独占出一组只有 `---` 的空洞）
-      if (start === -1 && groups.length > 0) groups[groups.length - 1]!.endLine = block.endLine;
+      if (start === -1 && groups.length > 0) groups[groups.length - 1].endLine = block.endLine;
       else {
         if (start === -1) start = block.startLine;
         end = Math.max(end, block.endLine);

@@ -6,12 +6,7 @@
  * 后者内部 z.object() 默认静默剥离未知参数，无法实现严格拒绝（设计 §5.6）。
  */
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import {
-  CallToolRequestSchema,
-  ErrorCode,
-  ListToolsRequestSchema,
-  McpError,
-} from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { handleOutline, handleSearch, handleSection, handleStatus } from "./router.js";
 import { SessionManager } from "./session/sessionManager.js";
@@ -38,13 +33,13 @@ const TOOLS: Array<{
   {
     name: "smart_read_outline",
     description:
-      "返回目标 Markdown 文档的大纲目录与元信息。目录是 Markdown 本身：一行一条，标题原文逐字等于源文件那一行（层级由自带的井号表达），行尾附 {起-止 子节数 规模} 尾注——起始行即 smart_read_section 的入口。大目录默认只铺开前两层。对任何文件的首次调用必先经过本工具；对无结构文档自动降级并说明原因。",
+      "返回目标 Markdown 文档的大纲目录与元信息。目录是 Markdown 本身：一行一条，标题原文逐字等于源文件那一行（层级由自带的井号表达），行尾附 {起-止 子节数 规模} 尾注——起始行即 smart_read_section 的入口。大目录默认只铺开前两层；每窗受「整次响应 ≤ 40 KB / 目录 ≤ 2000 行」双闸封顶，超限回带续读游标。对任何文件的首次调用必先经过本工具；对无结构文档自动降级并说明原因。",
     properties: {
       path: { type: "string", description: "目标 Markdown 文件的绝对路径或相对路径（.md/.markdown）" },
-      outline_offset: {
+      outline_from_line: {
         type: "integer",
         description:
-          "可选。大纲续读偏移量。上次响应 structure.truncated=true 时，将 structure.next_outline_offset 原样回传以读取下一窗（与 content_offset 同一套续读契约）",
+          "可选。大纲续读游标，就是源文件行号、从 1 数：上次响应 structure.truncated=true 时，把 structure.next_outline_from_line 原样回传，即从那一行开始接着给目录（与 content_offset 同一套续读契约）",
       },
       ...sessionIdProp,
     },
@@ -52,7 +47,7 @@ const TOOLS: Array<{
     argsSchema: z
       .object({
         path: z.string().min(1, "path 不能为空"),
-        outline_offset: z.number().int().min(0).optional(),
+        outline_from_line: z.number().int().min(1).optional(),
         session_id: z.string().optional(),
       })
       .strict(),
@@ -84,7 +79,8 @@ const TOOLS: Array<{
       },
       path: {
         type: "string",
-        description: "可选。跨文档锚定：显式指定行号所属的文档并将其设为会话焦点；不传则在当前焦点文档内解析（见 PRD §3.1.5）",
+        description:
+          "可选。跨文档锚定：显式指定行号所属的文档并将其设为会话焦点；不传则在当前焦点文档内解析（见 PRD §3.1.5）",
       },
       ...sessionIdProp,
     },

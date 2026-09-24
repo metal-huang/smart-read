@@ -25,11 +25,7 @@ async function setup() {
   return { server, client };
 }
 
-async function callTool(
-  client: Client,
-  name: ToolName,
-  args: Record<string, unknown>,
-): Promise<Envelope> {
+async function callTool(client: Client, name: ToolName, args: Record<string, unknown>): Promise<Envelope> {
   const result = await client.callTool({ name, arguments: args });
   const text = (result.content as Array<{ type: string; text: string }>).find((c) => c.type === "text")!.text;
   return JSON.parse(text) as Envelope;
@@ -66,7 +62,8 @@ describe("S2 四工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     const requiredOf = (name: string) => byName[name]!.inputSchema.required as string[];
 
     expect(requiredOf("smart_read_outline")).toEqual(["path"]);
-    expect(propsOf("smart_read_outline")).toEqual(["path", "outline_offset", "session_id"]);
+    // 裁定 22⑤：续读游标改名换语义——就是源文件行号，从 1 数
+    expect(propsOf("smart_read_outline")).toEqual(["path", "outline_from_line", "session_id"]);
 
     // 裁定 20：入口把手换成"行号 + 文档号"成对，section_id 不再是入参（仍由响应回带）
     expect(requiredOf("smart_read_section")).toEqual(["line", "document_id"]);
@@ -143,10 +140,21 @@ describe("S4 用法错误 → -32602（各工具按动作必填）", () => {
     expect(envelope.session_id).toMatch(/^sess-[0-9a-f]{12}$/);
   });
 
-  it("参数类型非法（outline_offset 非整数）→ -32602", async () => {
+  it("参数类型非法（outline_from_line 非整数）→ -32602", async () => {
     const { client } = await setup();
-    const err = await expectProtocolError(client, "smart_read_outline", { path: "a.md", outline_offset: 1.5 }, -32602);
-    expect(err.message).toContain("outline_offset");
+    const err = await expectProtocolError(
+      client,
+      "smart_read_outline",
+      { path: "a.md", outline_from_line: 1.5 },
+      -32602,
+    );
+    expect(err.message).toContain("outline_from_line");
+  });
+
+  it("outline_from_line=0 → -32602（它就是行号，而第 0 行不存在）", async () => {
+    const { client } = await setup();
+    const err = await expectProtocolError(client, "smart_read_outline", { path: "a.md", outline_from_line: 0 }, -32602);
+    expect(err.message).toContain("outline_from_line");
   });
 });
 
@@ -195,9 +203,11 @@ describe("S5/S6 outline 冒烟与会话复用", () => {
     expect(drill!).toContain(`document_id=${JSON.stringify(envelope.document_id)}`);
     // PRD §3.2：hint 必须是可被 Agent 直接调用的真工具名，不得残留旧 action 名
     expect(hints.some((h) => /\bread_section\(/.test(h))).toBe(false);
-    const structure = (envelope.payload as {
-      structure: { outline: string; presentation: { encoding: string } };
-    }).structure;
+    const structure = (
+      envelope.payload as {
+        structure: { outline: string; presentation: { encoding: string } };
+      }
+    ).structure;
     // 大纲载体就是 Markdown 目录本身：一行一条，井号来自原文
     expect(structure.presentation.encoding).toBe("markdown");
     expect(structure.outline.split("\n")).toHaveLength(outlineEntries(structure).length);

@@ -65,10 +65,12 @@ const RUNS = Number(process.argv.find((a) => a.startsWith("--runs="))?.split("="
  * 当时的数不可信，判红并说明原因，好过拿一个噪声数去比对基线。
  */
 const HOT_BASELINE: Record<string, number> = {
-  // 2026-09-24 重标（裁定 23 摘编码器）：section 两条腿掉了一个数量级——截断二分原先每挪一步
-  // 重跑一次全文 BPE，现在只走折算。取点方式也同步改成"候选里取中位"，不再写死 token 区间。
-  outline_structured_hot: 0.22,
-  outline_paged_hot: 0.18,
+  // 2026-09-24 裁定 22 落地后重标（当日实测 mean 向上取整）：两条 outline 腿各涨约五成——
+  // 字节主闸之下首窗从 137 条涨到 240 条（整份骨架一趟给完），装配量随之变大，不是变慢。
+  // 上一档（裁定 23 摘编码器，同日）：section 两条腿掉了一个数量级——截断二分原先每挪一步
+  // 重跑一次全文 BPE，现在只走折算；取点方式也同步改成"候选里取中位"，不再写死 token 区间。
+  outline_structured_hot: 0.35,
+  outline_paged_hot: 0.34,
   outline_degraded_hot: 0.11,
   section_full_hot: 0.07,
   section_chunk_hot: 0.1,
@@ -98,7 +100,12 @@ const CHECKS: Check[] = [
   {
     id: "structured.first_window_body_tokens",
     max: 3_600,
-    why: `首窗必须是地图不是领土。2026-09-22 裁定 20 重标：同一预算 ${CONFIG.overviewTokenBudget} 启发式单位下，便宜载体装得下 137 条（原 31 条），精确 token 随之从 ~1.5k 涨到 3.1k`,
+    why: "首窗必须是地图不是领土。2026-09-24 裁定 22 换双闸后重标：首窗装的已是**完整骨架**（240 条），水位 3460 折算 token 未动",
+  },
+  {
+    id: "structured.first_window_response_bytes",
+    max: 12_000,
+    why: `裁定 22 的主闸口径就是它：整次响应的 UTF-8 字节（含信封、评分、指南、名片原文），硬顶 ${CONFIG.outlineWindowMaxBytes}。10513 是 2026-09-24 实测——"大目录一窗给完整份骨架"离主闸还有约 4 倍余量，这条按水位卡，不等硬顶`,
   },
   { id: "structured.first_window_ratio_pct", max: 1.5, why: "AC-1 要求 <10%，现水位 0.6%，仍留 6 倍余量" },
   {
@@ -108,14 +115,14 @@ const CHECKS: Check[] = [
   },
   {
     id: "structured.full_outline_windows",
-    exact: 2,
-    why: "翻页窗数是预算机制的行为指纹：86 → 8（骨架折叠）→ 2（裁定 20 换 Markdown 载体，2026-09-22）",
+    exact: 1,
+    why: "翻页窗数是预算机制的行为指纹：86 → 8（骨架折叠）→ 2（裁定 20 换 Markdown 载体）→ **1**（裁定 22 双闸：整份骨架 10.5 KB 远在主闸内，2026-09-24）",
   },
   { id: "structured.full_outline_entries", exact: 240, why: "呈现序列条数＝前两层骨架。折叠失效会立刻涨回 1040" },
   {
     id: "structured.first_window_entries",
-    min: 100,
-    why: `骨架视角 + 便宜载体：首窗应装下上百条（一窗就看得见全书轮廓），防预算或载体被改回碎片`,
+    min: 240,
+    why: "写进契约的承诺（裁定 22）：折叠线在前、双闸在后，**首窗就是完整份骨架**（240 条 = full_outline_entries）。掉回碎片即判红",
   },
   // 巨型节：单节规模与不再编码剩余全文的账本
   {
@@ -128,15 +135,15 @@ const CHECKS: Check[] = [
   { id: "prose.chunk_count", max: 80, why: "C2 前为 600（一段一 chunk）；80 是能容忍的最低压缩比边界" },
   { id: "prose.first_window_ratio_pct", max: 5, why: "降级首窗占比：现 2%" },
   { id: "prose.full_list_ratio_pct", max: 20, why: "完整降级列表：C2 前 115%，现 11%" },
-  { id: "prose.full_list_windows", max: 8, why: "列表窗数（C2 前 55）" },
+  { id: "prose.full_list_windows", max: 8, why: "列表窗数（C2 前 55；裁定 22 双闸下实测 1 窗，55 条 ≪ 2000 行）" },
   // 扁平超宽：E 组收敛的面包屑
   { id: "wide.single_section_body_tokens", max: 150, why: "E 前 2461（299 条兄弟全枚举），E 后 91" },
   { id: "wide.breadcrumb_fields", max: 4, why: "面包屑字段数恒定，不随同级数增长" },
   { id: "wide.outline_entries", exact: 301, why: "同级节数" },
   {
     id: "wide.outline_windows",
-    exact: 2,
-    why: "301 条同级节 ÷ 首窗预算：9 窗（CSV 载体）→ 2 窗（裁定 20 Markdown 载体，2026-09-22）",
+    exact: 1,
+    why: "301 条同级节 ÷ 双闸：9 窗（CSV 载体）→ 2 窗（裁定 20 Markdown 载体）→ 1 窗（裁定 22 字节 + 行双闸，2026-09-24）",
   },
   // 内存面：RSS 波动大，只给宽带上限（软档另说，这里按资源类紧一档）
   { id: "structured.rss_mb", max: 320, why: "反模式 7 的内存面；A 组前实测 220–366MB" },

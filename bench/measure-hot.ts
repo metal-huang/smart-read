@@ -43,9 +43,10 @@ const candidates = outlineEntries(structureOf(coldOutline)).filter((e) => e.chil
 if (candidates.length === 0) throw new Error("语料里没有带子节的条目：稳态腿无从取点");
 const target = candidates.sort((a, b) => a.token_estimate - b.token_estimate)[Math.floor(candidates.length / 2)]!;
 const proseEntry = outlineEntries(structureOf(coldProse))[0]!;
-/** 首窗实际装了多少条：翻页用例的偏移量取它，保证测的是"换窗"而不是"窗内重复" */
-const pagedOffset =
-  (coldOutline.payload as { structure: { next_outline_offset: number | null } }).structure.next_outline_offset ?? 1;
+/** 翻页用例的游标点：取上一窗的真实边界（裁定 22⑤：它就是行号），写死条数会随载体失真 */
+const pagedFromLine =
+  (coldOutline.payload as { structure: { next_outline_from_line: number | null } }).structure.next_outline_from_line ??
+  1;
 
 const bench = new Bench({ time: 500, warmupTime: 100 });
 
@@ -54,23 +55,31 @@ bench
     await handleOutline({ path: STRUCTURED, session_id: sid }, sessions);
   })
   .add("outline_paged_hot", async () => {
-        // 翻页点取"上一窗的真实边界"，而不是写死条数（载体一变写死的数就失真）
-    await handleOutline({ path: STRUCTURED, session_id: sid, outline_offset: pagedOffset }, sessions);
+    await handleOutline({ path: STRUCTURED, session_id: sid, outline_from_line: pagedFromLine }, sessions);
   })
   .add("outline_degraded_hot", async () => {
     await handleOutline({ path: PROSE, session_id: proseSid }, sessions);
   })
   .add("section_full_hot", async () => {
-    await handleSection({ line: target.line_range[0], document_id: coldOutline.document_id!, session_id: sid }, sessions);
+    await handleSection(
+      { line: target.line_range[0], document_id: coldOutline.document_id!, session_id: sid },
+      sessions,
+    );
   })
   .add("section_chunk_hot", async () => {
-    await handleSection({ line: proseEntry.line_range[0], document_id: coldProse.document_id!, session_id: proseSid }, sessions);
+    await handleSection(
+      { line: proseEntry.line_range[0], document_id: coldProse.document_id!, session_id: proseSid },
+      sessions,
+    );
   });
 
 await bench.run();
 
 if (process.argv.includes("--json")) {
-  const out: Record<string, { mean_ms: number; p75_ms: number; p99_ms: number; hz: number; rme_pct: number; samples: number }> = {};
+  const out: Record<
+    string,
+    { mean_ms: number; p75_ms: number; p99_ms: number; hz: number; rme_pct: number; samples: number }
+  > = {};
   for (const t of bench.tasks) {
     const r = t.result;
     if (!r) throw new Error(`任务 ${t.name} 无结果：tinybench 未跑成`);

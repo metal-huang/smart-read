@@ -60,14 +60,17 @@ export function sectionOffsetHint(line: number, documentId: string, offset: numb
   return `smart_read_section(line=${line}, document_id=${q(documentId)}, content_offset=${offset})`;
 }
 
-/** 大纲截断时的续读示例（PRD §3.2：大纲截断必须含 outline_offset 续读示例） */
-export function outlineOffsetHint(path: string, offset: number): string {
-  return `smart_read_outline(path=${q(path)}, outline_offset=${offset})`;
+/**
+ * 大纲截断时的续读示例（PRD §3.2：大纲截断必须含续读示例）。
+ * 游标就是源文件行号、从 1 数（裁定 22⑤），与下钻入口同一个坐标系，调用方不必换算。
+ */
+export function outlineFromLineHint(path: string, fromLine: number): string {
+  return `smart_read_outline(path=${q(path)}, outline_from_line=${fromLine})`;
 }
 
 /** 折叠可逆是裁定 3 接受误折叠风险的前提，必须把展开路径显式告诉 Agent */
 export function unfoldHint(): string {
-  return "深层已折叠：取目录里该行尾注 {起-止 …} 的起始行，用 smart_read_section(line=<起始行>, document_id='<本次响应的 document_id>', depth=1) 展开一层，或带 outline_offset 续读大纲";
+  return "深层已折叠：取目录里该行尾注 {起-止 …} 的起始行，用 smart_read_section(line=<起始行>, document_id='<本次响应的 document_id>', depth=1) 展开一层，或带 outline_from_line=<下一窗首行的起始行> 续读大纲";
 }
 
 /** 还不知道行号时的用法提示（status 用）：入口是"行号 + 文档号"成对，占位符照抄即失败 */

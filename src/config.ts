@@ -32,10 +32,20 @@ export const CONFIG = {
   /** 解析缓存独立字节预算（与 TTL 并用：TTL 管生命周期，字节闸管并发体量） */
   parseCacheByteBudget: 64 * 1024 * 1024,
   /**
-   * 大纲首窗预算（启发式 token 单位，与信封 token_estimate 同口径）。
-   * 取值理由与校准过程见 IMPL M2.5 B 组；刻意小于 sectionTokenBudget——大纲是地图不是领土。
+   * 大纲窗口主闸（裁定 22，2026-09-23）：**整次响应的字节数**上限，用 `Buffer.byteLength` 精确算。
+   * 对表依据是"单次工具结果进上下文约 1 万 token"，两家独立实现都用 4 字节 ≈ 1 token 折算
+   * ⇒ 1 万 token ≈ 40 KB。选字节而不选 token 是因为字节精确可数，token 只能估——
+   * 这正是本裁定要绕开的"载体换了、同一把尺子低估 1.8 倍"的病根。
    */
-  overviewTokenBudget: 2000,
+  outlineWindowMaxBytes: 40_960,
+  /**
+   * 大纲窗口次闸（裁定 22）：目录文本的**物理行**数上限。开关打开时一节占两行就算两行的额度——
+   * 对表依据"读文件 2000 行"数的也是物理行。两闸先到先停。
+   * 折叠线（`outlineSkeletonEntryThreshold`）先于双闸发生，所以这条只对几千节量级的文档才会咬。
+   */
+  outlineWindowMaxLines: 2_000,
+  /** 大纲单行限长（裁定 22⑥）：超出即截标题并加后缀，尾注保留。D1 逐字保真唯一的例外 */
+  outlineLineMaxChars: 2_000,
   /**
    * "大目录先给骨架"的门槛（2026-09-22 裁定）：条目数超它，大纲默认只呈现前两层轮廓。
    * 动机不是省 token 而是换视角——1040 条的目录按首窗 13 条算要翻 86 趟，Agent 看到的
@@ -45,10 +55,18 @@ export const CONFIG = {
   outlineSkeletonEntryThreshold: 80,
   /** 结构质量落入"稀疏档"时，大纲只呈现前 N 层嵌套（更深层以 children_count 汇总，裁定 3） */
   outlineFoldKeepLevels: 2,
-  overviewPreviewChars: 80,
-  /** 紧凑档（compact）下叶子节点 preview 的字符上限（裁定 12②：preview 随节点密度缩水） */
-  compactPreviewChars: 30,
-  /** 大纲满配成本 ÷ 全文 token 超此比例 → 降为 compact 档（裁定 12③：wide 型"结构好但导航贵"也须瘦身） */
+  /**
+   * 正文首行进目录的开关（裁定 21，2026-09-22 判、2026-09-24 补③④⑤）：默认关 = 一行只有标题 + 尾注。
+   * 留着不删是为了以后能做对比测试：同一份文档带/不带每节开头那句话，读的人选节准不准
+   * （DESIGN §8.1 缺的那类判据，M4 评测台现成的自变量）。
+   */
+  outlineFirstLineEnabled: false,
+  /** 追加那句取正文首行前 N 字，超出加省略号；截断放在渲染处，索引期存整句（裁定 21 细节①） */
+  outlineFirstLineChars: 40,
+  /**
+   * 大纲满配成本 ÷ 全文 token 超此比例 → 降为 compact 档（裁定 12③：wide 型"结构好但导航贵"也须瘦身）。
+   * 2026-09-24 起它瘦的对象是裁定 21 追加的正文首行，故**只在开关打开时可达**（2026-09-24 补判③）。
+   */
   outlineCompactOverheadRatio: 0.5,
   /** 表格型负载达到此行数改行式 CSV 编码，以下保持 JSON（裁定 12④） */
   rowTableMinRows: 20,

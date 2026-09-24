@@ -1,16 +1,16 @@
 /** 降级等级（PRD §4.1） */
 export type Mode = "structured" | "degraded_summary" | "degraded_chunks" | "plain_text";
 /** 四个语义化工具名（PRD §3.1；AGENTS.md §2.1 禁止增删） */
-export type ToolName =
-  | "smart_read_outline"
-  | "smart_read_section"
-  | "smart_read_search"
-  | "smart_read_status";
+export type ToolName = "smart_read_outline" | "smart_read_section" | "smart_read_search" | "smart_read_status";
 
 /** smart_read_outline 入参（PRD §3.1.1） */
 export interface OutlineArgs {
   path: string;
-  outline_offset?: number;
+  /**
+   * 续读游标（裁定 22⑤）：**就是源文件行号、从 1 数**，语义为"从这一行开始给目录"。
+   * 取消"序位"这个概念后，下钻入口与翻页游标是同一个坐标系，调用方不必在两数之间换算。
+   */
+  outline_from_line?: number;
   session_id?: string;
 }
 
@@ -60,7 +60,10 @@ export interface SectionNode {
   level: number;
   lineRange: [number, number];
   tokenEstimate: number;
+  /** 正文首行整句（裁定 21 追加行的取材，索引期不截断，截 40 字在渲染处） */
   preview: string;
+  /** `preview` 那句在源文件里的行号：追加行末尾的 `{N}` 用它，与整节 lineRange 各管各的 */
+  previewLine: number;
   children: SectionNode[];
 }
 
@@ -95,7 +98,10 @@ export interface OutlineEntry {
   level: number;
   line_range: [number, number];
   token_estimate: number;
+  /** 正文首行：开关关 / 有子节 / compact 瘦身时为空前哨；渲染时按字符上限截断 */
   summary_preview: string;
+  /** `summary_preview` 那句自己的行号（裁定 21 补④：追加行末尾报它，不报整节范围） */
+  preview_line: number;
   children_count: number;
 }
 

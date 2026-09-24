@@ -2,12 +2,20 @@
  * 大纲呈现与翻页（设计 M2.5 §4.2；裁定 7 确定性翻页、裁定 11 先折叠后截窗、裁定 3 折叠由评分驱动，
  * 另加规模触发面：目录大到翻不完时先给前两层骨架，2026-09-22 裁定）。
  *
- * 管线固定为两段：`render(评分, 标题树) → 呈现序列` → `paginate(序列, 预算, 偏移)`。
+ * 管线固定为两段：`render(评分, 标题树) → 呈现序列` → `paginate(序列, 双闸, 起始行)`。
  * 呈现序列是**文档序前序遍历的扁平条目列表**，层级由 `level` 显式表达而非嵌套 children——
  * 嵌套结构切窗会出现"父在窗外、子无归属"的不可表达情形，扁平切片则让
- * 「各窗拼接 = 完整呈现序列」成为平凡事实，`outline_offset` 即序列序位（裁定 12⑤ 同一定义）。
- * **对外载体是 Markdown 目录行**（裁定 20，见 `outlineLine`）：内部模型仍带 `level` 与正文首行，
- * 但两者都不出网——层级由标题原文自带的井号表达，正文首行按裁定不进目录。
+ * 「各窗拼接 = 完整呈现序列」成为平凡事实。
+ *
+ * **对外载体是 Markdown 目录行**（裁定 20，见 `outlineLine`）：层级由标题原文自带的井号表达。
+ * 开关（裁定 21）打开时，叶子节在目录行之后**另起一行**给该节正文首行前 40 字，
+ * 行末带**那句话自己的行号**（与标题行尾注的整节范围各管各的，2026-09-24 补判④）。
+ *
+ * 截窗按裁定 22 的两道闸、先到先停：主闸是字节（`Buffer.byteLength` 精确算，折算估算不再参与封顶），
+ * 次闸是目录文本的**物理行**数（开关打开时一节占两行就算两行的额度）。翻页游标
+ * `outline_from_line` **就是源文件行号、从 1 数**（裁定 22⑤：「序位」这个概念已取消，
+ * 下钻入口与翻页游标因此是同一个坐标系）。
+ *
  * 折叠是纯变换（同输入同序列、不改文档、不引入状态），且**只改默认呈现、不移除访问路径**：
  * 被折叠的深层靠父节点的 `children_count` 表意，展开路径 = `smart_read_section(被折叠行的行号, depth=1)`。
  */
@@ -21,7 +29,16 @@ export type { OutlineEntry, Presentation, RenderedOutline } from "../types.js";
 export interface OutlineWindow {
   entries: OutlineEntry[];
   truncated: boolean;
-  next_outline_offset: number | null;
+  /** 下一窗第一条的起始行（源文件行号，1 基）；null = 已到序列末尾 */
+  next_outline_from_line: number | null;
+  /** 还差多少条没给（裁定 22③：怕丢尾巴用数字解决，不学"保头保尾丢中间"） */
+  remaining_entries: number;
+}
+
+/** 双闸预算。字节闸由调用方从主闸里扣掉信封其余开销后传入，见 router 的"回校一次" */
+export interface OutlineLimits {
+  maxBytes: number;
+  maxLines: number;
 }
 
 function toEntry(node: IndexedNode): OutlineEntry {
@@ -32,49 +49,70 @@ function toEntry(node: IndexedNode): OutlineEntry {
     line_range: node.lineRange,
     token_estimate: node.tokenEstimate,
     summary_preview: node.preview,
+    preview_line: node.previewLine,
     children_count: node.children.length,
   };
 }
 
 /**
- * 折叠 + 档位 + preview 策略，产出呈现序列。
- * @param degraded 降级模式的段落组列表本身就是平铺形态（设计 §5.2-5）
- * @param totalTokens 全文精确 token，用于判断"导航是否比正文还贵"（裁定 12③）
+ * 折叠线：两个触发面——①评分落入稀疏档（裁定 3，结构不可信就别全铺开）；②目录大到翻不完
+ * （2026-09-22 裁定"先给骨架"）。两者复用同一条线：骨架层数不该由缺陷种类决定。
+ * @returns 保留层数（嵌套深度，根为 1）；null = 不折叠
  */
-export function renderOutline(
-  roots: IndexedNode[],
-  score: StructureScore | undefined,
-  degraded: boolean,
-  totalTokens: number,
-): RenderedOutline {
-  const totalEntries = countNodes(roots);
-  // 折叠的两个触发面：①评分落入稀疏档（裁定 3，结构不可信就别全铺开）；②目录大到翻不完（2026-09-22 裁定"先给骨架"）。
-  // 两者复用同一条折叠线：骨架层数不该由缺陷种类决定。
+function foldLine(score: StructureScore | undefined, totalEntries: number, degraded: boolean): number | null {
+  if (degraded) return null; // 降级模式本就是平铺段落组，折无可折
   const sparse = score !== undefined && score.score < CONFIG.strategyHintThresholds[0];
   const huge = totalEntries > CONFIG.outlineSkeletonEntryThreshold;
-  const keepLevels = !degraded && (sparse || huge) ? CONFIG.outlineFoldKeepLevels : null;
+  return sparse || huge ? CONFIG.outlineFoldKeepLevels : null;
+}
 
-  const full: OutlineEntry[] = [];
+/** 文档序前序遍历的扁平序列；超过折叠线的子树整棵不呈现，由父节点 `children_count` 表意 */
+function flatten(roots: IndexedNode[], keepLevels: number | null): OutlineEntry[] {
+  const out: OutlineEntry[] = [];
   const walk = (nodes: IndexedNode[], depth: number): void => {
     for (const node of nodes) {
-      if (keepLevels !== null && depth > keepLevels) return; // 整棵子树不呈现，由父节点 children_count 表意
-      full.push(toEntry(node));
+      if (keepLevels !== null && depth > keepLevels) return;
+      out.push(toEntry(node));
       walk(node.children, depth + 1);
     }
   };
   walk(roots, 1);
+  return out;
+}
 
+/**
+ * 折叠 + 档位 + 正文首行开关，产出呈现序列。
+ * @param totalTokens 全文折算 token，用于判断"导航是否比正文还贵"（裁定 12③）
+ * @param present.degraded 降级模式的段落组列表本身就是平铺形态（设计 §5.2-5）
+ * @param present.firstLineInToc 裁定 21 的开关：真源在 config，由调用方传入以便两态都能测
+ */
+export function renderOutline(
+  roots: IndexedNode[],
+  score: StructureScore | undefined,
+  totalTokens: number,
+  present: { degraded: boolean; firstLineInToc: boolean },
+): RenderedOutline {
+  const { degraded, firstLineInToc: firstLineOn } = present;
+  const totalEntries = countNodes(roots);
+  const keepLevels = foldLine(score, totalEntries, degraded);
+  const full = flatten(roots, keepLevels);
   const folded = keepLevels !== null && full.length < totalEntries;
   // compact 档由密度触发，与评分无关：wide 型"结构好但导航贵"（评分 1.0 却要为 13 字符正文背 2158 token）
-  // 也必须瘦身。判据用满配成本，否则降档后自我豁免。
-  const fullCost = full.reduce((sum, e) => sum + lineCost(e), 0);
-  const compact = !degraded && !folded && totalTokens > 0 && fullCost > totalTokens * CONFIG.outlineCompactOverheadRatio;
+  // 也必须瘦身。判据用**满配成本**（含每节那句正文首行），否则降档后成本变低会自我豁免。
+  // 开关关时它瘦的那句话根本不出网，还报 compact 就是假话 ⇒ 该档只在开态可达（2026-09-24 补判③）
+  const fullCost = full.reduce((sum, e) => sum + estimateTokens(outlineBlock(e).join("\n")), 0);
+  const compact =
+    firstLineOn &&
+    !degraded &&
+    !folded &&
+    totalTokens > 0 &&
+    fullCost > totalTokens * CONFIG.outlineCompactOverheadRatio;
   const form: Presentation["form"] = degraded || folded ? "flattened" : compact ? "compact" : "tree";
-  const previewCap = compact ? CONFIG.compactPreviewChars : CONFIG.overviewPreviewChars;
   const entries = full.map((e) => ({
     ...e,
-    // 内部节点的 preview 无导航价值（子节标题本身就是线索），一律不给（裁定 12②）
-    summary_preview: e.children_count > 0 ? "" : e.summary_preview.slice(0, previewCap),
+    // 只有叶子节给那句话：有子节的节其首行往往就是第一个子节的标题，重复且无导航价值（裁定 12②沿用）；
+    // compact 档把它整句收掉——那是这一档如今唯一可瘦之物（裁定 12③）
+    summary_preview: firstLineOn && !compact && e.children_count === 0 ? e.summary_preview : "",
   }));
 
   return {
@@ -94,40 +132,97 @@ function compactTokens(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(n);
 }
 
+/** 按码位取前 n 个字符（标题与正文首行都可能含 emoji 代理对，不按 UTF-16 码元切半） */
+function takeChars(text: string, n: number): string {
+  const chars = Array.from(text);
+  return chars.length > n ? chars.slice(0, n).join("") : text;
+}
+
+/** 裁定 22⑥ 的截断标记：砍了要看得见，后缀里的数字就是闸值本身 */
+const LINE_TRUNC_MARK = `...(超 ${CONFIG.outlineLineMaxChars} 字符已截)`;
+
 /**
  * 大纲行的对外载体（裁定 20）：`标题原文 {起-止 子节数 规模}`。
  * **井号来自原文**——D1 逐字保真之后 `title` 本身就含源文件的 `#`，此处不再按 level 合成，
  * 于是层级列整列免掉，且这一行逐字等于源文件那一行（setext 标题因此不带井号，按裁定不补）。
+ * 单行限长（裁定 22⑥）：标题超 `outlineLineMaxChars` 才动手——**2000 字符以内仍逐字**，只砍超出的部分，
+ * 且砍了要看得见（后缀自带闸值）。尾注永远完整：里面装着这一节的入口，砍它等于把门一起拆了。
+ * 这是 D1 逐字保真唯一的例外（整行因此最多比闸值多出"标记 + 尾注"那几十字符）。
  */
 export function outlineLine(entry: OutlineEntry): string {
   const [start, end] = entry.line_range;
-  return `${entry.title} {${start}-${end} ${entry.children_count} ${compactTokens(entry.token_estimate)}}`;
+  const note = ` {${start}-${end} ${entry.children_count} ${compactTokens(entry.token_estimate)}}`;
+  const chars = Array.from(entry.title);
+  if (chars.length <= CONFIG.outlineLineMaxChars) return entry.title + note;
+  return `${chars.slice(0, CONFIG.outlineLineMaxChars).join("")}${LINE_TRUNC_MARK}${note}`;
 }
 
-/** 本窗的目录文本（一行一条，文档序） */
+/** 开关打开时追加的那一行：`- 正文首行前 40 字… {那句话自己的行号}`（裁定 21 细节①② + 补判④） */
+function firstLineRow(entry: OutlineEntry): string {
+  const text = takeChars(entry.summary_preview, CONFIG.outlineFirstLineChars);
+  const clipped = Array.from(entry.summary_preview).length > CONFIG.outlineFirstLineChars ? `${text}…` : text;
+  return `- ${clipped} {${entry.preview_line}}`;
+}
+
+/** 一个条目渲染出的物理行：标题行；开关开态且该条给了正文首行时再多一行 */
+function outlineBlock(entry: OutlineEntry): string[] {
+  const line = outlineLine(entry);
+  return entry.summary_preview.length > 0 ? [line, firstLineRow(entry)] : [line];
+}
+
+/** 本窗的目录文本（文档序；开关关时一行一条，开态下叶子节占两行） */
 export function renderOutlineLines(entries: OutlineEntry[]): string {
-  return entries.map(outlineLine).join("\n");
+  return entries.flatMap(outlineBlock).join("\n");
 }
-
-/** 成本按渲染出的行估算（裁定 20 换了载体，口径随载体走），不得为此引入 BPE 编码（设计 §4.2-6） */
-const lineCost = (entry: OutlineEntry): number => estimateTokens(outlineLine(entry));
 
 /**
- * 序列上的确定性滑动窗口：按文档序累加，装不下的留给下一窗。
- * 首条无条件交付（`entries.length > 0` 时窗口至少 1 条），保证 offset 单调前进、续读不死锁。
+ * 一条目录块的字节与物理行数。字节按**渲染出的行**用 Buffer.byteLength 精确算（裁定 22 换口径，
+ * 折算估算从此只管信封的 token_estimate 与节级规模）。每行各多算一个换行字节，整窗保守多算 1 字节。
  */
-export function paginateOutline(entries: OutlineEntry[], budget: number, offset: number): OutlineWindow {
-  const start = Math.min(Math.max(0, Math.trunc(offset)), entries.length);
-  let used = 0;
+function blockFootprint(entry: OutlineEntry): { bytes: number; lines: number } {
+  const block = outlineBlock(entry);
+  return {
+    bytes: block.reduce((sum, line) => sum + Buffer.byteLength(line, "utf8") + 1, 0),
+    lines: block.length,
+  };
+}
+
+/**
+ * 序列上的确定性滑动窗口，两闸先到先停（裁定 22）。
+ * @param fromLine 续读游标 = **源文件行号**（1 基，裁定 22⑤）：从起始行 ≥ 它的第一条开始给，
+ *                 缺省即从头给。落在某节中间的行号会跳过该节（它印在更早的那行上），不回退重复交付。
+ * 首条无条件交付（序列非空时窗口至少 1 条），保证游标单调前进、续读不死锁。
+ */
+export function paginateOutline(
+  entries: OutlineEntry[],
+  fromLine: number | undefined,
+  limits: OutlineLimits,
+): OutlineWindow {
+  let start = entries.length; // fromLine 越过所有起始行 ⇒ 空窗（router 报 notice，不报错）
+  for (let i = 0; i < entries.length; i++) {
+    if (fromLine === undefined || entries[i].line_range[0] >= fromLine) {
+      start = i;
+      break;
+    }
+  }
+  let bytes = 0;
+  let lines = 0;
   let end = start;
   while (end < entries.length) {
-    const cost = lineCost(entries[end]!);
-    if (end > start && used + cost > budget) break;
-    used += cost;
+    const cost = blockFootprint(entries[end]);
+    const over = bytes + cost.bytes > limits.maxBytes || lines + cost.lines > limits.maxLines;
+    if (end > start && over) break;
+    bytes += cost.bytes;
+    lines += cost.lines;
     end++;
   }
   const truncated = end < entries.length;
-  return { entries: entries.slice(start, end), truncated, next_outline_offset: truncated ? end : null };
+  return {
+    entries: entries.slice(start, end),
+    truncated,
+    next_outline_from_line: truncated ? entries[end].line_range[0] : null,
+    remaining_entries: entries.length - end,
+  };
 }
 
 function countNodes(nodes: IndexedNode[]): number {

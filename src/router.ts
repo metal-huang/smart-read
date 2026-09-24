@@ -12,7 +12,7 @@ import {
   makeEnvelope,
   outlineHint,
   outlineHints,
-  outlineOffsetHint,
+  outlineFromLineHint,
   searchHint,
   sectionHint,
   sectionOffsetHint,
@@ -25,7 +25,13 @@ import { parseCacheKey, parsedWeight } from "./session/parseCache.js";
 import { parseStructure } from "./pipeline/structureParser.js";
 import { detect } from "./pipeline/formatDetector.js";
 import { buildLineStarts, indexSections } from "./pipeline/sectionIndexer.js";
-import { paginateOutline, renderOutline, renderOutlineLines } from "./pipeline/outlineRender.js";
+import {
+  paginateOutline,
+  renderOutline,
+  renderOutlineLines,
+  type OutlineLimits,
+  type OutlineWindow,
+} from "./pipeline/outlineRender.js";
 import { scoreStructure } from "./pipeline/structureScorer.js";
 import { readSection } from "./pipeline/sectionReader.js";
 import { estimateTokens } from "./tokenEstimator.js";
@@ -115,8 +121,12 @@ function unresolvedFailure(
   const hintPath = opts.focusPath ?? documents[0]?.path ?? "<markdown 文件路径>";
   const hints =
     documents.length > 0
-      ? [outlineHint(hintPath), `smart_read_${tool === "smart_read_search" ? "search" : "section"}(..., path='<上列某文档>')`]
-      : [outlineHint(hintPath)];  return makeEnvelope({
+      ? [
+          outlineHint(hintPath),
+          `smart_read_${tool === "smart_read_search" ? "search" : "section"}(..., path='<上列某文档>')`,
+        ]
+      : [outlineHint(hintPath)];
+  return makeEnvelope({
     tool,
     sessionId: session.id,
     documentId: opts.documentId,
@@ -127,12 +137,16 @@ function unresolvedFailure(
   });
 }
 
-type Loaded =
-  | { ok: true; doc: DocState; changed: boolean; cacheHit: boolean }
-  | { ok: false; envelope: Envelope };
+type Loaded = { ok: true; doc: DocState; changed: boolean; cacheHit: boolean } | { ok: false; envelope: Envelope };
 
 /** 解析一份文档 → 进程级共享的解析产物（设计 §3.2-2：全文 BPE 只在这里付一次） */
-function buildParsedDoc(absPath: string, documentId: string, mtimeMs: number, sizeBytes: number, source: string): ParsedDoc {
+function buildParsedDoc(
+  absPath: string,
+  documentId: string,
+  mtimeMs: number,
+  sizeBytes: number,
+  source: string,
+): ParsedDoc {
   const empty = source.trim().length === 0;
   const parse = parseStructure(source);
   const totalTokens = estimateTokens(source);
@@ -156,7 +170,11 @@ function buildParsedDoc(absPath: string, documentId: string, mtimeMs: number, si
     frontmatter: parse.frontmatter,
     frontmatterRaw: parse.frontmatterRaw,
     // 折叠后的呈现序列随文档版本缓存：翻页请求因此只付窗口成本（设计 §4.2-6）
-    outline: renderOutline(indexed.roots, score, mode === "degraded_summary", totalTokens),
+    // 呈现序列随文档缓存：开关（裁定 21）取的是进程启动时读定的 config，故缓存不会跨开关串味
+    outline: renderOutline(indexed.roots, score, totalTokens, {
+      degraded: mode === "degraded_summary",
+      firstLineInToc: CONFIG.outlineFirstLineEnabled,
+    }),
     weightBytes: parsedWeight(source.length, indexed.index.size),
     lastAccess: Date.now(),
   };
@@ -190,7 +208,9 @@ async function loadDocByPath(
   } catch {
     return {
       ok: false,
-      envelope: businessFailure(tool, session, `文件不存在或不可访问: ${absPath}`, [outlineHint("<markdown 文件路径>")]),
+      envelope: businessFailure(tool, session, `文件不存在或不可访问: ${absPath}`, [
+        outlineHint("<markdown 文件路径>"),
+      ]),
     };
   }
   // G2 大小上限：用 stat 的字节数判定，超限**不读入内存**
@@ -222,14 +242,26 @@ async function loadDocByPath(
     try {
       bytes = await readFile(absPath);
     } catch {
-      return { ok: false, envelope: businessFailure(tool, session, `文件读取失败: ${absPath}`, [outlineHint(absPath)]) };
+      return {
+        ok: false,
+        envelope: businessFailure(tool, session, `文件读取失败: ${absPath}`, [outlineHint(absPath)]),
+      };
     }
     // G1 魔数嗅探 + BOM 剥离（BOM 留着会让首行标题变成 "\uFEFF# 标题"，D 组保真与文档头识别一起破）
     const sniffed = detect(absPath, bytes);
     if (!sniffed.ok) {
-      return { ok: false, envelope: businessFailure(tool, session, sniffed.reason, [outlineHint("<markdown 文件路径>")]) };
+      return {
+        ok: false,
+        envelope: businessFailure(tool, session, sniffed.reason, [outlineHint("<markdown 文件路径>")]),
+      };
     }
-    parsed = buildParsedDoc(absPath, documentId, statResult.mtimeMs, statResult.size, bytes.toString("utf8").replace(/^\uFEFF/, ""));
+    parsed = buildParsedDoc(
+      absPath,
+      documentId,
+      statResult.mtimeMs,
+      statResult.size,
+      bytes.toString("utf8").replace(/^\uFEFF/, ""),
+    );
     sessions.parseCache.put(cacheKey, parsed);
   }
 
@@ -278,7 +310,11 @@ async function resolveTarget(
   if (!focus) {
     return {
       ok: false,
-      envelope: unresolvedFailure(tool, session, "会话尚无焦点文档，请先调用 smart_read_outline 打开文档，或本次请求带上 path"),
+      envelope: unresolvedFailure(
+        tool,
+        session,
+        "会话尚无焦点文档，请先调用 smart_read_outline 打开文档，或本次请求带上 path",
+      ),
     };
   }
   const loaded = await loadDocByPath(session, sessions, focus.parsed.absPath, tool);
@@ -296,7 +332,9 @@ async function resolveTarget(
  * 挑出的单行键值 / 整段原文 / **被切掉的字符数**。封顶各记各账，互不挤占；
  * 超限不许静默切——只报"是否截断"不算可见，丢失量必须自己站在字段里。
  */
-function frontmatterField(p: ParsedDoc): { fields: Record<string, unknown>; raw?: string; raw_omitted_chars: number } | undefined {
+function frontmatterField(
+  p: ParsedDoc,
+): { fields: Record<string, unknown>; raw?: string; raw_omitted_chars: number } | undefined {
   const raw = p.frontmatterRaw;
   if (!p.frontmatter && !raw) return undefined;
   let given = raw;
@@ -321,19 +359,46 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
   const loaded = await loadDocByPath(session, sessions, args.path, "smart_read_outline");
   if (!loaded.ok) return withSessionNotice(loaded.envelope, staleSession);
   const { doc, changed, cacheHit } = loaded;
-  const p = doc.parsed;
 
-  const degraded = p.mode === "degraded_summary";
   // 管线顺序钉死：先按评分折叠出呈现序列（已随文档缓存），再在序列上截窗（裁定 11）
-  const rendered = p.outline;
-  const offset = args.outline_offset ?? 0;
-  const window = paginateOutline(rendered.entries, CONFIG.overviewTokenBudget, offset);
-  const beyondEnd = rendered.entries.length > 0 && offset >= rendered.entries.length;
+  const limits: OutlineLimits = { maxBytes: CONFIG.outlineWindowMaxBytes, maxLines: CONFIG.outlineWindowMaxLines };
+  const build = (window: OutlineWindow) =>
+    outlineEnvelope({ doc, session, changed, cacheHit, window, fromLine: args.outline_from_line });
+  const first = paginateOutline(doc.parsed.outline.entries, args.outline_from_line, limits);
+  const firstEnvelope = build(first);
+  // 主闸量的是**整次响应**的字节（裁定 22），而信封其余部分（名片原文、评分、指南、hint）不随窗口变：
+  // 撞闸时把这部分真实开销从字节闸里扣掉、重装一次。第二次 paginate 只会更少不会更多，故无需迭代。
+  const firstBytes = Buffer.byteLength(JSON.stringify(firstEnvelope), "utf8");
+  if (firstBytes <= limits.maxBytes) return withSessionNotice(firstEnvelope, staleSession);
+  const reserve = firstBytes - Buffer.byteLength(renderOutlineLines(first.entries), "utf8");
+  const second = paginateOutline(doc.parsed.outline.entries, args.outline_from_line, {
+    ...limits,
+    maxBytes: limits.maxBytes - reserve,
+  });
+  return withSessionNotice(build(second), staleSession);
+}
 
+/** 大纲响应的组装。撞过字节闸的响应会走两次（handleOutline 的回校），所以它必须是无副作用的纯函数 */
+interface OutlineResponseInput {
+  doc: DocState;
+  session: Session;
+  changed: boolean;
+  cacheHit: boolean;
+  window: OutlineWindow;
+  fromLine?: number;
+}
+
+function outlineEnvelope({ doc, session, changed, cacheHit, window, fromLine }: OutlineResponseInput): Envelope {
+  const p = doc.parsed;
+  const rendered = p.outline;
+  const degraded = p.mode === "degraded_summary";
   const totalSections = rendered.totalEntries;
   const totalTokens = p.totalTokens;
   const pagingNote = window.truncated
-    ? `本窗只含第 ${offset + 1}–${(window.next_outline_offset ?? 0)} 条（呈现序列共 ${rendered.entries.length} 条、全文 ${totalSections} 节），续读用 ${outlineOffsetHint(p.absPath, window.next_outline_offset ?? 0)}。`
+    ? `本窗之后还差 ${window.remaining_entries} 条目录（呈现序列共 ${rendered.entries.length} 条、全文 ${totalSections} 节），续读用 ${outlineFromLineHint(
+        p.absPath,
+        window.next_outline_from_line ?? 1,
+      )}。`
     : "";
 
   const payload = {
@@ -349,7 +414,9 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
       total_sections: totalSections,
       max_depth: maxTreeDepth(p.roots),
       truncated: window.truncated,
-      next_outline_offset: window.next_outline_offset,
+      // 裁定 22⑤：游标与下钻入口同一个坐标系——都是源文件行号，从 1 数
+      next_outline_from_line: window.next_outline_from_line,
+      remaining_entries: window.remaining_entries,
       presentation: rendered.presentation,
       // 裁定 20：大纲的对外载体是 Markdown 目录行（一行一条，井号来自原文，尾注 {起-止 子节数 规模}）
       outline: renderOutlineLines(window.entries),
@@ -365,36 +432,40 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
   };
 
   const hints: string[] = [];
-  if (window.truncated && window.next_outline_offset !== null) {
-    hints.push(outlineOffsetHint(p.absPath, window.next_outline_offset));
+  if (window.truncated && window.next_outline_from_line !== null) {
+    hints.push(outlineFromLineHint(p.absPath, window.next_outline_from_line));
   }
-  hints.push(...(window.entries.length > 0 ? outlineHints(window.entries[0]!.line_range[0], doc.documentId) : [searchHint(), statusHint()]));
+  hints.push(
+    ...(window.entries.length > 0
+      ? outlineHints(window.entries[0].line_range[0], doc.documentId)
+      : [searchHint(), statusHint()]),
+  );
   if (rendered.presentation.folded_below_level !== null) hints.push(unfoldHint());
 
   const notices: string[] = [];
   if (changed) notices.push("文件已被修改，结构已重新解析");
-  if (beyondEnd) notices.push(`outline_offset=${offset} 超出呈现序列长度（共 ${rendered.entries.length} 条），本次无内容`);
+  if (fromLine !== undefined && rendered.entries.length > 0 && window.entries.length === 0) {
+    const lastLine = rendered.entries[rendered.entries.length - 1].line_range[0];
+    notices.push(`outline_from_line=${fromLine} 越过目录最后一条（起于第 ${lastLine} 行），本次无内容`);
+  }
   if (p.mode === "plain_text" && p.modeReason) notices.push(p.modeReason);
-  return withSessionNotice(
-    makeEnvelope({
-      tool: "smart_read_outline",
-      sessionId: session.id,
-      documentId: doc.documentId,
-      mode: p.mode,
-      modeReason: p.modeReason,
-      payload,
-      nextActionsHint: hints,
-      notices: notices.length > 0 ? notices : undefined,
-      cacheHit,
-    }),
-    staleSession,
-  );
+  return makeEnvelope({
+    tool: "smart_read_outline",
+    sessionId: session.id,
+    documentId: doc.documentId,
+    mode: p.mode,
+    modeReason: p.modeReason,
+    payload,
+    nextActionsHint: hints,
+    notices: notices.length > 0 ? notices : undefined,
+    cacheHit,
+  });
 }
 
 /** 行号 → 章节：落在哪一节就取哪一节，多层嵌套时取最深的那一节（裁定 20 的"锚点"语义） */
 function sectionAtLine(roots: IndexedNode[], line: number): IndexedNode | undefined {
   let best: IndexedNode | undefined;
-  let walk = (nodes: IndexedNode[]): void => {
+  const walk = (nodes: IndexedNode[]): void => {
     for (const node of nodes) {
       const [start, end] = node.lineRange;
       if (line >= start && line <= end) {
@@ -452,7 +523,7 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
   if (payload.truncated && payload.next_content_offset !== null) {
     hints = [sectionOffsetHint(node.lineRange[0], doc.documentId, payload.next_content_offset), searchHint()];
   } else if (node.children.length > 0) {
-    hints = [sectionHint(node.children[0]!.lineRange[0], doc.documentId), searchHint()];
+    hints = [sectionHint(node.children[0].lineRange[0], doc.documentId), searchHint()];
   } else {
     hints = [statusHint()];
   }

@@ -1,6 +1,7 @@
 /**
  * M2 集成测试（PRD AC-1 / AC-2 / AC-3 主项）：真实 outline/section/status 走完整 MCP 链路。
- * M2.5 第 0 步按裁定 9 走四语义工具，B 组起大纲受 overviewTokenBudget 封顶（翻页契约见 AC-1）。
+ * M2.5 第 0 步按裁定 9 走四语义工具；大纲窗口自裁定 22 起受「整次响应 40 KB / 目录 2000 行」双闸封顶，
+ * 游标就是源文件行号（翻页契约见 AC-1）。
  */
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -75,8 +76,7 @@ const section = (
   });
 const search = (client: Client, query: string, extra: Record<string, unknown> = {}) =>
   call(client, "smart_read_search", { query, ...extra });
-const status = (client: Client, extra: Record<string, unknown> = {}) =>
-  call(client, "smart_read_status", extra);
+const status = (client: Client, extra: Record<string, unknown> = {}) => call(client, "smart_read_status", extra);
 
 interface OutlinePayload {
   file_meta: {
@@ -93,7 +93,10 @@ interface OutlinePayload {
     total_sections: number;
     max_depth: number;
     truncated: boolean;
-    next_outline_offset: number | null;
+    /** 裁定 22⑤：续读游标就是源文件行号（1 基），与下钻入口同一坐标系 */
+    next_outline_from_line: number | null;
+    /** 裁定 22③：还差多少条没给——"怕丢尾巴"用数字解决，不砍中间 */
+    remaining_entries: number;
     presentation: { form: "tree" | "compact" | "flattened"; folded_below_level: number | null; encoding: string };
     /** 裁定 20：大纲载体是 Markdown 目录行文本（一行一条，尾注 {起-止 子节数 规模}） */
     outline: string;
@@ -108,9 +111,6 @@ const structureOf = (e: Envelope) => (e.payload as OutlinePayload).structure;
 const outline = (client: Client, path: string, extra: Record<string, unknown> = {}) =>
   call(client, "smart_read_outline", { path, ...extra });
 
-/** 单窗成本：直接量大纲载体本身（裁定 20 换了载体，口径随载体走） */
-const windowCost = (wire: string): number => estimateTokens(wire);
-
 /** 翻完整个呈现序列（B 组翻页契约的消费端），并留下首窗信息与版本凭据 */
 async function collectOutline(client: Client, path: string) {
   const firstEnvelope = await outline(client, path);
@@ -122,11 +122,15 @@ async function collectOutline(client: Client, path: string) {
   let windows = 1;
   while (structure.truncated) {
     if (++windows > 400) throw new Error("大纲翻页未收敛");
-    structure = structureOf(await outline(client, path, { session_id: session, outline_offset: structure.next_outline_offset! }));
+    structure = structureOf(
+      await outline(client, path, { session_id: session, outline_from_line: structure.next_outline_from_line! }),
+    );
     entries.push(...outlineEntries(structure));
   }
   return {
     firstEnvelope,
+    /** 主闸量的是整次响应的字节（裁定 22），不是大纲那块文本 */
+    firstBytes: Buffer.byteLength(JSON.stringify(firstEnvelope), "utf8"),
     session,
     /** 下钻把手的另一半：行号必须配这个文档号才生效（裁定 20） */
     documentId: firstEnvelope.document_id!,
@@ -147,9 +151,30 @@ const byTitle = (entries: readonly OutlineEntry[], needle: string): OutlineEntry
 
 // 伪随机词表拼句：每句内容随 seed 变化，避免 BPE 对重复文本高度压缩导致 token 数虚低
 const WORDS = [
-  "platform", "pipeline", "throughput", "latency", "partition", "replica", "consensus", "gateway",
-  "schema", "buffer", "throttle", "backfill", "checkpoint", "quorum", "segment", "compaction",
-  "shard", "routing", "overflow", "drain", "ingest", "enrich", "archive", "replay",
+  "platform",
+  "pipeline",
+  "throughput",
+  "latency",
+  "partition",
+  "replica",
+  "consensus",
+  "gateway",
+  "schema",
+  "buffer",
+  "throttle",
+  "backfill",
+  "checkpoint",
+  "quorum",
+  "segment",
+  "compaction",
+  "shard",
+  "routing",
+  "overflow",
+  "drain",
+  "ingest",
+  "enrich",
+  "archive",
+  "replay",
 ];
 function sentence(seed: number): string {
   const parts: string[] = [];
@@ -178,12 +203,11 @@ beforeAll(() => {
   writeFileSync(BIG_DOC, parts.join("\n"), "utf8");
 
   // §3.1.5 规则 1：两份文档含完全相同的标题路径 → section_id 字面量相同，唯一性是 (文档, id) 二元组
-  for (const [file, mark] of [["dup-a.md", "甲"], ["dup-b.md", "乙"]] as const) {
-    writeFileSync(
-      `${TMP}${file}`,
-      `# 共享标题\n\n${mark}的引言内容。\n\n## 同名小节\n\n${mark}的子节内容。\n`,
-      "utf8",
-    );
+  for (const [file, mark] of [
+    ["dup-a.md", "甲"],
+    ["dup-b.md", "乙"],
+  ] as const) {
+    writeFileSync(`${TMP}${file}`, `# 共享标题\n\n${mark}的引言内容。\n\n## 同名小节\n\n${mark}的子节内容。\n`, "utf8");
   }
 
   // 低分深树文档：八组互不相干的词表按段轮换（相邻段零共享词汇 → 衔接度≈0 → 评分入稀疏档），
@@ -219,14 +243,15 @@ beforeAll(() => {
   // 脏标题面：换 Markdown 载体后（裁定 20）逗号与引号不再有分隔语义，逐字往返是新的契约
   const hostile: string[] = ["# 脏标题合集\n"];
   for (let i = 0; i < 24; i++) {
-    const title = ['含,逗号', '含"双引号"', '含"引号"与,逗号混杂', `普通节${i}`][i % 4]!;
+    const title = ["含,逗号", '含"双引号"', '含"引号"与,逗号混杂', `普通节${i}`][i % 4]!;
     hostile.push(`## ${title}\n\n第 ${i} 节的内容说明。\n`);
   }
   writeFileSync(HOSTILE_DOC, hostile.join("\n"), "utf8");
 
-  // 翻页用例的载体：裁定 20 换了大纲载体后每条便宜近半，条目数要够多才仍需要翻页
+  // 翻页用例的载体：便宜载体 + 40 KB 主闸之下，条目数要够多才会撞闸（裁定 22 的三门槛叠加顺序是
+  // 先折叠成骨架、再套双闸，而这份两层目录折不动，只能靠条目数把窗口撑爆）
   const many: string[] = ["# 手册\n"];
-  for (let i = 0; i < 400; i++) many.push(`## 节${i}\n\n第 ${i} 节的正文。\n`);
+  for (let i = 0; i < 2500; i++) many.push(`## 节${i}\n\n第 ${i} 节的正文。\n`);
   writeFileSync(MANY_DOC, many.join("\n"), "utf8");
 
   // G 组（设计 §7.3）：曾经的越权读取面——非 Markdown、二进制伪装 .md、超限大小
@@ -234,17 +259,17 @@ beforeAll(() => {
   writeFileSync(`${TMP}secret.env`, "API_KEY=sk-should-never-be-read\n", "utf8");
   writeFileSync(`${TMP}report.pdf`, "%PDF-1.4\n%\xE2\xE3\xCF\xD3\nstream\n", "binary");
   writeFileSync(OVERSIZE_DOC, `# 超限文档\n\n${"正文内容若干。".repeat(400)}\n`, "utf8");
-  writeFileSync(`${TMP}bom.md`, `${BOM}# BOM 开头的标题
+  writeFileSync(
+    `${TMP}bom.md`,
+    `${BOM}# BOM 开头的标题
 
 正文。
-`, "utf8");
-
-  // 设计 §5.2：60 个中等段落的纯散文（段落数即根级块数，用于比对分组后的 chunk 数量级）
-  writeFileSync(
-    PROSE_DOC,
-    Array.from({ length: 60 }, (_, i) => paragraph(i * 5, 5)).join("\n\n"),
+`,
     "utf8",
   );
+
+  // 设计 §5.2：60 个中等段落的纯散文（段落数即根级块数，用于比对分组后的 chunk 数量级）
+  writeFileSync(PROSE_DOC, Array.from({ length: 60 }, (_, i) => paragraph(i * 5, 5)).join("\n\n"), "utf8");
 
   // 设计 §5.2-2 的续读闭环：一个自身超预算的巨型段落（单行、无内部空行）独占一组
   writeFileSync(
@@ -301,7 +326,11 @@ describe("AC-1 结构文档全流程", () => {
   it("depth=1 含一级子节直接内容、不含二级内容；子节 token_estimate 与实际内容一致（叶节点）", async () => {
     const { client } = await setup();
     const { session, entries, documentId } = await collectOutline(client, BIG_DOC);
-    const rs = await section(client, byTitle(entries, "数据管道"), { depth: 1, session_id: session, document_id: documentId });
+    const rs = await section(client, byTitle(entries, "数据管道"), {
+      depth: 1,
+      session_id: session,
+      document_id: documentId,
+    });
     const p = rs.payload as {
       content: string;
       children: Array<{ section_id: string; line: number; omitted: boolean }>;
@@ -329,7 +358,10 @@ describe("AC-1 结构文档全流程", () => {
     const node = byTitle(entries, "## 采集");
     // 同名节在两份章节下各有一份，用行号范围把子节点限定在这一节的区间内（行号即天然坐标）
     const childIds = entries.filter(
-      (n) => n.title.startsWith("### 采集方案") && n.line_range[0] > node.line_range[0] && n.line_range[1] <= node.line_range[1],
+      (n) =>
+        n.title.startsWith("### 采集方案") &&
+        n.line_range[0] > node.line_range[0] &&
+        n.line_range[1] <= node.line_range[1],
     );
     expect(childIds.length).toBe(node.children_count);
     const rs = await section(client, node, { depth: 1, session_id: session, document_id: documentId });
@@ -385,36 +417,52 @@ describe("AC-1 结构文档全流程", () => {
   });
 });
 
-describe("AC-1 附：大纲预算与翻页（M2.5 B 组，裁定 7/11）", () => {
-  it("首窗成本 ≤ overviewTokenBudget，超预算时 truncated + next_outline_offset 且可续读", async () => {
+describe("AC-1 附：大纲双闸与翻页（M2.5 B 组裁定 7/11 + 裁定 22）", () => {
+  it("首窗「整次响应 ≤ 40 KB 且目录 ≤ 2000 行」，超闸时 truncated + next_outline_from_line 且可续读", async () => {
     const { client } = await setup();
-    const { firstWire, firstTruncated, entries } = await collectOutline(client, MANY_DOC);
-    expect(entries.length).toBeGreaterThan(firstWire.split("\n").length); // 本文档必须真的需要翻页
+    const { firstEnvelope, firstBytes, firstWire, firstTruncated, entries } = await collectOutline(client, MANY_DOC);
+    const st = structureOf(firstEnvelope);
+    expect(entries.length).toBeGreaterThan(outlineEntries(st).length); // 本文档必须真的需要翻页
     expect(firstTruncated).toBe(true);
-    expect(windowCost(firstWire)).toBeLessThanOrEqual(CONFIG.overviewTokenBudget);
+    // 主闸量的是整次响应（含信封、评分、指南），不是大纲那块文本——把它排除在闸外等于白送
+    expect(firstBytes).toBeLessThanOrEqual(CONFIG.outlineWindowMaxBytes);
+    expect(firstWire.split("\n").length).toBeLessThanOrEqual(CONFIG.outlineWindowMaxLines);
+    expect(st.next_outline_from_line).toBeGreaterThan(1); // 游标就是行号，从 1 数（第 0 行不存在）
+    expect(st.remaining_entries).toBe(entries.length - outlineEntries(st).length);
   });
 
-  it("各窗拼接 = 完整呈现序列（不重、不漏、不错序）", async () => {
+  it("各窗拼接 = 完整呈现序列（不重、不漏、不错序），且每窗都如实报还差几条", async () => {
     const { client } = await setup();
     const { session, entries, windows } = await collectOutline(client, MANY_DOC);
     const structure = structureOf(await outline(client, MANY_DOC, { session_id: session }));
     expect(structure.total_sections).toBe(entries.length);
     expect(windows).toBeGreaterThan(1);
-    // 序位连续：第 i 条的序位就是 i，翻页偏移即此序位；行号范围是每条的天然主键
+    // 行号范围是每条的天然主键；游标与它同一坐标系，故"下一窗首条的起始行"必须严格等于回传值
     const spans = entries.map((e) => `${e.line_range[0]}-${e.line_range[1]}`);
     expect(new Set(spans).size).toBe(spans.length);
-    const second = structureOf(await outline(client, MANY_DOC, { session_id: session, outline_offset: 1 }));
+    const second = structureOf(
+      await outline(client, MANY_DOC, { session_id: session, outline_from_line: entries[1]!.line_range[0] }),
+    );
     expect(`${outlineEntries(second)[0]!.line_range.join("-")}`).toBe(spans[1]);
   });
 
-  it("大纲瘦身后，2 万 token 级文档一窗装得下（C 组经济化的直接效果）", async () => {
+  it("游标落在某节中间 → 从起始行不早于它的那一条接着给，不回退重复交付", async () => {
+    const { client } = await setup();
+    const { session, entries } = await collectOutline(client, BIG_DOC);
+    const mid = entries[1]!.line_range[0] + 1; // 第二条内部的某一行的行号：它的目录行印在更早那一行上
+    const st = structureOf(await outline(client, BIG_DOC, { session_id: session, outline_from_line: mid }));
+    expect(outlineEntries(st).map((e) => e.line_range[0])).toEqual(entries.slice(2).map((e) => e.line_range[0]));
+  });
+
+  it("大纲一窗装得下时不砍尾：remaining_entries=0 且 truncated=false（裁定 22③ 驳回「保头保尾丢中间」）", async () => {
     const { client } = await setup();
     const { entries, windows } = await collectOutline(client, BIG_DOC);
-    // 载体换成 Markdown 目录行（裁定 20）后成本大降，2 万 token 级文档更是远在一窗之内
+    // 载体换成 Markdown 目录行（裁定 20）+ 40 KB 主闸之后，2 万 token 级文档远在一窗之内
     expect(windows).toBe(1);
     const structure = structureOf(await outline(client, BIG_DOC));
     expect(structure.truncated).toBe(false);
-    expect(structure.next_outline_offset).toBeNull();
+    expect(structure.next_outline_from_line).toBeNull();
+    expect(structure.remaining_entries).toBe(0);
     expect(entries).toHaveLength(structure.total_sections);
   });
 
@@ -427,15 +475,18 @@ describe("AC-1 附：大纲预算与翻页（M2.5 B 组，裁定 7/11）", () =>
     expect(entries).toHaveLength(st.total_sections);
   });
 
-  it("outline_offset 超出序列长度 → 空窗 + notice，不报错、不丢已交付部分", async () => {
+  it("游标越过目录最后一条 → 空窗 + notice，不报错、不丢已交付部分", async () => {
     const { client } = await setup();
     const { session, entries } = await collectOutline(client, BIG_DOC);
-    const beyond = await outline(client, BIG_DOC, { session_id: session, outline_offset: entries.length + 5 });
+    const beyond = await outline(client, BIG_DOC, {
+      session_id: session,
+      outline_from_line: entries[entries.length - 1]!.line_range[0] + 500,
+    });
     const st = structureOf(beyond);
     expect(outlineEntries(st)).toHaveLength(0);
     expect(st.truncated).toBe(false);
-    expect(st.next_outline_offset).toBeNull();
-    expect(beyond.notices?.join()).toContain("超出呈现序列长度");
+    expect(st.next_outline_from_line).toBeNull();
+    expect(beyond.notices?.join()).toContain("越过目录最后一条");
   });
 
   it("低分文档默认折叠：只呈现前 N 层、节点保留 section_id + children_count，depth=1 可展开", async () => {
@@ -450,7 +501,11 @@ describe("AC-1 附：大纲预算与翻页（M2.5 B 组，裁定 7/11）", () =>
     expect(outlineEntries(st).some((e) => e.level >= 3)).toBe(false); // 三级及更深不进序列
     // 折叠不移除访问路径：带 children_count 的节点可直接下钻展开
     const parent = outlineEntries(st).find((e) => e.children_count > 0)!;
-    const expanded = await section(client, parent, { depth: 1, session_id: opened.session_id, document_id: opened.document_id! });
+    const expanded = await section(client, parent, {
+      depth: 1,
+      session_id: opened.session_id,
+      document_id: opened.document_id!,
+    });
     const children = (expanded.payload as { children: Array<{ section_id: string }> }).children;
     expect(children.length).toBe(parent.children_count);
   });
@@ -488,10 +543,12 @@ describe("大纲载体：Markdown 目录行（裁定 12 的 C 组被裁定 20 �
       const rs = await section(client, entry, { session_id: session, document_id: documentId });
       expect((rs.payload as { content: string }).content).toContain(entry.title.replace(/^#+\s*/, ""));
     }
-    expect(entries).toHaveLength(structureOf(await outline(client, HOSTILE_DOC, { session_id: session })).total_sections);
+    expect(entries).toHaveLength(
+      structureOf(await outline(client, HOSTILE_DOC, { session_id: session })).total_sections,
+    );
   });
 
-  it("目录行只有「标题 + 尾注」两段：正文首行不进目录（裁定 20③）", async () => {
+  it("目录行只有「标题 + 尾注」两段：正文首行不进目录（裁定 20③，开关默认关见裁定 21）", async () => {
     const { client } = await setup();
     const { session, documentId, firstWire, entries } = await collectOutline(client, BIG_DOC);
     const source = readFileSync(BIG_DOC, "utf8").split("\n");
@@ -579,7 +636,10 @@ describe("AC-2 会话状态与缓存失效", () => {
     expect(alive.notices ?? []).toEqual([]);
     // status 与 section 同样要报（三处入口同一 helper）
     const f1Entries = outlineEntries(structureOf(opened));
-    const rs = await section(client, byTitle(f1Entries, "数据管道"), { session_id: gone, document_id: opened.document_id! });
+    const rs = await section(client, byTitle(f1Entries, "数据管道"), {
+      session_id: gone,
+      document_id: opened.document_id!,
+    });
     expect(rs.notices?.join()).toContain("此前阅读状态未保留");
     const st = await status(client, { session_id: gone });
     expect(st.notices?.join()).toContain("已新建会话");
@@ -590,7 +650,10 @@ describe("AC-2 会话状态与缓存失效", () => {
     const opened = await outline(client, BIG_DOC);
     const session = opened.session_id;
     await outline(client, BIG_DOC, { session_id: session });
-    await section(client, byTitle(outlineEntries(structureOf(opened)), "数据管道"), { session_id: session, document_id: opened.document_id! });
+    await section(client, byTitle(outlineEntries(structureOf(opened)), "数据管道"), {
+      session_id: session,
+      document_id: opened.document_id!,
+    });
     const stats = (await status(client, { session_id: session })).payload as {
       cache_stats: { hits: number; misses: number; rebuilds: number; evictions: number };
     };
@@ -604,18 +667,24 @@ describe("AC-2 会话状态与缓存失效", () => {
   it("F6（裁定 2）：解析产物跨会话共享——第二个会话不重新解析，轨迹各算各的", async () => {
     const { client } = await setup();
     const a = await outline(client, BIG_DOC);
-    await section(client, byTitle(outlineEntries(structureOf(a)), "数据管道"), { session_id: a.session_id, document_id: a.document_id! });
+    await section(client, byTitle(outlineEntries(structureOf(a)), "数据管道"), {
+      session_id: a.session_id,
+      document_id: a.document_id!,
+    });
     const b = await outline(client, BIG_DOC); // 不带 session_id ⇒ 新会话
     expect(b.session_id).not.toBe(a.session_id);
 
     const statsOf = async (sessionId: string) =>
-      ((await status(client, { session_id: sessionId })).payload as { cache_stats: { hits: number; misses: number } }).cache_stats;
+      ((await status(client, { session_id: sessionId })).payload as { cache_stats: { hits: number; misses: number } })
+        .cache_stats;
     expect((await statsOf(b.session_id)).misses).toBe(1); // 全进程只解析过一次
     expect((await statsOf(b.session_id)).hits).toBeGreaterThanOrEqual(1); // 第二个会话直接复用产物
     // 会话只保留轨迹：新会话的已读清单不含旧会话读过的节
-    const docB = ((await status(client, { session_id: b.session_id })).payload as {
-      documents: Array<{ read_history: string[] }>;
-    }).documents[0]!;
+    const docB = (
+      (await status(client, { session_id: b.session_id })).payload as {
+        documents: Array<{ read_history: string[] }>;
+      }
+    ).documents[0]!;
     expect(docB.read_history).toEqual([]);
   });
 });
@@ -627,7 +696,7 @@ describe("AC-3 降级路径（M2 已覆盖部分）", () => {
     expect(opened.mode).toBe("degraded_summary");
     expect(opened.mode_reason).toContain("段落分组");
     expect((opened.payload as OutlinePayload).doc_meta!.title).toBeTruthy();
-    // 降级列表同样是 flattened，走同一套 outline_offset 翻页（§5.2-5）
+    // 降级列表同样是 flattened，走同一套 outline_from_line 翻页（§5.2-5）
     expect(structureOf(opened).presentation.form).toBe("flattened");
     // 降级列表同样是 Markdown 目录行，入口同样是行号（伪标题不带井号）
     const first = outlineEntries(structureOf(opened))[0]!;
@@ -681,7 +750,10 @@ describe("AC-3 降级路径（M2 已覆盖部分）", () => {
       offset = p.next_content_offset!;
       if (hops > 60) throw new Error("续读未收敛");
     }
-    const expected = source.split("\n").slice(huge!.line_range[0] - 1, huge!.line_range[1]).join("\n");
+    const expected = source
+      .split("\n")
+      .slice(huge!.line_range[0] - 1, huge!.line_range[1])
+      .join("\n");
     expect(hops).toBeGreaterThan(1); // 真的需要多跳，否则这条用例没验到续读
     expect(assembled).toBe(expected);
   });
@@ -757,7 +829,9 @@ describe("§6 结构保真端到端（D 组）", () => {
     const { firstEnvelope } = await collectOutline(client, TITLE_DOC);
     const fm = firstEnvelope.payload as OutlinePayload;
     // 逐字原文，不含两侧分隔线；owner 是嵌套结构，键值挑不出，但原文带得回
-    expect(fm.frontmatter?.raw).toBe("title: 部署手册\ndate: 2026-09-14\ntags: [ops, mcp]\ndraft: false\nowner:\n  name: 张三");
+    expect(fm.frontmatter?.raw).toBe(
+      "title: 部署手册\ndate: 2026-09-14\ntags: [ops, mcp]\ndraft: false\nowner:\n  name: 张三",
+    );
     expect(fm.frontmatter?.fields.owner).toBeUndefined();
     expect(fm.frontmatter?.raw_omitted_chars).toBe(0);
   });
@@ -809,10 +883,16 @@ describe("§4.2 大目录先给骨架（2026-09-22 裁定）", () => {
     expect(p.structure.total_sections).toBe(90); // 折叠不改口全文结构
     expect(p.structure.max_depth).toBe(3);
     expect(p.structure_quality!.score).toBeGreaterThanOrEqual(CONFIG.strategyHintThresholds[0]); // 评分够好，折叠只能来自规模
-    expect(p.structure.presentation).toMatchObject({ form: "flattened", folded_below_level: CONFIG.outlineFoldKeepLevels });
+    expect(p.structure.presentation).toMatchObject({
+      form: "flattened",
+      folded_below_level: CONFIG.outlineFoldKeepLevels,
+    });
     const first = outlineEntries(p.structure);
     expect(first.every((e) => e.level <= CONFIG.outlineFoldKeepLevels)).toBe(true);
     expect(first.length).toBeGreaterThan(13); // 骨架视角比细目视角装得多（旧行为首窗 13 条）
+    // 裁定 22 的契约承诺：折叠线在前、双闸在后，压完骨架的目录**一窗就给完整份**，不砍尾
+    expect(p.structure.truncated).toBe(false);
+    expect(p.structure.remaining_entries).toBe(0);
   });
 
   it("折叠不撤走访问路径：提示语给出 depth=1，展开后第三层真能读到", async () => {
@@ -822,7 +902,11 @@ describe("§4.2 大目录先给骨架（2026-09-22 裁定）", () => {
     const parent = outlineEntries((opened.payload as OutlinePayload).structure).find(
       (e) => e.level === CONFIG.outlineFoldKeepLevels && e.children_count > 0,
     )!;
-    const rs = await section(client, parent, { depth: 1, session_id: opened.session_id, document_id: opened.document_id! });
+    const rs = await section(client, parent, {
+      depth: 1,
+      session_id: opened.session_id,
+      document_id: opened.document_id!,
+    });
     const p = rs.payload as { content: string; children: Array<{ level: number; title: string }> };
     expect(p.children.length).toBeGreaterThan(0);
     expect(p.content).toContain("### ");
@@ -860,7 +944,9 @@ describe("§3.1.5 跨工具文档解析三规则（裁定 10）", () => {
     const line = outlineEntries(structureOf(a))[0]!.line_range[0];
 
     // 焦点 = A
-    expect((await section(client, line, { session_id: session, document_id: a.document_id! })).document_id).toBe(a.document_id);
+    expect((await section(client, line, { session_id: session, document_id: a.document_id! })).document_id).toBe(
+      a.document_id,
+    );
     // 锚定 B：焦点随之更新，后续不带 path 的调用落在 B
     const b = await outline(client, DUP_B, { session_id: session });
     const anchored = await section(client, line, { path: DUP_B, session_id: session, document_id: b.document_id! });
@@ -932,18 +1018,24 @@ describe("§7.3 G 组安全边界（M2 之前任意文件皆可读）", () => {
   });
 
   it("G2：超过大小上限即拒（原因含实际上限），调高上限后同一文件可读", async () => {
-    const strict = await setup(new SessionManager({ configPath: writeConfig("cap-1k", JSON.stringify({ maxFileSizeBytes: 1024 })) }));
+    const strict = await setup(
+      new SessionManager({ configPath: writeConfig("cap-1k", JSON.stringify({ maxFileSizeBytes: 1024 })) }),
+    );
     const denied = await outline(strict.client, OVERSIZE_DOC);
     expect(denied.mode).toBe("plain_text");
     expect(denied.mode_reason).toContain("超过上限 1024 字节");
-    const loose = await setup(new SessionManager({ configPath: writeConfig("cap-big", JSON.stringify({ maxFileSizeBytes: 10_000_000 })) }));
+    const loose = await setup(
+      new SessionManager({ configPath: writeConfig("cap-big", JSON.stringify({ maxFileSizeBytes: 10_000_000 })) }),
+    );
     expect((await outline(loose.client, OVERSIZE_DOC)).mode).toBe("structured");
   });
 
   it("G3：白名单生效后目录外一律业务失败；没有配置文件时全放行", async () => {
     const inside = `${TMP}bom.md`;
     const outside = `${FIXTURES}structured-3-levels.md`;
-    const w = await setup(new SessionManager({ configPath: writeConfig("allow-tmp", JSON.stringify({ allowedDirs: [TMP] })) }));
+    const w = await setup(
+      new SessionManager({ configPath: writeConfig("allow-tmp", JSON.stringify({ allowedDirs: [TMP] })) }),
+    );
     expect((await outline(w.client, inside)).mode).toBe("structured");
     const denied = await outline(w.client, outside);
     expect(denied.mode).toBe("plain_text");
