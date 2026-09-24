@@ -36,7 +36,12 @@ function run() {
     process.exit(1);
   }
 
-  const json = execFileSync("npx", ["eslint", ".", "-f", "json"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 << 20 });
+  const json = execFileSync("npx", ["eslint", ".", "-f", "json"], {
+    cwd: ROOT,
+    encoding: "utf8",
+    maxBuffer: 64 << 20,
+    shell: process.platform === "win32", // npx 在 Windows 上是 .cmd，直调 ENOENT
+  });
   const reports = JSON.parse(json);
   const errors = reports.reduce((s, r) => s + r.errorCount, 0);
   const warnings = reports.reduce((s, r) => s + r.warningCount, 0);

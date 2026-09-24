@@ -13,11 +13,14 @@ const LINT_BASE = join(ROOT, "gate/lint_baseline.json");
 const DUP_BASE = join(ROOT, "gate/dup_baseline.json");
 /** G7：警告上限不锁 0，留 10 条缓冲——零容忍曾被产品主人退回 */
 const WARN_BUFFER = 10;
+/** 同一偏好的重复代码版：三维各留小缓冲（0 容忍会让"任何两行相似"都拦提交，第一天就被绕过） */
+const DUP_BUFFER = { clones: 2, lines: 30, percentage: 0.5 };
 
-const eslintVersion = () => execFileSync("npx", ["eslint", "-v"], { cwd: ROOT, encoding: "utf8" }).trim();
+const shellOpt = { shell: process.platform === "win32" }; // npx 在 Windows 上是 .cmd，直调 ENOENT
+const eslintVersion = () => execFileSync("npx", ["eslint", "-v"], { cwd: ROOT, encoding: "utf8", ...shellOpt }).trim();
 
 function measureLint() {
-  const json = execFileSync("npx", ["eslint", ".", "-f", "json"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 << 20 });
+  const json = execFileSync("npx", ["eslint", ".", "-f", "json"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 << 20, ...shellOpt });
   const reports = JSON.parse(json);
   return {
     errors: reports.reduce((s, r) => s + r.errorCount, 0),
@@ -36,10 +39,20 @@ function init() {
   const dup = measureDup();
   const tool = eslintVersion();
   const lint = { max_warnings: warnings + WARN_BUFFER, measured_warnings: warnings, tool_version: tool, scan_args: "eslint ." };
-  const dupBase = { clones: dup.clones, lines: dup.lines, percentage: dup.percentage, tool_version: dup.tool_version, scan_args: "src --min-tokens 50（排除测试）" };
+  const dupBase = {
+    clones: dup.clones + DUP_BUFFER.clones,
+    lines: dup.lines + DUP_BUFFER.lines,
+    percentage: Number((dup.percentage + DUP_BUFFER.percentage).toFixed(2)),
+    measured: dup,
+    tool_version: dup.tool_version,
+    scan_args: "src --min-tokens 50（排除测试）",
+  };
   writeFileSync(LINT_BASE, `${JSON.stringify(lint, null, 2)}\n`);
   writeFileSync(DUP_BASE, `${JSON.stringify(dupBase, null, 2)}\n`);
-  console.log(`基线已建：lint warn 上限 ${lint.max_warnings}（实测 ${warnings} + 缓冲 ${WARN_BUFFER}）；重复 ${dup.clones} 块/${dup.lines} 行/${dup.percentage}%`);
+  console.log(
+    `基线已建：lint warn 上限 ${lint.max_warnings}（实测 ${warnings} + 缓冲 ${WARN_BUFFER}）；` +
+      `重复 ${dup.clones} 块/${dup.lines} 行/${dup.percentage}% → 上限 ${dupBase.clones}/${dupBase.lines}/${dupBase.percentage}%`,
+  );
 }
 
 /** 只向下写：把当前实测写进基线，但任一维度不得低于既有值——棘轮的"棘"就是只能收紧不能放松 */

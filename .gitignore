@@ -5,3 +5,6 @@ tests/.tmp/
 bench/corpus/
 .idea/
 /docs/tech/20260923_TECH_业界读文件工具取数上限对照.md
+
+# 门禁工具的中间产物
+gate/.jscpd-out/

@@ -12,14 +12,28 @@ const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const OUT = join(ROOT, "gate", ".jscpd-out");
 const BASELINE = join(ROOT, "gate", "dup_baseline.json");
 
+/**
+ * jscpd 5.x 的 JSON 报告实测结构：顶层只有 `duplicates` 与 `statistics`，
+ * 三维取 `statistics.total.{clones, duplicatedLines, percentage}`。
+ * 注意 `statistics.total.lines` 是**被扫描的总行数**（本仓 2695），不是重复行数——
+ * 首跑时误取它当基线，写出了"0 个重复块却有 2695 重复行"这种自相矛盾的数。
+ */
 function readReport() {
-  // jscpd 5.x 是 Rust CLI、无 JS API，JSON 报告的确切文件名须批 3 首跑核对；此处兼容其两种命名
   for (const dir of [OUT, join(OUT, "report")]) {
     if (!existsSync(dir)) continue;
     const file = readdirSync(dir).find((f) => f.endsWith(".json"));
-    if (file) return JSON.parse(readFileSync(join(dir, file), "utf8"));
+    if (!file) continue;
+    const total = JSON.parse(readFileSync(join(dir, file), "utf8")).statistics?.total;
+    if (total) {
+      return {
+        clones: total.clones ?? 0,
+        lines: total.duplicatedLines ?? 0,
+        percentage: Number(total.percentage ?? 0),
+        tool_version: `jscpd@${JSON.parse(readFileSync(join(ROOT, "node_modules/jscpd/package.json"), "utf8")).version}`,
+      };
+    }
   }
-  throw new Error(`未在 ${OUT} 找到 jscpd 的 JSON 报告——请核对 jscpd 版本与 --output 结构`);
+  throw new Error(`未在 ${OUT} 找到 jscpd 的统计（statistics.total）——请核对 jscpd 版本与 --output 结构`);
 }
 
 function measure() {
@@ -29,19 +43,12 @@ function measure() {
   }
   rmSync(OUT, { recursive: true, force: true });
   mkdirSync(OUT, { recursive: true });
-  execFileSync(
-    "npx",
-    ["jscpd", "src", "--reporters", "json", "--output", OUT, "--min-tokens", "50", "--threshold", "0", "--silent"],
-    { cwd: ROOT, encoding: "utf8" },
-  );
-  const rep = readReport();
-  const format = Object.values(rep.formats ?? {})[0] ?? {};
-  return {
-    clones: format.total?.clones ?? rep.statistics?.total?.clones ?? 0,
-    lines: format.total?.lines ?? rep.statistics?.total?.lines ?? 0,
-    percentage: Number(format.total?.percentage ?? rep.statistics?.total?.percentage ?? 0),
-    tool_version: rep.date ? `jscpd@${rep.version ?? "?"}` : "jscpd",
-  };
+  execFileSync("npx", ["jscpd", "src", "--reporters", "json", "--output", OUT, "--min-tokens", "50", "--threshold", "0", "--silent"], {
+    cwd: ROOT,
+    encoding: "utf8",
+    shell: process.platform === "win32", // npx 在 Windows 上是 .cmd，直调 ENOENT
+  });
+  return readReport();
 }
 
 function run() {

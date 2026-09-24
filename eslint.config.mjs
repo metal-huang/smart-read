@@ -5,6 +5,7 @@
  * G19 红线 error 且不进棘轮、G30① 红线执行器、G30④ 豁免必须带理由。
  */
 import js from "@eslint/js";
+import globals from "globals";
 import prettier from "eslint-config-prettier";
 import sonarjs from "eslint-plugin-sonarjs";
 import tseslint from "typescript-eslint";
@@ -16,7 +17,9 @@ export default tseslint.config(
   { ignores: ["dist/**", "node_modules/**", "bench/corpus/**"] },
 
   js.configs.recommended,
-  ...tseslint.configs.recommendedTypeChecked,
+  // 类型感知档必须**限定 files**：直接展开会把 typed 规则套到 eslint.config.mjs 这类
+  // 非项目文件上，ESLint 10 当场报 "requires type information"（首跑实测）。
+  ...tseslint.configs.recommendedTypeChecked.map((config) => ({ ...config, files: ALL_TS })),
 
   {
     files: ALL_TS,
@@ -34,10 +37,24 @@ export default tseslint.config(
       "max-params": ["warn", 4],
       "max-lines": ["warn", { max: 500, skipBlankLines: true, skipComments: true }], // G12
       "no-await-in-loop": "warn",
+      // 正确性类锁 error（本项目全异步，未接住的 Promise 是最难查的那类故障）
       "@typescript-eslint/await-thenable": "error",
-      "@typescript-eslint/no-floating-promises": "error", // 本项目全异步 + 信封要求永不抛业务异常，未接住的 Promise 最难查
+      "@typescript-eslint/no-floating-promises": "error",
       "@typescript-eslint/no-misused-promises": "error",
+      // 类型卫生与风格类降 warn 走棘轮：存量 91 处非空断言主要在测试里（G18 的分层原则——
+      // 正确性拦提交，其余靠基线收敛，否则首跑即红、门禁当天就被绕过）
+      "@typescript-eslint/no-unnecessary-type-assertion": "warn",
+      "@typescript-eslint/require-await": "warn",
+      "prefer-const": "warn",
+      "no-useless-assignment": "warn",
     },
+  },
+
+  // gate/*.mjs 与根配置是纯 Node 脚本，js.configs.recommended 不认 Node 全局（首跑 58 条 no-undef）
+  {
+    files: ["gate/**/*.mjs", "*.mjs"],
+    languageOptions: { globals: { ...globals.node, ...globals.es2022 } },
+    rules: { "@typescript-eslint/no-unnecessary-type-assertion": "off" },
   },
 
   // 红线只对 src 生效（G30①）：bench/verify-perf.ts 与 measure-perf.ts 正当使用子进程，

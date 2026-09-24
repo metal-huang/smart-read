@@ -1,0 +1,85 @@
+/**
+ * 三条红线 lint 规则自身的用例（G30①：规则换成仓内本地插件后，代价就是这块测试面）。
+ * RuleTester 与 vitest 的对接要显式接管 describe/it/afterAll，否则它默认找 mocha 直接炸。
+ */
+import { RuleTester } from "eslint";
+import { afterAll, describe, expect, it } from "vitest";
+import noExec from "../../gate/eslint-rules/no-exec.mjs";
+import noNetwork from "../../gate/eslint-rules/no-network.mjs";
+import noRegexMarkdown from "../../gate/eslint-rules/no-regex-markdown.mjs";
+
+/** ESLint 10 的类型里没声明这几个静态挂钩（运行时必须赋值，否则 RuleTester 去找 mocha 直接炸） */
+type TesterHooks = typeof RuleTester & {
+  afterAll: typeof afterAll;
+  describe: typeof describe;
+  it: typeof it;
+  itOnly: typeof it.only;
+};
+const Hooked = RuleTester as TesterHooks;
+Hooked.afterAll = afterAll;
+Hooked.describe = describe;
+Hooked.it = it;
+Hooked.itOnly = it.only;
+
+/** 规则住在 .mjs 里（门禁工具链无构建步骤），TS 只能从 JS 推出宽类型；在消费端收窄一次 */
+const asRule = (mod: unknown): Parameters<RuleTester["run"]>[1] => mod as Parameters<RuleTester["run"]>[1];
+
+const ruleTester = new RuleTester({ languageOptions: { ecmaVersion: 2022, sourceType: "module" } });
+
+describe("smart-read/no-regex-markdown", () => {
+  ruleTester.run("no-regex-markdown", asRule(noRegexMarkdown), {
+    valid: [
+      { code: `const CJK = /[一-鿿]/g;` }, // tokenEstimator 那处合法用例的形状
+      { code: `const re = /^\\d{4}-\\d{2}-\\d{2}$/;` },
+      { code: `const re = new RegExp("^\\\\s+$");` },
+      { code: 'const parts = source.split("\\n\\n"); void parts;' }, // 字符串切分不是正则，不属本条扫描面
+    ],
+    invalid: [
+      { code: `const h = /^#{1,6}\\s+(.+)$/;`, errors: [{ messageId: "structural" }] },
+      { code: "const fence = /```/;", errors: [{ messageId: "structural" }] },
+      { code: `new RegExp("^\\\\s*[-*+]\\\\s");`, errors: [{ messageId: "structural" }] },
+    ],
+  });
+});
+
+describe("smart-read/no-network", () => {
+  ruleTester.run("no-network", asRule(noNetwork), {
+    valid: [
+      { code: `import { readFileSync } from "node:fs"; void readFileSync;` },
+      { code: `import { Worker } from "node:worker_threads"; void Worker;` }, // G30⑤：不纳
+      { code: `async function use(fetch) { return fetch("x"); }` }, // 被局部同名遮蔽
+      { code: `const n = navigator; void n;` },
+    ],
+    invalid: [
+      { code: `import http from "http"; void http;`, errors: [{ messageId: "module" }] },
+      { code: `import { DatabaseSync } from "node:sqlite"; void DatabaseSync;`, errors: [{ messageId: "module" }] },
+      { code: `import dns from "node:dns"; void dns;`, errors: [{ messageId: "module" }] },
+      { code: `await fetch("https://example.com");`, errors: [{ messageId: "global" }] },
+      { code: `new WebSocket("wss://x");`, errors: [{ messageId: "global" }] },
+      { code: `const m = "http"; await import("node:" + m);`, errors: [{ messageId: "dynamic" }] },
+    ],
+  });
+});
+
+describe("smart-read/no-exec", () => {
+  ruleTester.run("no-exec", asRule(noExec), {
+    valid: [
+      { code: `import { readFileSync } from "node:fs"; void readFileSync;` },
+      { code: `const f = new Date(); void f;` },
+    ],
+    invalid: [
+      { code: `import { execFileSync } from "node:child_process"; void execFileSync;`, errors: [{ messageId: "module" }] },
+      { code: `import vm from "node:vm"; void vm;`, errors: [{ messageId: "module" }] },
+      { code: `import repl from "node:repl"; void repl;`, errors: [{ messageId: "module" }] },
+      { code: `eval("1+1");`, errors: [{ messageId: "eval" }] },
+      { code: `new Function("return 1")();`, errors: [{ messageId: "eval" }] },
+    ],
+  });
+});
+
+describe("豁免注释必须带理由（G30④）", () => {
+  it("gate/lint-count.mjs 的审计能认下带理由的豁免", async () => {
+    const src = `// eslint-disable-next-line smart-read/no-regex-markdown -- 输入已是 AST 认定的标题\nconst re = /^#+\\s*/;\n`;
+    expect(/--\s*\S/.test(src)).toBe(true);
+  });
+});

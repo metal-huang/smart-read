@@ -23,11 +23,15 @@ export default {
       const name = bare(spec);
       if (name && BANNED_MODULES.has(name)) context.report({ node, messageId: "module", data: { name } });
     };
+    /**
+     * 只认"用户代码自己声明的绑定"为遮蔽。
+     * 不能简单问"有没有叫这个名字的变量"——ESLint 的 global scope 里 `eval`/`Function`
+     * 本来就是内建变量（首跑实测：global=[Array,Boolean,…,eval,…,Function,…]），
+     * 那样写会让本条规则对 eval 与 new Function **永不触发**。
+     */
     const localName = (node, name) => {
-      let scope = context.sourceCode.getScope(node);
-      while (scope) {
+      for (let scope = context.sourceCode.getScope(node); scope && scope.type !== "global"; scope = scope.upper) {
         if (scope.variables.some((v) => v.name === name)) return true;
-        scope = scope.upper;
       }
       return false;
     };

@@ -9,14 +9,14 @@ const BANNED_GLOBALS = new Set(["fetch", "WebSocket"]);
 
 const bare = (spec) => (typeof spec === "string" ? spec.replace(/^node:/, "").split("/")[0] : null);
 
-/** 只在"这个名字没被本地声明遮蔽"时才算用到了全局——避免把局部变量 fetch 误判成内置 */
+/**
+ * 只有"用户代码自己声明的同名绑定"才算遮蔽。
+ * 走到 global scope 就停：配了 globals.node/browser 时 `fetch` 就在 global 的变量表里，
+ * 若把它当遮蔽，这条规则在最该生效的配置下反而永不报（no-exec 首跑实测踩过同一个坑）。
+ */
 function usesGlobalName(context, node, name) {
-  let scope = context.sourceCode.getScope(node);
-  while (scope) {
-    const found = scope.variables.find((v) => v.name === name);
-    if (found) return false;
-    if (scope.through.some((r) => r.identifier === node)) return true;
-    scope = scope.upper;
+  for (let scope = context.sourceCode.getScope(node); scope && scope.type !== "global"; scope = scope.upper) {
+    if (scope.variables.some((v) => v.name === name)) return false;
   }
   return true;
 }
@@ -43,17 +43,19 @@ export default {
       CallExpression(node) {
         const { callee, arguments: args } = node;
         if (callee.name === "require" && args.length) checkSpec(args[0], typeof args[0].value === "string" ? args[0].value : null);
-        if (callee.type === "Import") {
-          if (!args[0] || args[0].type !== "Literal" || typeof args[0].value !== "string") {
-            context.report({ node, messageId: "dynamic" });
-          } else {
-            checkSpec(args[0], args[0].value);
-          }
-          return;
-        }
         if (BANNED_GLOBALS.has(callee.name) && usesGlobalName(context, callee, callee.name)) {
           context.report({ node, messageId: "global", data: { name: callee.name } });
         }
+      },
+      // 动态 import() 在 ESTree 里是 ImportExpression，不是 CallExpression——
+      // 首跑按 callee.type === "Import" 写，结果整条分支从没进过
+      ImportExpression(node) {
+        const src = node.source;
+        if (src?.type === "Literal" && typeof src.value === "string") {
+          checkSpec(src, src.value);
+          return;
+        }
+        context.report({ node, messageId: "dynamic" });
       },
       NewExpression(node) {
         if (BANNED_GLOBALS.has(node.callee.name) && usesGlobalName(context, node.callee, node.callee.name)) {

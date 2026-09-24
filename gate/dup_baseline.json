@@ -1,0 +1,13 @@
+{
+  "clones": 2,
+  "lines": 30,
+  "percentage": 0.5,
+  "measured": {
+    "clones": 0,
+    "lines": 0,
+    "percentage": 0,
+    "tool_version": "jscpd@5.3.2"
+  },
+  "tool_version": "jscpd@5.3.2",
+  "scan_args": "src --min-tokens 50（排除测试）"
+}
