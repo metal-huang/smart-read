@@ -177,7 +177,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 | 本地遥测（`telemetry.enabled` + JSONL 落盘 + 分析报告） | 裁定已判（裁定 13），链路未落地；`src/metrics.ts` 只有钩子 |
 | `mode: "degraded_chunks"` | 枚举里有这个值，但代码从不产出它——Level 2（非 Markdown/二进制/空文件）一律走 `plain_text` |
 | 正文首行开关的配置面通道 | 缺，见上一节 |
-| LICENSE 文件、CI | MIT 已判未落文件；CI 去留并进门禁方案另行裁定 |
+| CI | 无 `.github`，去留并进门禁方案另行裁定 |
 | 语义检索（同义改写召回） | 明确 v1 不做，v2 内置回归 |
 
 想核对"到底做到哪了"：跑 `npm test` 与 `npm run check:perf` 看现状，别信任何文档里抄写的进度数字（包括本文件）。
@@ -186,7 +186,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 
 ## 六、想深挖"为什么这么设计"
 
-设计取舍全在仓内文档（**未随 npm 包发布**，`files` 只发 `dist` 与 README，请看源码仓）：
+设计取舍全在仓内文档（**未随 npm 包发布**——`files` 只发 `dist` 与 README，`LICENSE` 由 npm 无条件带上；请看源码仓）：
 
 - `docs/prd/20260914_PRD_结构感知渐进式文档阅读.md` — 接口契约与验收标准（§3 契约、§4 降级与会话行为、§5 AC）
 - `docs/design/20260921_DESIGN_token经济与结构保真修订.md` — 当前里程碑 M2.5 的全部裁定（§10 裁定表、§11 任务与待办）
@@ -195,3 +195,9 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 - `AGENTS.md` — 协作硬约束（含"章节定位用行号 + 文档号、严禁数组下标"那条红线）
 
 **开发**：`npm run check`（默认档，脏区/依赖/lint 对基线/重复代码/格式/类型/全量测试 + 守卫确定性腿）、`check:fast`（秒级四项）、`check:full`（加构建、knip、完整守卫）。提交前不必手跑——`.husky/pre-commit` 跑的就是默认档，红的提交不出去。度量台：`npm run bench:gen && npm run bench:perf`，断言侧 `npm run check:perf`。
+
+---
+
+## 七、许可证
+
+MIT，见 `LICENSE`。选它的理由（裁定 6，2026-09-21）：与依赖栈一致——`unified` / `remark-*` / `zod` 全是 MIT，生态传播优先。
