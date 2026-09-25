@@ -7,10 +7,12 @@
 ```
 smart_read_outline ──目录（一行一节）──▶ 你挑一行
         ▲                                      │
-        │                          该行尾注里的起始行 + 这次响应的 document_id
+        │                        把那一行照抄回来：标题 + 尾注 {起-止}
    续读游标（也是行号）                            ▼
                                    smart_read_section ──▶ 只有那一节的正文
 ```
+
+> **⚠ 定位把手正在改判（裁定 24，2026-09-25 拍板，代码未动）**：下钻照抄目录那一行即可——`heading`（标题文本）+ `line`/`upto`（同一行尾注的 `{起-止}`），`heading` 与 `line` 至少给一个，**`document_id` 不再是必填**。改判理由、漂移三态与验收见 [DESIGN 定位把手改判](docs/design/20260925_DESIGN_章节定位把手改判.md)。**下面第二节起的响应示例与"四工具契约速查"是 2026-09-24 的真实捕获，仍带 `document_id`**；那条落地后一并改掉。
 
 ---
 
@@ -55,7 +57,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 ```jsonc
 {
   "session_id": "sess-e3f24fb6b588",
-  "document_id": "ae671d715893",          // 版本凭据，下钻时要带回来
+  "document_id": "ae671d715893",          // 文档版本号，响应回带供对账（下钻不必带它，见下）
   "mode": "structured",
   "token_estimate": 1028,                  // 仅"这次响应多大"的估算，不是计费数字
   "payload": {
@@ -83,7 +85,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 ### 1.1 要解决的问题 {11-22 0 366}
 └── 标题原文，逐字等于源文件那一行 ──┘└起-止 ┘ │ │    └ 该节规模（token 量级，≥1000 缩写成 k）
                                             │ └ 子节数：0 = 叶子；>0 = 还有更深的没展开
-                                            └ 起始行 = 下钻入口
+                                            └ 起始行 = 下钻入口（裁定 24 起：这一行的标题文本同样是入口）
 ```
 
 - 标题**不美化**：闭合井号 `## 标题 ##`、多余空格、行内标记一律原样保留，setext 标题（下面压 `====` 那种）就没有井号——因为"这一行逐字等于源文件那一行"比好看值钱。唯一的例外是**超长标题**：超过 2000 字符只留前 2000，并加 `...(超 2000 字符已截)`。
@@ -114,13 +116,13 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 | 工具 | 必填 | 可选 | 干什么 |
 | :--- | :--- | :--- | :--- |
 | `smart_read_outline` | `path` | `session_id`、`outline_from_line` | 打开/刷新文档，给目录、元信息、结构质量建议。**任何文件的第一次调用都走它。** |
-| `smart_read_section` | `line`、`document_id` | `session_id`、`path`、`depth`、`content_offset` | 按行号取那一节；`depth=1/2` 连子节一起给（受 8000 token 总预算约束） |
+| `smart_read_section` | `line`、`document_id` | `session_id`、`path`、`depth`、`content_offset` | 按行号取那一节；`depth=1/2` 连子节一起给（受 8000 token 总预算约束）。**裁定 24 落地后必填改为 `heading` 与 `line` 至少一个，`document_id` 移入可选** |
 | `smart_read_status` | — | `session_id` | 会话内文档清单、各自焦点与已读章节、缓存命中/重建/淘汰计数 |
 | `smart_read_search` | `query` | `session_id`、`path` | **尚未交付**（M4），现在只回一句占位说明 |
 
 三条一定要记住的语义：
 
-1. **行号 + 文档号必须成对，且来自同一次目录响应。** 文件一旦被外部改动，`document_id` 就变，旧行号一律不解释（直接判失败并叫重取目录）——静默给错内容比报错危险得多。行号不是数组下标，它是源文件里真实印出来、你也能拿去 Grep 的坐标。
+1. **行号 + 文档号必须成对，且来自同一次目录响应。** 文件一旦被外部改动，`document_id` 就变，旧行号一律不解释（直接判失败并叫重取目录）——静默给错内容比报错危险得多。行号不是数组下标，它是源文件里真实印出来、你也能拿去 Grep 的坐标。（**⚠ 本条正在被裁定 24 改判**：成对必填换成"照抄目录那一行"，版本对不上从判失败改成**照读 + 在 `notices` 里报出新坐标**；改判落地前以本条为准。）
 2. **`mode` 不是闸门。** structured 还是降级只改变默认呈现，`content_offset` 与行号下钻在任何模式下都能用，不会因为"这文档烂"就把你锁死。
 3. **业务失败全在响应体里**（`mode` + `mode_reason` + `payload: null`），只有用法错误（缺必填、参数非法、传了不认识的参数）才会在协议层被拒。
 
@@ -190,7 +192,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 - `docs/design/20260921_DESIGN_token经济与结构保真修订.md` — 当前里程碑 M2.5 的全部裁定（§10 裁定表、§11 任务与待办）
 - `docs/design/20260914_DESIGN_M1骨架.md` — 技术选型与三条高风险点的方案
 - `docs/tech/impl/` — 每批实现裁定、校准值与踩坑（易腐数值只写在这里，且带测量日）
-- `AGENTS.md` — 协作硬约束（含"章节定位用行号 + 文档号、严禁数组下标"那条红线）
+- `AGENTS.md` — 协作硬约束（含"章节定位照抄目录那一行、严禁数组下标"那条红线）
 
 **开发**：`npm run check`（默认档，脏区/依赖/lint 对基线/重复代码/格式/类型/全量测试 + 守卫确定性腿）、`check:fast`（秒级四项）、`check:full`（加构建、knip、完整守卫）。提交前不必手跑——`.husky/pre-commit` 跑的就是默认档，红的提交不出去。度量台：`npm run bench:gen && npm run bench:perf`，断言侧 `npm run check:perf`。
 
