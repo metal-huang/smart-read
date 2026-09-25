@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { CONFIG } from "../../src/config.js";
 import { parseCacheKey, parsedWeight, ParseCache } from "../../src/session/parseCache.js";
+import { buildSearchIndex } from "../../src/search/searchIndex.js";
 import type { ParsedDoc, RenderedOutline } from "../../src/types.js";
 
 const EMPTY_OUTLINE: RenderedOutline = {
@@ -28,6 +29,7 @@ function fakeParsed(absPath: string, mtimeMs: number, weightBytes = 1024): Parse
     index: new Map(),
     lineStarts: [0],
     outline: EMPTY_OUTLINE,
+    search: buildSearchIndex([], "", [0]),
     weightBytes,
     lastAccess: 0,
   };

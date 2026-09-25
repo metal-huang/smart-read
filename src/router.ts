@@ -15,6 +15,7 @@ import {
   outlineFromLineHint,
   searchHint,
   sectionHint,
+  sectionLineHint,
   sectionOffsetHint,
   sectionUsageHint,
   statusHint,
@@ -35,6 +36,9 @@ import {
 } from "./pipeline/outlineRender.js";
 import { scoreStructure } from "./pipeline/structureScorer.js";
 import { readSection } from "./pipeline/sectionReader.js";
+import { buildSearchIndex, runSearch } from "./search/searchIndex.js";
+import { formatHits, type FormattedHits } from "./search/hitFormat.js";
+import { buildAllTags } from "./search/outlineTags.js";
 import { estimateTokens } from "./tokenEstimator.js";
 import type {
   DocListing,
@@ -157,6 +161,10 @@ function buildParsedDoc(
   const indexed = indexSections(parse);
   const mode = empty ? "plain_text" : indexed.mode;
   const score = empty ? undefined : scoreStructure(parse, totalTokens);
+  const lineStarts = buildLineStarts(source);
+  // 批 B：search 索引与大纲 tags 同源同建（裁定 4"一次建好两边用"），随解析产物进缓存
+  const search = buildSearchIndex(indexed.roots, source, lineStarts);
+  const tags = buildAllTags(search, { maxTags: CONFIG.searchTagsMax, maxChars: CONFIG.searchTagChars });
   const doc: ParsedDoc = {
     documentId,
     absPath,
@@ -169,17 +177,28 @@ function buildParsedDoc(
     totalTokens,
     roots: indexed.roots,
     index: indexed.index,
-    lineStarts: buildLineStarts(source),
+    lineStarts,
     score,
     frontmatter: parse.frontmatter,
     frontmatterRaw: parse.frontmatterRaw,
     // 折叠后的呈现序列随文档版本缓存：翻页请求因此只付窗口成本（设计 §4.2-6）
     // 呈现序列随文档缓存：开关（裁定 21）取的是进程启动时读定的 config，故缓存不会跨开关串味
-    outline: renderOutline(indexed.roots, score, totalTokens, {
-      degraded: mode === "degraded_summary",
-      firstLineInToc,
-    }),
-    weightBytes: parsedWeight(source.length, indexed.index.size),
+    outline: renderOutline(
+      indexed.roots,
+      score,
+      totalTokens,
+      {
+        degraded: mode === "degraded_summary",
+        firstLineInToc,
+      },
+      tags,
+    ),
+    search,
+    weightBytes: parsedWeight(
+      source.length,
+      indexed.index.size,
+      search.docs.reduce((sum, d) => sum + d.tf.size, 0),
+    ),
     lastAccess: Date.now(),
   };
   return { doc, parseMs: Math.round((performance.now() - t0) * 100) / 100 };
@@ -766,23 +785,62 @@ export async function handleSearch(args: SearchArgs, sessions: SessionManager): 
   const staleSession = staleSessionNotice(args.session_id, session);
   const loaded = await resolveTarget("smart_read_search", args, session, sessions);
   if (!loaded.ok) return withSessionNotice(loaded.envelope, staleSession);
-  const { doc, cacheHit, parseMs } = loaded;
-  return withSessionNotice(
-    makeEnvelope({
+  const { doc, changed, cacheHit, parseMs } = loaded;
+  const p = doc.parsed;
+
+  const hits = runSearch(p.search, args.query);
+  // 裁定 1：固定上限不翻页——limit 只能把闸往下调，超出按 searchMaxHits 计
+  const maxHits = Math.min(args.limit ?? CONFIG.searchMaxHits, CONFIG.searchMaxHits);
+  const context = args.context ?? 0;
+  const format = (maxBytes: number): FormattedHits =>
+    formatHits(hits, p.search, { maxHits, maxBytes, context, lineChars: CONFIG.searchHitLineChars });
+
+  const build = (formatted: FormattedHits): Envelope => {
+    const empty = formatted.totalHits === 0;
+    const payload = {
+      query: args.query,
+      // total_hits 是全文档真实命中数（裁定 1），不受双闸影响；闸只切交付，不切事实
+      total_hits: formatted.totalHits,
+      shown_hits: formatted.shownHits,
+      truncated: formatted.truncated,
+      results: formatted.text,
+    };
+    const hints: string[] = [];
+    if (empty) {
+      hints.push(outlineHint(p.absPath));
+    } else {
+      hints.push(sectionLineHint(hits[0].line));
+      if (formatted.truncated) hints.push(searchHint());
+    }
+    const notices: string[] = [];
+    if (changed) notices.push("文件已被修改，结构已重新解析");
+    if (empty) notices.push("没有命中：试试更宽泛或更短的关键词（拼写变体兜底已自动试过），或换大纲逐节浏览");
+    else if (formatted.truncated) notices.push("Refine query for more specific results");
+    return makeEnvelope({
       tool: "smart_read_search",
       sessionId: session.id,
       documentId: doc.documentId,
-      mode: doc.parsed.mode,
-      payload: { pending: true, query: args.query },
-      nextActionsHint: [statusHint()],
-      notices: ["smart_read_search 将在 M4 实现（当前占位响应）"],
+      mode: p.mode,
+      modeReason: p.modeReason,
+      payload,
+      nextActionsHint: hints,
+      notices: notices.length > 0 ? notices : undefined,
+      truncated: formatted.truncated,
       cacheHit,
-      path: doc.parsed.absPath,
-      sizeBytes: doc.parsed.sizeBytes,
+      path: p.absPath,
+      sizeBytes: p.sizeBytes,
       parseMs,
-    }),
-    staleSession,
-  );
+    });
+  };
+
+  // 与大纲同一回校（裁定 22 的口径在 search 复用，裁定 2 紧凑配套②）：主闸量整次响应字节，
+  // 撞闸时把信封其余开销从闸里预扣、重排一次；第二次只会更少不会更多，故无需迭代
+  const first = format(CONFIG.searchResponseMaxBytes);
+  const firstEnvelope = build(first);
+  const firstBytes = Buffer.byteLength(JSON.stringify(firstEnvelope), "utf8");
+  if (firstBytes <= CONFIG.searchResponseMaxBytes) return withSessionNotice(firstEnvelope, staleSession);
+  const reserve = firstBytes - Buffer.byteLength(first.text, "utf8");
+  return withSessionNotice(build(format(CONFIG.searchResponseMaxBytes - reserve)), staleSession);
 }
 
 export function handleStatus(args: StatusArgs, sessions: SessionManager): Envelope {

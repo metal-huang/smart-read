@@ -229,6 +229,20 @@ describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判�
     expect(renderOutlineLines([])).toBe("");
   });
 
+  it("尾注后跟高频词 tags（批 B 裁定 4）；无 tags 时不印方括号", () => {
+    const src = "# 根\n\n正文。\n\n## 甲\n\n内容。\n";
+    const roots = rootsOf(src);
+    const tags = new Map([[roots[0].children[0].id, ["npm", "install", "配置"]]]);
+    const withTags = renderOutline(roots, GOOD, estimateTokens(src), OFF, tags);
+    const lines = renderOutlineLines(withTags.entries).split("\n");
+    expect(lines[1]).toMatch(/^## 甲 \{\d+-\d+ \d+ [\d.]+k?\} \[npm, install, 配置\]$/);
+    expect(lines[0]).toMatch(/\}$/); // 根节没给 tags → 行尾就是尾注，没有空括号
+    // 还原回路：tags 也经得起"从行尾往前剥"（词表词不含 `]`，解析收紧见 csv helper 说明）
+    const back = outlineEntries({ presentation: withTags.presentation, outline: lines.join("\n") });
+    expect(back[1].tags).toEqual(["npm", "install", "配置"]);
+    expect(back[0].tags).toEqual([]);
+  });
+
   it("setext 标题在目录里没有井号——按裁定照原文印、不补", () => {
     const src = "概述\n=====\n\n正文。\n\n# 另一节\n\n内容。\n";
     const rendered = renderOutline(rootsOf(src), GOOD, estimateTokens(src), OFF);
@@ -244,6 +258,7 @@ describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判�
       summary_preview: "",
       preview_line: 8,
       children_count: 0,
+      tags: [] as string[],
     };
     const at = Array.from({ length: CONFIG.outlineLineMaxChars }, () => "字").join("");
     const over = `${at}再多一些就不该出现在网上`;

@@ -523,8 +523,8 @@ describe("大纲载体：Markdown 目录行（裁定 12 的 C 组被裁定 20 �
     expect(lines).toHaveLength(entries.length);
     for (const [i, line] of lines.entries()) {
       const e = entries[i]!;
-      expect(line.startsWith(`${e.title} {`)).toBe(true); // 标题原文打头，其后只有尾注
-      expect(line).toMatch(/ \{\d+-\d+ \d+ [\d.]+k?\}$/); // 尾注三项齐
+      expect(line.startsWith(`${e.title} {`)).toBe(true); // 标题原文打头，其后是尾注与 tags
+      expect(line).toMatch(/ \{\d+-\d+ \d+ [\d.]+k?\}( \[[^\]]*\])?$/); // 尾注三项齐，批 B 起可跟 [tags]
       expect(source[e.line_range[0] - 1]).toBe(e.title); // 井号来自原文：不合成、也不丢
     }
     // 旧的 CSV 表头契约不再挂在大纲上（行式那套留给列表类负载，由 rowTable 单测自证）
@@ -553,8 +553,8 @@ describe("大纲载体：Markdown 目录行（裁定 12 的 C 组被裁定 20 �
     const { session, documentId, firstWire, entries } = await collectOutline(client, BIG_DOC);
     const source = readFileSync(BIG_DOC, "utf8").split("\n");
     for (const line of firstWire.split("\n")) {
-      // 剥掉尾注之后剩下的必须正好是一个标题行——中间夹不进正文
-      expect(line.replace(/ \{\d+-\d+ \d+ [\d.]+k?\}$/, "").includes("{")).toBe(false);
+      // 剥掉尾注与 tags 之后剩下的必须正好是一个标题行——中间夹不进正文
+      expect(line.replace(/ \{\d+-\d+ \d+ [\d.]+k?\}( \[[^\]]*\])?$/, "").includes("{")).toBe(false);
     }
     // 还原出的条目 preview 恒为空：它压根不出网，不是"被瘦身掉了"
     expect(entries.every((e) => e.summary_preview === "")).toBe(true);
@@ -995,7 +995,11 @@ describe("§3.1.5 跨工具文档解析三规则（裁定 10）", () => {
     const b = await outline(client, DUP_B, { session_id: session });
     const hit = await search(client, "共享标题", { session_id: session });
     expect(hit.document_id).toBe(b.document_id);
-    expect(hit.notices?.join()).toContain("M4");
+    // 批 B 落地后的真实行为：grep 式命中清单，焦点文档 B 的标题行命中
+    const payload = hit.payload as { total_hits: number; results: string; truncated: boolean };
+    expect(payload.total_hits).toBeGreaterThan(0);
+    expect(payload.results).toContain("bm25:");
+    expect(payload.results).toContain("# 共享标题 {1-");
   });
 
   it("status 不带 session_id → 回最近会话", async () => {

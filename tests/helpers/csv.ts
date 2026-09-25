@@ -41,9 +41,12 @@ export function parseCsv(text: string): string[][] {
   return rows;
 }
 
-/** 大纲那一行的三列尾注（裁定 20 的目标形态）。**从行尾往前剥最后一段**：
- * 标题里带多像尾注的东西（哪怕连著两段）都能完整还原——这条性质由 outlineRender 单测钉住（DESIGN §11 待办 9）。 */
-const OUTLINE_LINE = /^(?<title>.*?) \{(?<start>\d+)-(?<end>\d+) (?<children>\d+) (?<scale>[\d.]+k?)\}$/;
+/** 大纲那一行的尾注（裁定 20 的三列 + 批 B 裁定 4 的可选 tags）。**从行尾往前剥最后一段**：
+ * 标题里带多像尾注的东西（哪怕连著两段）都能完整还原——这条性质由 outlineRender 单测钉住（DESIGN §11 待办 9）。
+ * tags 字符类取 `[^\]]`：词表出自 tokenizer（`[a-z0-9_]` 与 CJK），不可能含 `]`，
+ * 这道收紧同时挡住了"tags 段贪吃标题里的 `{...} [...]`"那类歧义。 */
+const OUTLINE_LINE =
+  /^(?<title>.*?) \{(?<start>\d+)-(?<end>\d+) (?<children>\d+) (?<scale>[\d.]+k?)\}(?: \[(?<tags>[^\]]*)\])?$/;
 
 /** 尾注里的规模是缩写值：`2.6k` → 2600、`400` → 400（不可用于精确断言） */
 function parseScale(text: string): number {
@@ -75,6 +78,8 @@ export function outlineEntries(structure: {
         summary_preview: "",
         preview_line: 0,
         children_count: Number(got.children),
+        // 词表词不可能含 ", "，直接切（还原有损：tags 截断与词频序以外的信息本来就不可见）
+        tags: got.tags === undefined || got.tags === "" ? [] : got.tags.split(", "),
       };
     });
   }
@@ -92,6 +97,7 @@ export function outlineEntries(structure: {
     summary_preview: col(row, "preview"),
     preview_line: 0,
     children_count: Number(col(row, "children_count")),
+    tags: [],
   }));
 }
 

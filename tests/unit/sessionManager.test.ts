@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { CONFIG } from "../../src/config.js";
 import { makeDocumentId, type Session, SessionManager } from "../../src/session/sessionManager.js";
+import { buildSearchIndex } from "../../src/search/searchIndex.js";
 import type { DocState, RenderedOutline } from "../../src/types.js";
 
 const EMPTY_OUTLINE: RenderedOutline = {
@@ -30,6 +31,7 @@ function fakeDoc(i: number): DocState {
       index: new Map(),
       lineStarts: [0],
       outline: EMPTY_OUTLINE,
+      search: buildSearchIndex([], "", [0]),
       weightBytes: 0,
       lastAccess: Date.now(),
     },

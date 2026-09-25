@@ -41,7 +41,7 @@ export interface OutlineLimits {
   maxLines: number;
 }
 
-function toEntry(node: IndexedNode): OutlineEntry {
+function toEntry(node: IndexedNode, tags: readonly string[]): OutlineEntry {
   return {
     section_id: node.id,
     title: node.title,
@@ -51,6 +51,7 @@ function toEntry(node: IndexedNode): OutlineEntry {
     summary_preview: node.preview,
     preview_line: node.previewLine,
     children_count: node.children.length,
+    tags: [...tags],
   };
 }
 
@@ -67,12 +68,12 @@ function foldLine(score: StructureScore | undefined, totalEntries: number, degra
 }
 
 /** 文档序前序遍历的扁平序列；超过折叠线的子树整棵不呈现，由父节点 `children_count` 表意 */
-function flatten(roots: IndexedNode[], keepLevels: number | null): OutlineEntry[] {
+function flatten(roots: IndexedNode[], keepLevels: number | null, tags: ReadonlyMap<string, string[]>): OutlineEntry[] {
   const out: OutlineEntry[] = [];
   const walk = (nodes: IndexedNode[], depth: number): void => {
     for (const node of nodes) {
       if (keepLevels !== null && depth > keepLevels) return;
-      out.push(toEntry(node));
+      out.push(toEntry(node, tags.get(node.id) ?? []));
       walk(node.children, depth + 1);
     }
   };
@@ -85,17 +86,19 @@ function flatten(roots: IndexedNode[], keepLevels: number | null): OutlineEntry[
  * @param totalTokens 全文折算 token，用于判断"导航是否比正文还贵"（裁定 12③）
  * @param present.degraded 降级模式的段落组列表本身就是平铺形态（设计 §5.2-5）
  * @param present.firstLineInToc 裁定 21 的开关：真源在 config，由调用方传入以便两态都能测
+ * @param tagsBySection 批 B 裁定 4 的高频词 tags（节 id → 词表）；缺省 = 无 tags（测试与旧调用点两态）
  */
 export function renderOutline(
   roots: IndexedNode[],
   score: StructureScore | undefined,
   totalTokens: number,
   present: { degraded: boolean; firstLineInToc: boolean; firstLineChars?: number },
+  tagsBySection?: ReadonlyMap<string, string[]>,
 ): RenderedOutline {
   const { degraded, firstLineInToc: firstLineOn, firstLineChars = CONFIG.outlineFirstLineChars } = present;
   const totalEntries = countNodes(roots);
   const keepLevels = foldLine(score, totalEntries, degraded);
-  const full = flatten(roots, keepLevels);
+  const full = flatten(roots, keepLevels, tagsBySection ?? new Map());
   const folded = keepLevels !== null && full.length < totalEntries;
   // compact 档由密度触发，与评分无关：wide 型"结构好但导航贵"（评分 1.0 却要为 13 字符正文背 2158 token）
   // 也必须瘦身。判据用**满配成本**（含每节那句正文首行），否则降档后成本变低会自我豁免。
@@ -145,7 +148,8 @@ function takeChars(text: string, n: number): string {
 export const LINE_TRUNC_MARK = `...(超 ${CONFIG.outlineLineMaxChars} 字符已截)`;
 
 /**
- * 大纲行的对外载体（裁定 20）：`标题原文 {起-止 子节数 规模}`。
+ * 大纲行的对外载体（裁定 20）：`标题原文 {起-止 子节数 规模}`，批 B 裁定 4 起尾注后再跟
+ * 高频词 tags `[npm, install, 配置]`（该节主题线索，top 5 / 每个 ≤20 码位 / 按词频降序）。
  * **井号来自原文**——D1 逐字保真之后 `title` 本身就含源文件的 `#`，此处不再按 level 合成，
  * 于是层级列整列免掉，且这一行逐字等于源文件那一行（setext 标题因此不带井号，按裁定不补）。
  * 单行限长（裁定 22⑥）：标题超 `outlineLineMaxChars` 才动手——**2000 字符以内仍逐字**，只砍超出的部分，
@@ -154,7 +158,8 @@ export const LINE_TRUNC_MARK = `...(超 ${CONFIG.outlineLineMaxChars} 字符已�
  */
 export function outlineLine(entry: OutlineEntry): string {
   const [start, end] = entry.line_range;
-  const note = ` {${start}-${end} ${entry.children_count} ${compactTokens(entry.token_estimate)}}`;
+  const tags = entry.tags.length > 0 ? ` [${entry.tags.join(", ")}]` : "";
+  const note = ` {${start}-${end} ${entry.children_count} ${compactTokens(entry.token_estimate)}}${tags}`;
   const chars = Array.from(entry.title);
   if (chars.length <= CONFIG.outlineLineMaxChars) return entry.title + note;
   return `${chars.slice(0, CONFIG.outlineLineMaxChars).join("")}${LINE_TRUNC_MARK}${note}`;

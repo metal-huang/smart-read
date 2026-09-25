@@ -225,7 +225,7 @@ describe("S5/S6 outline 冒烟与会话复用", () => {
     // 大纲载体就是 Markdown 目录本身：一行一条，井号来自原文
     expect(structure.presentation.encoding).toBe("markdown");
     expect(structure.outline.split("\n")).toHaveLength(outlineEntries(structure).length);
-    expect(structure.outline).toMatch(/^# 架构总览 \{\d+-\d+ \d+ [\d.]+k?\}$/m);
+    expect(structure.outline).toMatch(/^# 架构总览 \{\d+-\d+ \d+ [\d.]+k?\}( \[[^\]]*\])?$/m);
   });
 
   it("携带 session_id 复用同一会话", async () => {
@@ -244,7 +244,7 @@ describe("S5/S6 outline 冒烟与会话复用", () => {
 });
 
 describe("其余三工具冒烟（不抛异常、走 in-band 信封）", () => {
-  it("section 真实返回节内容；search 返回占位信封", async () => {
+  it("section 真实返回节内容；search 真实检索返回命中信封", async () => {
     const { client } = await setup();
     const ov = await outline(client);
     const first = outlineEntries((ov.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure)[0]!;

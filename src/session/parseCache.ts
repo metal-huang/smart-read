@@ -12,9 +12,13 @@ export function parseCacheKey(absPath: string, mtimeMs: number, size: number): s
   return `${absPath}\n${mtimeMs}\n${size}`;
 }
 
-/** 内存记账权重：原文按 UTF-16 两字节/码元，派生结构（索引/大纲/评分）按节点数粗估 */
-export function parsedWeight(sourceChars: number, nodes: number): number {
-  return sourceChars * 2 + nodes * 700;
+/**
+ * 内存记账权重：原文按 UTF-16 两字节/码元，派生结构（索引/大纲/评分）按节点数粗估，
+ * M4 起再加 search 索引的词项条目数（tf 表条目的 Map 开销与词串，按条粗估）。
+ * 它只服务字节闸的淘汰决策，是权重不是审计值——与真实占用的相对大小正确即可。
+ */
+export function parsedWeight(sourceChars: number, nodes: number, indexTermEntries = 0): number {
+  return sourceChars * 2 + nodes * 700 + indexTermEntries * 60;
 }
 
 export class ParseCache {

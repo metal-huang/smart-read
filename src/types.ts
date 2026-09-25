@@ -1,3 +1,5 @@
+import type { SearchIndex } from "./search/searchIndex.js";
+
 /** 降级等级（PRD §4.1） */
 export type Mode = "structured" | "degraded_summary" | "plain_text";
 /** 四个语义化工具名（PRD §3.1；AGENTS.md §2.1 禁止增删） */
@@ -118,6 +120,8 @@ export interface OutlineEntry {
   /** `summary_preview` 那句自己的行号（裁定 21 补④：追加行末尾报它，不报整节范围） */
   preview_line: number;
   children_count: number;
+  /** 本节高频词 tags（批 B 裁定 4）：top 5、每个 ≤20 码位、按词频降序；渲染在尾注后 `[a, b]` */
+  tags: string[];
 }
 
 export interface Presentation {
@@ -192,6 +196,11 @@ export interface ParsedDoc {
    * 缓存它，翻页请求才是 O(窗) 而非每次重走整棵树——大纲成本口径见设计 §4.2-6（启发式，不付 BPE）
    */
   outline: RenderedOutline;
+  /**
+   * M4 批 B：search 的按节索引（派生数据，随文档版本缓存重建）。
+   * 大纲 tags 与命中打分共用这一份（裁定 4"一次建好两边用"）；构建成本计入解析耗时。
+   */
+  search: SearchIndex;
   /** 内存记账权重（字节）：解析缓存的独立字节闸按它淘汰（裁定 2②） */
   weightBytes: number;
   /** 缓存簿记：最后一次被访问的时刻，空闲 TTL 与 LRU 都由它驱动（一个条目 ≡ 一份产物） */

@@ -97,6 +97,14 @@ export function sectionUsageHint(): string {
 export function searchHint(): string {
   return "smart_read_search(query='<关键词或问题>')";
 }
+
+/**
+ * search 命中后的下钻示例（批 B 裁定 2：命中行号本身就是合法把手）。
+ * 行号落在哪一节就被哪一节吸收（裁定 24 证据 A），一次调用同时拿回正文与全局位置。
+ */
+export function sectionLineHint(line: number): string {
+  return `smart_read_section(line=${line})`;
+}
 export function statusHint(): string {
   return "smart_read_status()";
 }

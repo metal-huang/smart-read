@@ -80,7 +80,25 @@ export const CONFIG = {
    * 刻意小于 sectionTokenBudget：组预算只管"封组"，读它时还有截断与标题/面包屑开销。
    */
   degradedChunkTokenBudget: 1500,
-  searchContextChars: 200,
+  /**
+   * search 命中行原文的码位上限（批 B 裁定 2 紧凑配套①）：超出加 `…`。
+   * 沿用旧"上下文预览 200 字符"的尺度，语义已随改判换成"每行原文限长"。
+   */
+  searchHitLineChars: 200,
+  /**
+   * search 条数闸（批 B 裁定 1）：固定上限不翻页，`limit` 入参只能往下调（超出按此值计）。
+   * 依据：五家 Agent 搜索工具全是固定条数截断；单文档场景 100 条几乎用不到。
+   */
+  searchMaxHits: 100,
+  /**
+   * search 字节闸（批 B 裁定 2 紧凑配套②）：**整次响应**的字节数上限，与大纲主闸同尺
+   * （40 KB ≈ 1 万 token 对表，推导见 outlineWindowMaxBytes 注释）。与条数闸先到先停。
+   */
+  searchResponseMaxBytes: 40_960,
+  /** 大纲 tags（批 B 裁定 4）：每节最多这么多个高频词 */
+  searchTagsMax: 5,
+  /** 大纲 tags（批 B 裁定 4）：单个词的码位上限，超出直接截断 */
+  searchTagChars: 20,
   /** 结构质量评分权重（M2，设计 §5.4A） */
   scoreWeights: { headingDensity: 0.35, cohesion: 0.35, dispersion: 0.2, paragraphLen: 0.1 },
   strategyHintThresholds: [0.3, 0.6],

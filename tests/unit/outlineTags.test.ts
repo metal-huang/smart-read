@@ -44,6 +44,16 @@ describe("候选过滤（取值依据见 IMPL）", () => {
     expect(tags).toEqual(["install"]);
   });
 
+  it("纯数字串剔除（「10」「11」这类编号对小节没有表意能力）", () => {
+    const tags = sectionTags(doc({ "2026": 99, install: 1 }), new Map(), 3, OPTS);
+    expect(tags).toEqual(["install"]);
+  });
+
+  it("含 CJK 功能字的 bigram 剔除（滑窗不辨词边界，功能字参与的多半不是词）", () => {
+    const tags = sectionTags(doc({ 与整: 50, 为镜: 40, 一个: 30, 安装: 1 }), new Map(), 3, OPTS);
+    expect(tags).toEqual(["安装"]);
+  });
+
   it("df 比率 > 0.5 的词剔除（遍布各节无区分度）；恰好 0.5 保留", () => {
     const df = new Map([
       ["readme", 3], // 3/4 > 0.5 → 剔除
@@ -63,6 +73,15 @@ describe("候选过滤（取值依据见 IMPL）", () => {
     const tags = sectionTags(doc({ 安: 99, 安装: 1 }), new Map(), 3, OPTS);
     expect(tags).toEqual(["安装"]);
   });
+
+  it("同频决胜先按 df 降序（更有全文档代表性的靠前），再按码元字典序", () => {
+    const df = new Map([
+      ["beta", 2], // 2/4 = 0.5，比率闸恰好放行
+      ["alpha", 1],
+    ]);
+    const tags = sectionTags(doc({ beta: 2, alpha: 2 }), df, 4, OPTS);
+    expect(tags).toEqual(["beta", "alpha"]); // df 降序压过字典序
+  });
 });
 
 describe("buildAllTags 端到端", () => {
@@ -76,8 +95,9 @@ describe("buildAllTags 端到端", () => {
     for (const d of idx.docs) {
       expect(all.get(d.id)).toEqual(sectionTags(d, idx.docFreq, idx.docs.length, OPTS));
     }
-    // docCount=2 < 4 时 df 过滤停用，纯按词频；标题文本进本节词频（alpha/beta 各计 1 次、字典序靠前）
+    // docCount=2 < 4 时 df 过滤停用，纯按词频；标题文本进本节词频（alpha/beta 各计 1 次）
     expect(all.get("s-alpha")).toEqual(["install", "alpha", "npm"]);
-    expect(all.get("s-alpha--beta")).toEqual(["config", "beta", "install"]);
+    // install 横跨两桶（df=2），同频决胜压过 beta（df=1）
+    expect(all.get("s-alpha--beta")).toEqual(["config", "install", "beta"]);
   });
 });

@@ -102,13 +102,13 @@ const CHECKS: Check[] = [
   { id: "structured.total_sections", exact: 1_040, why: "大纲节数由语料决定" },
   {
     id: "structured.first_window_body_tokens",
-    max: 3_600,
-    why: "首窗必须是地图不是领土。2026-09-24 裁定 22 换双闸后重标：首窗装的已是**完整骨架**（240 条），水位 3460 折算 token 未动",
+    max: 6_200,
+    why: "首窗必须是地图不是领土。2026-09-24 裁定 22 换双闸后重标：首窗装的已是**完整骨架**（240 条），水位 3460 折算 token 未动；2026-09-26 M4 裁定 4 大纲行追加 tags（top5/≤20字符）属设计变更重标：实测水位 5887",
   },
   {
     id: "structured.first_window_response_bytes",
-    max: 12_000,
-    why: `裁定 22 的主闸口径就是它：整次响应的 UTF-8 字节（含信封、评分、指南、名片原文），硬顶 ${CONFIG.outlineWindowMaxBytes}。10513 是 2026-09-24 实测——"大目录一窗给完整份骨架"离主闸还有约 4 倍余量，这条按水位卡，不等硬顶`,
+    max: 17_000,
+    why: `裁定 22 的主闸口径就是它：整次响应的 UTF-8 字节（含信封、评分、指南、名片原文），硬顶 ${CONFIG.outlineWindowMaxBytes}。10513 是 2026-09-24 实测——"大目录一窗给完整份骨架"离主闸还有约 4 倍余量，这条按水位卡，不等硬顶；2026-09-26 M4 裁定 4 大纲行追加 tags 属设计变更重标：实测水位 15829，离硬顶仍有 2.5 倍余量`,
   },
   { id: "structured.first_window_ratio_pct", max: 1.5, why: "AC-1 要求 <10%，现水位 0.6%，仍留 6 倍余量" },
   {
