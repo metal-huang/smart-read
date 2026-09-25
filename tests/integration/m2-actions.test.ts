@@ -62,13 +62,13 @@ async function call(client: Client, name: ToolName, args: Record<string, unknown
 }
 
 /**
- * 下钻入口 = 行号 + 文档号成对（裁定 20）。`loc` 给大纲条目或直接给行号；
+ * 下钻入口 = 目录那一行（裁定 24）：`loc` 给大纲条目或直接给行号；`document_id` 只是可选对账字段。
  * 按标题定位请在调用方先用 `byTitle(entries, …)` 取到条目——测试手里的线索不该比 Agent 多。
  */
 const section = (
   client: Client,
   loc: OutlineEntry | number,
-  extra: Record<string, unknown> & { document_id: string },
+  extra: Record<string, unknown> & { document_id?: string },
 ) =>
   call(client, "smart_read_section", {
     line: typeof loc === "number" ? loc : loc.line_range[0],
@@ -583,7 +583,7 @@ describe("AC-2 会话状态与缓存失效", () => {
     expect(doc.current_focus).toBe("s-服务治理");
   });
 
-  it("文件被外部修改 → 重新解析 + notices 提示；旧行号配旧文档号一律判失败（裁定 20 的版本闸门）", async () => {
+  it("文件被外部修改 → 重新解析 + notices 提示；旧坐标一律按漂移照读并报新坐标（裁定 24）", async () => {
     const { client } = await setup();
     const before = await collectOutline(client, BIG_DOC);
     const spansBefore = before.entries.map((n) => n.line_range.join("-"));
@@ -606,12 +606,14 @@ describe("AC-2 会话状态与缓存失效", () => {
     const appended = byTitle(after.entries, "追加章节");
     const rs = await section(client, appended, { session_id: before.session, document_id: after.documentId });
     expect((rs.payload as { content: string }).content).toContain("# 追加章节");
-    // 拿旧文档号 + 旧行号（文件改过）→ 判失败并叫重取目录，绝不静默用旧行号解释新文件
+    // 拿旧文档号 + 旧行号（文件改过）→ 裁定 24：漂移不拒读，正文照给、偏移与当前版本写在 notices 里
     const stale = await section(client, anchor, { session_id: before.session, document_id: before.documentId });
-    expect(stale.mode).toBe("plain_text");
-    expect(stale.mode_reason).toContain("文档已换版本");
-    expect(stale.mode_reason).toContain(before.documentId);
-    expect((stale.next_actions_hint ?? []).some((h) => h.includes("smart_read_outline(path="))).toBe(true);
+    expect(stale.mode).not.toBe("plain_text");
+    expect((stale.payload as { content: string }).content).toContain("# 采集");
+    expect(stale.notices?.join()).toContain(`document_id=${before.documentId}`);
+    expect(stale.notices?.join()).toContain("已按当前版本读取");
+    // 仍告诉它怎么拿整份新目录（判断权在调用方）
+    expect((stale.next_actions_hint ?? []).some((h) => h.includes("smart_read_section("))).toBe(true);
   });
 
   it("同一个 session_id 复用、LRU 文档桶登记", async () => {
@@ -914,7 +916,7 @@ describe("§4.2 大目录先给骨架（2026-09-22 裁定）", () => {
 });
 
 describe("§3.1.5 跨工具文档解析三规则（裁定 10）", () => {
-  it("规则 1：两份文档连行号都一模一样 → 唯一性是（行号, 文档号）二元组，错配一律拦下", async () => {
+  it("规则 1：两份文档连行号都一模一样 → 读哪份由 path/焦点说了算，错配的文档号按漂移明说（裁定 24）", async () => {
     const { client } = await setup();
     const a = await outline(client, DUP_A);
     const b = await outline(client, DUP_B);
@@ -931,10 +933,10 @@ describe("§3.1.5 跨工具文档解析三规则（裁定 10）", () => {
     // 各节回带的 section_id 仍按内容寻址，两份文档里字面量相同（id 不携带文档信息）
     expect((rsA.payload as { section_id: string }).section_id).toBe((rsB.payload as { section_id: string }).section_id);
 
-    // 拿 A 的文档号去开 B：版本闸门判失败，绝不"就近解释"
+    // 拿 A 的文档号去开 B：读的是 B（path 说了算），但凭证对不上必须在 notices 里说破，不许静默
     const cross = await section(client, lineA, { path: DUP_B, session_id: a.session_id, document_id: a.document_id! });
-    expect(cross.mode).toBe("plain_text");
-    expect(cross.mode_reason).toContain("文档已换版本");
+    expect((cross.payload as { content: string }).content).toContain("乙的引言内容");
+    expect(cross.notices?.join()).toContain(`document_id=${a.document_id}`);
   });
 
   it("规则 2：不带 path 在焦点文档内解析；带 path 锚定并更新焦点", async () => {

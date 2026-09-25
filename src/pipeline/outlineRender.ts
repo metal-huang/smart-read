@@ -138,8 +138,11 @@ function takeChars(text: string, n: number): string {
   return chars.length > n ? chars.slice(0, n).join("") : text;
 }
 
-/** 裁定 22⑥ 的截断标记：砍了要看得见，后缀里的数字就是闸值本身 */
-const LINE_TRUNC_MARK = `...(超 ${CONFIG.outlineLineMaxChars} 字符已截)`;
+/**
+ * 裁定 22⑥ 的截断标记：砍了要看得见，后缀里的数字就是闸值本身。
+ * 导出给 `heading` 入参用（裁定 24）：调用方从目录行上抄回来的标题可能带着这个尾巴。
+ */
+export const LINE_TRUNC_MARK = `...(超 ${CONFIG.outlineLineMaxChars} 字符已截)`;
 
 /**
  * 大纲行的对外载体（裁定 20）：`标题原文 {起-止 子节数 规模}`。

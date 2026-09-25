@@ -35,7 +35,7 @@ const TOOLS: Array<{
   {
     name: "smart_read_outline",
     description:
-      "返回目标 Markdown 文档的大纲目录与元信息。目录是 Markdown 本身：一行一条，标题原文逐字等于源文件那一行（层级由自带的井号表达），行尾附 {起-止 子节数 规模} 尾注——起始行即 smart_read_section 的入口。大目录默认只铺开前两层；每窗受「整次响应 ≤ 40 KB / 目录 ≤ 2000 行」双闸封顶，超限回带续读游标。对任何文件的首次调用必先经过本工具；对无结构文档自动降级并说明原因。",
+      "返回目标 Markdown 文档的大纲目录与元信息。目录是 Markdown 本身：一行一条，标题原文逐字等于源文件那一行（层级由自带的井号表达），行尾附 {起-止 子节数 规模} 尾注——把这一行的标题或尾注行号抄给 smart_read_section 就能读那一节。大目录默认只铺开前两层；每窗受「整次响应 ≤ 40 KB / 目录 ≤ 2000 行」双闸封顶，超限回带续读游标。对任何文件的首次调用必先经过本工具；对无结构文档自动降级并说明原因。",
     properties: {
       path: { type: "string", description: "目标 Markdown 文件的绝对路径或相对路径（.md/.markdown）" },
       outline_from_line: {
@@ -58,16 +58,26 @@ const TOOLS: Array<{
   {
     name: "smart_read_section",
     description:
-      "按大纲目录行的行号读取章节内容。行号与文档号必须成对给出（成对来自同一次 outline 响应），文件一旦改动文档号即变、旧行号不予解释。depth 控制展开子节层级；内容超预算按文档顺序截断并提供 content_offset 续读；响应自带 breadcrumb 与续读提示。",
+      "读取大纲某一节的内容，入参照抄目录那一行即可：那一行的标题文本，和行尾注 {起-止 子节数 规模} 里的行号。标题与行号至少给一个；两个都给时以标题定位、行号当核对——文件改过时标题的位置会漂，此时照读并在 notices 里告诉你它现在在哪几行，由你决定是否重取大纲。depth 控制展开子节层级；内容超预算按文档顺序截断并提供 content_offset 续读；响应自带 breadcrumb 与续读提示。",
     properties: {
+      heading: {
+        type: "string",
+        description:
+          "目录那一行的标题文本，原样抄（如 `2.1 安装`，带不带井号都认）。按前缀匹配——超长标题在大纲里本就是被截断显示的，抄到前缀即可",
+      },
       line: {
         type: "integer",
         description:
-          "目标章节的起始行号：取大纲那一行尾注 {起-止 子节数 规模} 里的起始行。落在哪一节就取哪一节，多层嵌套时取最深的一节",
+          "目标章节的起始行号：取大纲那一行尾注 {起-止 子节数 规模} 里的起始行。与 heading 至少给一个；两个都给时以 heading 定位、本值作核对",
+      },
+      upto: {
+        type: "integer",
+        description: "可选。同一尾注里的结束行号，纯自证：与当前版本对不上即按漂移处理，在 notices 里报出新范围",
       },
       document_id: {
         type: "string",
-        description: "版本凭据：上次 smart_read_outline 响应顶层的 document_id，原样带回。行号只在该版本内有效",
+        description:
+          "可选。**不再是入口凭证**：响应仍回带它作交叉引用；显式带上时服务端照旧比对，对不上按漂移报新坐标（不判失败）",
       },
       depth: {
         type: "integer",
@@ -82,21 +92,26 @@ const TOOLS: Array<{
       path: {
         type: "string",
         description:
-          "可选。跨文档锚定：显式指定行号所属的文档并将其设为会话焦点；不传则在当前焦点文档内解析（见 PRD §3.1.5）",
+          "可选。跨文档锚定：显式指定所属文档并将其设为会话焦点；不传则在当前焦点文档内解析（见 PRD §3.1.5）",
       },
       ...sessionIdProp,
     },
-    required: ["line", "document_id"],
+    required: [],
     argsSchema: z
       .object({
-        line: z.number().int().min(1, "line 必须是 1 以上的行号"),
-        document_id: z.string().min(1, "document_id 不能为空（取自 outline 响应的 document_id）"),
+        heading: z.string().min(1, "heading 不能为空（抄目录那一行的标题文本，或改用 line）").optional(),
+        line: z.number().int().min(1, "line 必须是 1 以上的行号").optional(),
+        upto: z.number().int().min(1, "upto 必须是 1 以上的行号").optional(),
+        document_id: z.string().min(1, "document_id 不能为空").optional(),
         depth: z.number().int().min(0).max(6).optional(),
         content_offset: z.number().int().min(0).optional(),
         path: z.string().optional(),
         session_id: z.string().optional(),
       })
-      .strict(),
+      .strict()
+      .refine((a) => a.heading !== undefined || a.line !== undefined, {
+        message: "heading 与 line 至少要给一个：抄目录那一行的标题文本，或尾注 {起-止} 里的起始行",
+      }),
     handle: (args, sessions) => handleSection(args as SectionArgs, sessions),
   },
   {

@@ -26,6 +26,7 @@ import { parseStructure } from "./pipeline/structureParser.js";
 import { detect } from "./pipeline/formatDetector.js";
 import { buildLineStarts, indexSections } from "./pipeline/sectionIndexer.js";
 import {
+  LINE_TRUNC_MARK,
   paginateOutline,
   renderOutline,
   renderOutlineLines,
@@ -105,7 +106,7 @@ function withSessionNotice(envelope: Envelope, notice: string | undefined): Enve
   return { ...envelope, notices: [...(envelope.notices ?? []), notice] };
 }
 
-/** §3.1.5 规则 3：焦点缺失 / section_id 不在焦点文档内 → 列会话内文档清单供带 path 重试 */
+/** §3.1.5 规则 3：焦点缺失 / 坐标查无 → 列会话内文档清单供带 path 重试 */
 function unresolvedFailure(
   tool: "smart_read_section" | "smart_read_search",
   session: Session,
@@ -470,9 +471,7 @@ function outlineEnvelope({
     hints.push(outlineFromLineHint(p.absPath, window.next_outline_from_line));
   }
   hints.push(
-    ...(window.entries.length > 0
-      ? outlineHints(window.entries[0].line_range[0], doc.documentId)
-      : [searchHint(), statusHint()]),
+    ...(window.entries.length > 0 ? outlineHints(window.entries[0].line_range) : [searchHint(), statusHint()]),
   );
   if (rendered.presentation.folded_below_level !== null) hints.push(unfoldHint());
 
@@ -518,6 +517,111 @@ function sectionAtLine(roots: IndexedNode[], line: number): IndexedNode | undefi
   return best;
 }
 
+/**
+ * 标题归一（裁定 24）：调用方从目录那一行抄回来的标题可能带井号、带截断尾巴、带首尾空白。
+ * 节点侧按 `level` 剥它该带的那几个井号——井号数量是 mdast 给的真值，不去正则猜结构；
+ * setext 标题本就不带井号，剥不上就原样用。
+ */
+function normalizeHeading(raw: string, ownHashes = ""): string {
+  let t = raw.trim();
+  if (t.endsWith(LINE_TRUNC_MARK)) t = t.slice(0, -LINE_TRUNC_MARK.length).trim();
+  if (ownHashes !== "") {
+    if (t.startsWith(ownHashes)) t = t.slice(ownHashes.length).trim();
+  } else {
+    let i = 0;
+    while (i < t.length && t[i] === "#") i++;
+    t = t.slice(i).trim();
+  }
+  return t;
+}
+
+const nodeHeading = (node: IndexedNode): string => normalizeHeading(node.title, "#".repeat(node.level));
+
+const headingLabel = (node: IndexedNode): string => `《${nodeHeading(node)}》第 ${node.lineRange[0]} 行`;
+
+type Located = { node: IndexedNode; drift: string[] } | { miss: string };
+
+/**
+ * 定位一节（裁定 24）。标题优先、行号当校验：文件改动后标题比行号稳，而漂移恰恰是要报的东西。
+ * 三态里的"漂移"不拒读——把新坐标写进 notices，要不要重取整份大纲由调用方判断。
+ */
+function locateSection(p: ParsedDoc, args: SectionArgs, documentId: string): Located {
+  const drift: string[] = [];
+  if (args.document_id !== undefined && args.document_id !== documentId) {
+    drift.push(
+      `你带的 document_id=${args.document_id} 与当前版本 ${documentId} 不符（文件在取目录后被改过），已按当前版本读取`,
+    );
+  }
+
+  let node: IndexedNode | undefined;
+  if (args.heading !== undefined) {
+    const want = normalizeHeading(args.heading);
+    if (want === "") return { miss: `heading 是空串：抄目录那一行的标题文本（不带井号也行），或改用 line=<起始行>` };
+    const nodes = Array.from(p.index.values());
+    const hits = nodes.filter((n) => {
+      const have = nodeHeading(n);
+      return have === want || have.startsWith(want) || want.startsWith(have);
+    });
+    if (hits.length === 0) {
+      const loose = nodes.filter((n) => nodeHeading(n).includes(want)).slice(0, CONFIG.headingCandidateMax);
+      return {
+        miss: `《${want}》在 ${p.absPath} 的目录里没有匹配的节。${
+          loose.length > 0 ? `相近的有：${loose.map(headingLabel).join("、")}。` : ""
+        }要么照抄目录那一行的标题与行号，要么重取目录`,
+      };
+    }
+    const exact = hits.filter((n) => nodeHeading(n) === want);
+    let picked = exact.length > 0 ? exact : hits;
+    if (picked.length > 1 && args.line !== undefined) {
+      const byDistance = [...picked].sort(
+        (a, b) => Math.abs(a.lineRange[0] - args.line!) - Math.abs(b.lineRange[0] - args.line!),
+      );
+      const nearest = byDistance[0]!;
+      const runnerUp = byDistance[1]!;
+      if (Math.abs(nearest.lineRange[0] - args.line) < Math.abs(runnerUp.lineRange[0] - args.line)) {
+        picked = [nearest];
+      }
+    }
+    if (picked.length > 1) {
+      return {
+        miss: `《${want}》在 ${p.absPath} 里命中 ${picked.length} 个同名节：${picked
+          .slice(0, CONFIG.headingCandidateMax)
+          .map(headingLabel)
+          .join("、")}。把目录那一行的起始行号一起带上（line=…）来消歧，不替调用方猜一节出来`,
+      };
+    }
+    node = picked[0]!;
+  } else if (args.line !== undefined) {
+    node = sectionAtLine(p.roots, args.line);
+    if (!node) {
+      const first = p.roots[0];
+      const last = p.roots[p.roots.length - 1];
+      const nearest =
+        first && args.line < first.lineRange[0]
+          ? `最小合法起始行是 ${first.lineRange[0]}（${headingLabel(first)}）`
+          : last
+            ? `最大可用起始行是 ${last.lineRange[0]}（${headingLabel(last)}）`
+            : "本文档没有可定位的章节";
+      return {
+        miss: `第 ${args.line} 行不落在 ${p.absPath} 任何章节的行号范围内（全文 ${p.lineStarts.length} 行）。${nearest}——照抄目录那一行的标题与行号，或重取目录`,
+      };
+    }
+  } else {
+    return { miss: "heading 与 line 至少要给一个：照抄目录那一行的标题文本，或尾注 {起-止} 里的起始行" };
+  }
+
+  const [start, end] = node.lineRange;
+  const stale: string[] = [];
+  if (args.heading !== undefined && args.line !== undefined && args.line !== start) stale.push(`第 ${args.line} 行`);
+  if (args.upto !== undefined && args.upto !== end) stale.push(`结束行 ${args.upto}`);
+  if (stale.length > 0) {
+    drift.push(
+      `你给的坐标（${stale.join("、")}）与当前版本不符：《${nodeHeading(node)}》现在在 ${start}-${end} 行，已按新坐标返回`,
+    );
+  }
+  return { node, drift };
+}
+
 export async function handleSection(args: SectionArgs, sessions: SessionManager): Promise<Envelope> {
   sessions.sweep();
   const { session } = sessions.getOrCreate(args.session_id);
@@ -527,29 +631,18 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
   const { doc, changed, cacheHit, parseMs } = loaded;
   const p = doc.parsed;
 
-  // 版本闸门：行号是"版本内"的坐标，文件一改就全部重新排队。对不上宁可让重取目录，
-  // 也绝不拿旧行号解释新文件——那会静默给错内容，比报错糟得多
-  if (args.document_id !== doc.documentId) {
+  const located = locateSection(p, args, doc.documentId);
+  if ("miss" in located) {
     return withSessionNotice(
-      businessFailure(
-        "smart_read_section",
-        session,
-        `文档已换版本：请求带的 document_id=${args.document_id}，${p.absPath} 当前是 ${doc.documentId}。行号只在版本内有效，旧行号不予解释，请重取目录`,
-        [outlineHint(p.absPath)],
-      ),
+      unresolvedFailure("smart_read_section", session, located.miss, {
+        requested: args.heading ?? String(args.line ?? ""),
+        documentId: doc.documentId,
+        focusPath: p.absPath,
+      }),
       staleSession,
     );
   }
-
-  const node = sectionAtLine(p.roots, args.line);
-  if (!node) {
-    return unresolvedFailure(
-      "smart_read_section",
-      session,
-      `第 ${args.line} 行不落在 ${p.absPath} 任何章节的行号范围内（全文 ${p.lineStarts.length} 行）。取目录行尾注 {起-止 …} 里的起始行`,
-      { requested: String(args.line), documentId: doc.documentId, focusPath: p.absPath },
-    );
-  }
+  const { node, drift } = located;
 
   const depth = args.depth ?? 0;
   const { payload, notices } = readSection(node, p.index, p.source, p.lineStarts, depth, args.content_offset);
@@ -561,14 +654,15 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
 
   let hints: string[];
   if (payload.truncated && payload.next_content_offset !== null) {
-    hints = [sectionOffsetHint(node.lineRange[0], doc.documentId, payload.next_content_offset), searchHint()];
+    hints = [sectionOffsetHint(node.lineRange, payload.next_content_offset), searchHint()];
   } else if (node.children.length > 0) {
-    hints = [sectionHint(node.children[0].lineRange[0], doc.documentId), searchHint()];
+    hints = [sectionHint(node.children[0].lineRange), searchHint()];
   } else {
     hints = [statusHint()];
   }
 
-  const allNotices = changed ? ["文件已被修改，结构已重新解析", ...notices] : notices;
+  // 漂移不拒读（裁定 24）：正文照给，偏移与新坐标写在 notices 里，重不重取大纲由调用方判
+  const allNotices = [...(changed ? ["文件已被修改，结构已重新解析"] : []), ...drift, ...notices];
   return withSessionNotice(
     makeEnvelope({
       tool: "smart_read_section",

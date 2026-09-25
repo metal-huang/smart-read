@@ -2,7 +2,7 @@
 
 给 Agent 用的**长文档阅读工具**：不一次把整篇 Markdown 塞进上下文，而是先给目录、再按你点的那一节给正文。方向与 RAG 相反——不在写入时切好块存进库，而是**读取时按文档结构现切**，所以没有任何向量库、没有网络调用、没有落盘缓存（会话态只在内存里）。
 
-值不值，看一个真实对照（2026-09-24 实测，两侧同一把折算尺）：本仓那份 PRD 全文 **48,589 字节 / 约 21,897 token**；第一次调用的整个响应——30 行目录加上元信息与提示——只有 **约 1,028 token**，约 1/21。之后每轮只为你点的那一节正文付费。
+值不值，看一个真实对照（2026-09-25 实测，两侧同一把折算尺）：本仓那份 PRD 全文 **53,732 字节 / 约 24,275 token**；第一次调用的整个响应——30 行目录加上元信息与提示——只有 **约 1,029 token**，约 1/24。之后每轮只为你点的那一节正文付费。
 
 ```
 smart_read_outline ──目录（一行一节）──▶ 你挑一行
@@ -12,7 +12,7 @@ smart_read_outline ──目录（一行一节）──▶ 你挑一行
                                    smart_read_section ──▶ 只有那一节的正文
 ```
 
-> **⚠ 定位把手正在改判（裁定 24，2026-09-25 拍板，代码未动）**：下钻照抄目录那一行即可——`heading`（标题文本）+ `line`/`upto`（同一行尾注的 `{起-止}`），`heading` 与 `line` 至少给一个，**`document_id` 不再是必填**。改判理由、漂移三态与验收见 [DESIGN 定位把手改判](docs/design/20260925_DESIGN_章节定位把手改判.md)。**下面第二节起的响应示例与"四工具契约速查"是 2026-09-24 的真实捕获，仍带 `document_id`**；那条落地后一并改掉。
+> **下钻只需照抄目录那一行**（裁定 24，2026-09-25 落地）：`heading`（那一行的标题文本）+ `line`/`upto`（同一行尾注的 `{起-止}`），**标题与行号至少给一个**，`document_id` 不必带。文件改过导致坐标漂移时不拒读，而是在 `notices` 里告诉你它现在在哪几行。理由与三态细则见 [DESIGN 定位把手改判](docs/design/20260925_DESIGN_章节定位把手改判.md)。
 
 ---
 
@@ -56,23 +56,23 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 
 ```jsonc
 {
-  "session_id": "sess-e3f24fb6b588",
-  "document_id": "ae671d715893",          // 文档版本号，响应回带供对账（下钻不必带它，见下）
+  "session_id": "sess-8bca183d337a",
+  "document_id": "f2790e6629af",          // 文档版本号，响应回带供对账与交叉引用（下钻不必带它）
   "mode": "structured",
-  "token_estimate": 1028,                  // 仅"这次响应多大"的估算，不是计费数字
+  "token_estimate": 1029,                  // 仅"这次响应多大"的估算，不是计费数字
   "payload": {
-    "file_meta": { "size_bytes": 48589, "total_tokens_estimate": 21897 },
+    "file_meta": { "size_bytes": 53732, "total_tokens_estimate": 24275 },
     "structure": {
       "total_sections": 30, "max_depth": 3,
       "truncated": false, "next_outline_from_line": null, "remaining_entries": 0,
       "presentation": { "form": "tree", "folded_below_level": null, "encoding": "markdown" },
-      "outline": "# PRD：SmartRead MCP —— 面向 Agent 的结构感知渐进式文档阅读工具 {1-399 8 21.9k}\n## 第一部分：背景与动机 {9-81 5 3.2k}\n### 1.1 要解决的问题 {11-22 0 366}"
+      "outline": "# PRD：SmartRead MCP —— 面向 Agent 的结构感知渐进式文档阅读工具 {1-406 8 24.3k}\n## 第一部分：背景与动机 {9-81 5 3.2k}\n### 1.1 要解决的问题 {11-22 0 366}"
     },
-    "structure_quality": { "score": 0.49, "strategy_hint": "结构中等，建议下钻与 smart_read_search 结合",
-      "metrics": { "heading_density": 1.37, "avg_paragraph_tokens": 782, "lexical_cohesion": 0.113, "top_term_dispersion": 0.53 } }
+    "structure_quality": { "score": 0.47, "strategy_hint": "结构中等，建议下钻与 smart_read_search 结合",
+      "metrics": { "heading_density": 1.24, "avg_paragraph_tokens": 867, "lexical_cohesion": 0.111, "top_term_dispersion": 0.53 } }
   },
   "next_actions_hint": [
-    "smart_read_section(line=1, document_id=\"ae671d715893\", depth=0)",
+    "smart_read_section(line=1, upto=406, depth=0)",   // 两个数都来自目录第一行的尾注，照抄即用
     "smart_read_search(query='<关键词或问题>')",   // 注：这条当前只会拿到占位响应，见第五节
     "smart_read_status()"
   ]
@@ -91,9 +91,17 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 - 标题**不美化**：闭合井号 `## 标题 ##`、多余空格、行内标记一律原样保留，setext 标题（下面压 `====` 那种）就没有井号——因为"这一行逐字等于源文件那一行"比好看值钱。唯一的例外是**超长标题**：超过 2000 字符只留前 2000，并加 `...(超 2000 字符已截)`。
 - 层级看井号，我们**不按深度补写**；`{}` 从**行尾往前**剥，所以标题里自己写成一串 `{5-24 4 2.6k}` 也能完整还原。
 
-**2）按行号取那一节：**`smart_read_section({ line: 11, document_id: "ae671d715893", depth: 0 })`
+**2）取那一节的正文：**`smart_read_section({ line: 11, upto: 22 })`——或者只把标题抄回来 `smart_read_section({ heading: "### 1.1 要解决的问题" })`，标题与行号至少给一个，两个都给时以标题定位、行号当核对。
 
 返回 `content`（含标题行原文）、`section_id`、`line_range`、`breadcrumb`（父/前/后 + 同级总数）、`children`。正文超过 3000 token 就切在段落边界并给 `next_content_offset`，回传即续读——**绝不会截了就算**。
+
+文件在你取完目录后被改过？这一节照样给你，只是在 `notices` 里明说：
+
+```
+你给的坐标（第 4 行、结束行 6）与当前版本不符：《1.1 要解决的问题》现在在 7-9 行，已按新坐标返回
+```
+
+要不要重取整份大纲由你判断——多数时候不必，因为你要读的那一节已经到手了。同名节有两处且你只给了标题，则不猜，回候选清单让你补行号。
 
 **3）没有结构的文档也照样给地图**（`mode` 换成 `degraded_summary`，原因写在 `mode_reason`）：
 
@@ -116,13 +124,13 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 | 工具 | 必填 | 可选 | 干什么 |
 | :--- | :--- | :--- | :--- |
 | `smart_read_outline` | `path` | `session_id`、`outline_from_line` | 打开/刷新文档，给目录、元信息、结构质量建议。**任何文件的第一次调用都走它。** |
-| `smart_read_section` | `line`、`document_id` | `session_id`、`path`、`depth`、`content_offset` | 按行号取那一节；`depth=1/2` 连子节一起给（受 8000 token 总预算约束）。**裁定 24 落地后必填改为 `heading` 与 `line` 至少一个，`document_id` 移入可选** |
+| `smart_read_section` | `heading` 与 `line` 至少一个 | `session_id`、`path`、`upto`、`document_id`、`depth`、`content_offset` | 取那一节；`depth=1/2` 连子节一起给（受 8000 token 总预算约束）。坐标漂移时照读并在 `notices` 报新坐标 |
 | `smart_read_status` | — | `session_id` | 会话内文档清单、各自焦点与已读章节、缓存命中/重建/淘汰计数 |
 | `smart_read_search` | `query` | `session_id`、`path` | **尚未交付**（M4），现在只回一句占位说明 |
 
 三条一定要记住的语义：
 
-1. **行号 + 文档号必须成对，且来自同一次目录响应。** 文件一旦被外部改动，`document_id` 就变，旧行号一律不解释（直接判失败并叫重取目录）——静默给错内容比报错危险得多。行号不是数组下标，它是源文件里真实印出来、你也能拿去 Grep 的坐标。（**⚠ 本条正在被裁定 24 改判**：成对必填换成"照抄目录那一行"，版本对不上从判失败改成**照读 + 在 `notices` 里报出新坐标**；改判落地前以本条为准。）
+1. **把手是目录那一行，不是版本号。** 抄标题或抄尾注里的行号（至少给一个）就能读；`document_id` 只是响应回带的对账字段，不带也照读。行号是源文件里真实印出来、你也能拿去 Grep 的坐标，不是数组下标。文件被改过时我们照读你要的那一节，同时把新坐标写进 `notices`——**绝不静默给错内容**，但也不逼你重取目录。
 2. **`mode` 不是闸门。** structured 还是降级只改变默认呈现，`content_offset` 与行号下钻在任何模式下都能用，不会因为"这文档烂"就把你锁死。
 3. **业务失败全在响应体里**（`mode` + `mode_reason` + `payload: null`），只有用法错误（缺必填、参数非法、传了不认识的参数）才会在协议层被拒。
 

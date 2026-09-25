@@ -63,14 +63,17 @@ export function outlineHint(path: string): string {
   return `smart_read_outline(path=${q(path)})`;
 }
 
-/** 入口把手是"行号 + 文档号"成对（裁定 20），hint 必须把两者都给全，否则照抄即失败 */
-export function sectionHint(line: number, documentId: string, depth = 0): string {
-  return `smart_read_section(line=${line}, document_id=${q(documentId)}, depth=${depth})`;
+/**
+ * 入口把手是目录那一行（裁定 24）：hint 里的每个值都必须能在目录行上原样抄到，
+ * 所以只给行号范围（尾注自带），不再要求调用方去上一次响应里找版本凭证。
+ */
+export function sectionHint(range: [number, number], depth = 0): string {
+  return `smart_read_section(line=${range[0]}, upto=${range[1]}, depth=${depth})`;
 }
 
 /** truncated 时的续读示例（PRD §3.2：截断必须含 content_offset 续读示例） */
-export function sectionOffsetHint(line: number, documentId: string, offset: number): string {
-  return `smart_read_section(line=${line}, document_id=${q(documentId)}, content_offset=${offset})`;
+export function sectionOffsetHint(range: [number, number], offset: number): string {
+  return `smart_read_section(line=${range[0]}, upto=${range[1]}, content_offset=${offset})`;
 }
 
 /**
@@ -83,12 +86,12 @@ export function outlineFromLineHint(path: string, fromLine: number): string {
 
 /** 折叠可逆是裁定 3 接受误折叠风险的前提，必须把展开路径显式告诉 Agent */
 export function unfoldHint(): string {
-  return "深层已折叠：取目录里该行尾注 {起-止 …} 的起始行，用 smart_read_section(line=<起始行>, document_id='<本次响应的 document_id>', depth=1) 展开一层，或带 outline_from_line=<下一窗首行的起始行> 续读大纲";
+  return "深层已折叠：取目录里该行尾注 {起-止 …} 的两个行号，用 smart_read_section(line=<起始行>, upto=<结束行>, depth=1) 展开一层，或带 outline_from_line=<下一窗首行的起始行> 续读大纲";
 }
 
-/** 还不知道行号时的用法提示（status 用）：入口是"行号 + 文档号"成对，占位符照抄即失败 */
+/** 还不知道坐标时的用法提示（status 用）：两个值都从目录那一行上抄 */
 export function sectionUsageHint(): string {
-  return "smart_read_section(line=<目录行尾注的起始行>, document_id='<outline 响应的 document_id>')";
+  return "smart_read_section(heading='<目录那一行的标题原文>', line=<尾注 {起-止} 的起始行>)";
 }
 
 export function searchHint(): string {
@@ -99,6 +102,6 @@ export function statusHint(): string {
 }
 
 /** outline 首次响应的 hint 必须包含"如何下钻"的示例（PRD §3.2） */
-export function outlineHints(sampleLine: number, documentId: string): string[] {
-  return [sectionHint(sampleLine, documentId), searchHint(), statusHint()];
+export function outlineHints(sampleRange: [number, number]): string[] {
+  return [sectionHint(sampleRange), searchHint(), statusHint()];
 }

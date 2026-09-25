@@ -17,12 +17,23 @@ export interface OutlineArgs {
 /** smart_read_section 入参（PRD §3.1.2；path 缺省时解析于会话焦点文档，见 §3.1.5） */
 export interface SectionArgs {
   /**
-   * 入口把手：大纲那一行尾注里的起始行（裁定 20）。行号是源文件里真实印出的坐标，
-   * 不是数组下标；落在哪一节就取哪一节（多层同名标题因此天然不歧义）。
+   * 入口把手之一（裁定 24）：目录那一行的标题文本，原样抄。按前缀匹配——
+   * 超长标题在大纲里是被截断显示的，抄到前缀就够。与 `line` 至少给一个。
    */
-  line: number;
-  /** 与 `line` 成对出现的版本凭据：来自上次 outline/section 响应的 document_id，对不上即判失败 */
-  document_id: string;
+  heading?: string;
+  /**
+   * 入口把手之二（裁定 24）：大纲那一行尾注里的起始行。行号是源文件里真实印出的坐标，
+   * 不是数组下标；落在哪一节就取哪一节（多层嵌套时取最深的一节）。
+   * 与 `heading` 同时给出时**以标题定位、行号当核对**，对不上按漂移报新坐标。
+   */
+  line?: number;
+  /** 可选自证：同一行尾注里的结束行号，与当前版本不符即按漂移处理 */
+  upto?: number;
+  /**
+   * 不再是入口凭证（裁定 24）：所有响应仍回带它作交叉引用；显式带上时服务端照旧比对，
+   * 对不上按漂移报新坐标（不判失败）。
+   */
+  document_id?: string;
   depth?: number;
   content_offset?: number;
   path?: string;

@@ -6,6 +6,11 @@ export const CONFIG = {
   depthTokenBudget: 8000,
   /** 会话 TTL：30 分钟无访问即失效，惰性清扫 */
   sessionTtlMs: 30 * 60_000,
+  /**
+   * 裁定 24：`heading` 歧义或查无时，一条回复里最多列几个候选节。
+   * 5 是"人能一次扫完、又不至于把整份目录塞进失败信封"的取值。
+   */
+  headingCandidateMax: 5,
   /** F4：进程级会话数上限（反模式 7 要求 TTL 与上限两者皆有），超限淘汰最久未访问 */
   sessionCountLimit: 50,
   /**
