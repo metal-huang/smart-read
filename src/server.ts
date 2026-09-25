@@ -118,12 +118,21 @@ const TOOLS: Array<{
   {
     name: "smart_read_search",
     description:
-      "在文档内搜索关键词（当前为占位实现，功能在 M4 交付）。词法三层检索（BM25 + CJK bigram + 模糊兜底）上线后：命中结果定位到章节级并带上下文预览，零网络。默认搜索范围是会话当前焦点文档，跨文档搜索 v1 不提供。",
+      "在文档内做结构感知搜索（对标 Grep 的定位工具）：关键词/自然语言均可，返回 grep 式命中清单——一行一条 `行号 方式: 原文`、按相关度降序，每条命中的所属节以锚点（`## 标题 {起-止}`）在节变化处标出；命中行号本身就是合法把手，抄给 smart_read_section(line=<命中行>) 即可下钻精读。词法三层检索（BM25 + CJK bigram + 模糊兜底），零网络；同义改写召回由 v2 本地语义模型提供。默认搜索范围是会话当前焦点文档，跨文档搜索 v1 不提供。",
     properties: {
       query: { type: "string", description: "关键词或自然语言问题" },
       path: {
         type: "string",
         description: "可选。指定则搜索该文档（并设为会话焦点）；不传则搜索当前焦点文档（见 PRD §3.1.5）",
+      },
+      limit: {
+        type: "integer",
+        description:
+          "可选。最大返回条数，默认 100（上限同为 100，超出按 100 计）；与整次响应 40 KB 双闸先到先停，截断时 total_hits 如实报出",
+      },
+      context: {
+        type: "integer",
+        description: "可选。每条命中前后各带 N 行上下文（grep 的 :/- 惯例），默认 0 只给命中行",
       },
       session_id: { type: "string", description: "可选，用于延续会话状态" },
     },
@@ -132,6 +141,8 @@ const TOOLS: Array<{
       .object({
         query: z.string().min(1, "query 不能为空"),
         path: z.string().optional(),
+        limit: z.number().int().min(1, "limit 至少是 1").optional(),
+        context: z.number().int().min(0, "context 不能为负").optional(),
         session_id: z.string().optional(),
       })
       .strict(),

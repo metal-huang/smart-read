@@ -44,6 +44,10 @@ export interface SectionArgs {
 export interface SearchArgs {
   query: string;
   path?: string;
+  /** 最大返回条数（裁定 1：默认与上限都是 100，超出按 100 计；与 40 KB 字节闸先到先停） */
+  limit?: number;
+  /** 每条命中前后各带 N 行上下文（裁定 2：grep 的 :/- 惯例，默认 0 只给命中行） */
+  context?: number;
   session_id?: string;
 }
 

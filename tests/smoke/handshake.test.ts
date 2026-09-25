@@ -83,7 +83,8 @@ describe("S2 四工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     expect(propsOf("smart_read_section")).not.toContain("section_id");
 
     expect(requiredOf("smart_read_search")).toEqual(["query"]);
-    expect(propsOf("smart_read_search")).toEqual(["query", "path", "session_id"]);
+    // 批 B 裁定 1/2：limit 控制条数闸（默认/上限 100），context 给 grep 式前后文（默认 0）
+    expect(propsOf("smart_read_search")).toEqual(["query", "path", "limit", "context", "session_id"]);
 
     expect(requiredOf("smart_read_status")).toEqual([]);
     expect(propsOf("smart_read_status")).toEqual(["session_id"]);
