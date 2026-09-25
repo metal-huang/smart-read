@@ -45,7 +45,7 @@
 ## 4. 测试
 
 - 单元 48 条（bm25/searchIndex/hitFormat/outlineTags）+ 接线处断言；`npm test` 全绿（353 passed / 1 skipped，2026-09-26 工作区实测）。
-- 集成端到端（AC-4）另见 `tests/integration/search-actions.test.ts`（本篇落档时在建，建成后本节不追写——数字跑 `npm test` 现查）。
+- 集成端到端（AC-4）见 §6。
 
 ## 5. 性能基线重标（设计变更，非实现退化）
 
@@ -57,3 +57,12 @@ tags 进大纲行使首窗变大，守卫确定性腿按既有协议重标（202
 | `structured.first_window_response_bytes` | 10513 → 12000 | 15829 → 17000（离 40960 硬顶仍有 2.5 倍余量） |
 
 占比类指标（`first_window_ratio_pct` ≤1.5%、`full_outline_ratio_pct` ≤5%）未触发，首窗仍 1 窗交付完整骨架。
+
+**耗时腿重钉与噪声甄别**（2026-09-26，工作区=本批完成态）：
+
+- `structured.outline_cold_ms` 基线 226 → **310**（实测中位 308/309/317 三轮）：+82ms 是 `buildSearchIndex` 全文取词——剖面：tokenize 19ms、unigram 展开 10ms、tf 记账 28ms、其余为建档/哈希（1040 节语料，71,439 个词项条目，索引重 5.9MB，远未及 64MB 缓存预算，无挤兑）。裁定 4"索引随解析一次建好两边用"的设计成本，非实现退化。
+- `section_chunk_hot` / `section_heading_hot` 的 rme 离散判红（±19~54%）：**环境噪声，已用 worktree 对照排除实现嫌疑**——同机同负载下批 B 前代码（4005204）同腿 rme 同样超 5%（8.36%），且新旧 p75 同为 ~0.25-0.34ms，只有长尾尖峰差异。当时机上有 ComfyUI python 工作负载在跑；rme 闸的设计就是拒绝不可信样本，机器空闲后应复测确认，不为它松闸或重钉基线。
+
+## 6. 端到端（AC-4）
+
+`tests/integration/search-actions.test.ts` 9 条：中英命中与锚点分组、200 码位截断、limit/context、120 命中钳 100 条且 `total_hits` 如实、fuzzy 整层标注、空命中建议不报错、降级文档无锚点、tags 上大纲行、`section(line=<命中行>)` 下钻闭环。跑 `npm test` 现查。

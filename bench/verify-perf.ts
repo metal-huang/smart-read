@@ -35,7 +35,9 @@ type MetricId = string;
  * 重钉是必须的：留着 3000 的话，将来退回 2000ms 也算"通过"，守卫就成了装饰。
  */
 const TIME_BASELINE: Record<MetricId, number> = {
-  "structured.outline_cold_ms": 226,
+  // 2026-09-26 批 B 重钉（226→310，实测中位 308/309/317）：裁定 4 的 search 索引随解析建（tags 与 search 共用），
+  // 冷启动多一次全文取词（1040 节语料 +82ms，profile 见 IMPL 批 B 篇 §5）——设计成本，非实现退化
+  "structured.outline_cold_ms": 310,
   "structured.outline_hot_ms": 1,
   "giant.hop1_ms": 2,
   "giant.hop2_ms": 1,

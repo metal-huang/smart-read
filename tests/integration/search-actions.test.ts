@@ -1,0 +1,249 @@
+/**
+ * 批 B 集成测试（PRD AC-4 主项）：smart_read_search 走完整 MCP 链路的端到端验收。
+ * 覆盖：中英关键词命中、grep 式命中行与锚点分组、200 字符截断、limit/context 入参、
+ * 100 条闸与 total_hits 如实报出、fuzzy 兜底标 method、空命中建议不报错、
+ * 降级文档无锚点、大纲行 tags、命中行号直接 section 下钻闭环。
+ */
+import { beforeAll, afterAll, describe, expect, it } from "vitest";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { Envelope, OutlineEntry, ToolName } from "../../src/types.js";
+import { createSmartReadServer } from "../../src/server.js";
+import { SessionManager } from "../../src/session/sessionManager.js";
+import { outlineEntries } from "../helpers/csv.js";
+
+/** 独占子目录：afterAll 整棵删 TMP，不能连带清走平级套件的临时目录 */
+const TMP = fileURLToPath(new URL("../.tmp/search/", import.meta.url));
+const SEARCH_DOC = `${TMP}search-doc.md`;
+const MANY_HITS_DOC = `${TMP}many-hits.md`;
+const PROSE_DOC = `${TMP}prose.md`;
+
+/** 超 200 字符的长行（200 码位截断的用例载体）："令牌桶" + 240 字填充 = 243 码位 */
+const LONG_LINE = `令牌桶${"填充文字".repeat(60)}`;
+
+async function setup() {
+  // 默认给一个不存在的配置文件路径：用例绝不能受开发者本人的 ~/.smartread/config.json 影响
+  const server = createSmartReadServer(new SessionManager({ configPath: join(TMP, "absent-config.json") }));
+  const client = new Client({ name: "test-client", version: "0.0.1" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  return { client };
+}
+
+async function call(client: Client, name: ToolName, args: Record<string, unknown>): Promise<Envelope> {
+  const result = await client.callTool({ name, arguments: args });
+  const text = (result.content as Array<{ type: string; text: string }>).find((c) => c.type === "text")!.text;
+  return JSON.parse(text) as Envelope;
+}
+
+const outline = (client: Client, path: string, extra: Record<string, unknown> = {}) =>
+  call(client, "smart_read_outline", { path, ...extra });
+const search = (client: Client, query: string, extra: Record<string, unknown> = {}) =>
+  call(client, "smart_read_search", { query, ...extra });
+
+interface SearchPayload {
+  query: string;
+  total_hits: number;
+  shown_hits: number;
+  truncated: boolean;
+  results: string;
+}
+
+const searchPayload = (e: Envelope): SearchPayload => e.payload as SearchPayload;
+
+/** 命中行 `行号 方式: 原文` / 上下文行 `行号-原文` / 锚点行 `## 标题 {起-止}` 的三类读者 */
+const HIT_ROW = /^(\d+) (bm25|fuzzy): (.*)$/;
+const CONTEXT_ROW = /^\d+-/;
+const ANCHOR_ROW = /^## .+ \{\d+-\d+\}$/;
+
+const hitRows = (results: string) =>
+  results
+    .split("\n")
+    .map((l) => HIT_ROW.exec(l))
+    .filter((m) => m !== null);
+
+/** 按标题片段定位一节——测试手里能有的东西，与 Agent 手里的一样多：只有目录文本 */
+const byTitle = (entries: readonly OutlineEntry[], needle: string): OutlineEntry => {
+  const hit = entries.find((e) => e.title.includes(needle));
+  if (!hit) throw new Error(`目录里没有含「${needle}」的标题行`);
+  return hit;
+};
+
+beforeAll(() => {
+  mkdirSync(TMP, { recursive: true });
+  // 行号布局（下钻闭环与锚点断言依赖它，改动内容时同步数行）：
+  //  1 # 部署指南 / 3 ## 安装（4-7 内容）/ 9 ## 配置（10-11 限流、令牌桶）/ 13 ## 附录（15 长行）
+  writeFileSync(
+    SEARCH_DOC,
+    [
+      "# 部署指南",
+      "",
+      "## 安装",
+      "先确认 Node 版本不低于 20。",
+      "使用 npm install 安装全部依赖。",
+      "install 完成后执行 npm run build 构建产物。",
+      "构建输出在 dist 目录。",
+      "",
+      "## 配置",
+      "配置文件 config.json 控制限流参数。",
+      "限流采用令牌桶算法，burst 上限可配。",
+      "",
+      "## 附录",
+      "",
+      LONG_LINE,
+    ].join("\n"),
+    "utf8",
+  );
+  // 120 次同一关键词：100 条闸的用例载体（120 > searchMaxHits）
+  writeFileSync(
+    MANY_HITS_DOC,
+    ["# 演习记录", "", ...Array.from({ length: 120 }, (_, i) => `第${i + 1}次洪水演习，水位正常。`)].join("\n"),
+    "utf8",
+  );
+  // 无标题散文：降级模式"可搜索但无锚点"的用例载体
+  writeFileSync(
+    PROSE_DOC,
+    ["蒲公英的种子随风散落到各处。", "", "巷口的老槐树每年春天发芽。", "", "蒲公英又被称作婆婆丁，随处可见。"].join(
+      "\n",
+    ),
+    "utf8",
+  );
+});
+
+afterAll(() => {
+  rmSync(TMP, { recursive: true, force: true });
+});
+
+describe("smart_read_search 端到端（AC-4）", () => {
+  it("中英关键词均能命中，一行一条 `行号 方式: 原文`，默认不带前后文", async () => {
+    const { client } = await setup();
+    // 英文关键词：命中行 5/6（同一节，锚点只在节变化处印一次）
+    const en = searchPayload(await search(client, "install", { path: SEARCH_DOC }));
+    expect(en.total_hits).toBe(2);
+    expect(en.shown_hits).toBe(2);
+    expect(en.truncated).toBe(false);
+    const enLines = en.results.split("\n");
+    expect(enLines[0]).toMatch(ANCHOR_ROW);
+    expect(enLines[0]).toContain("## 安装");
+    expect(hitRows(en.results).map((m) => Number(m[1]))).toEqual([5, 6]);
+    expect(en.results).toContain("5 bm25: 使用 npm install 安装全部依赖。");
+    // 默认 context=0：没有任何 `行号-原文` 上下文行
+    expect(enLines.some((l) => CONTEXT_ROW.test(l))).toBe(false);
+
+    // 中文关键词：跨两节各一命中，锚点在节变化处各印一行（run-length 分组）
+    const zh = searchPayload(await search(client, "令牌桶", { path: SEARCH_DOC }));
+    expect(zh.total_hits).toBe(2);
+    expect(hitRows(zh.results).map((m) => Number(m[1]))).toEqual([11, 15]);
+    const anchors = zh.results.split("\n").filter((l) => ANCHOR_ROW.test(l));
+    expect(anchors).toHaveLength(2);
+    expect(anchors[0]).toContain("## 配置");
+    expect(anchors[1]).toContain("## 附录");
+    // 锚点与 section 把手同一形状：标题 + {起-止}，与大纲条目对得上
+    const ov = await outline(client, SEARCH_DOC);
+    const entries = outlineEntries((ov.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure);
+    const cfg = byTitle(entries, "配置");
+    expect(anchors[0]).toBe(`${cfg.title} {${cfg.line_range[0]}-${cfg.line_range[1]}}`);
+  });
+
+  it("命中行原文超 200 字符截断加 …", async () => {
+    const { client } = await setup();
+    const p = searchPayload(await search(client, "令牌桶", { path: SEARCH_DOC }));
+    const long = hitRows(p.results).find((m) => Number(m[1]) === 15);
+    expect(long).toBeDefined();
+    expect(long![3].endsWith("…")).toBe(true);
+    // 200 码位原文 + 省略号（码位计，不是字节）
+    expect(Array.from(long![3]).length).toBe(201);
+    expect(long![3].startsWith("令牌桶")).toBe(true);
+  });
+
+  it("limit 往下调闸；context=N 按 grep 惯例给前后行，命中行不重复当上下文", async () => {
+    const { client } = await setup();
+    const lim = searchPayload(await search(client, "令牌桶", { path: SEARCH_DOC, limit: 1 }));
+    expect(lim.shown_hits).toBe(1);
+    expect(lim.total_hits).toBe(2);
+    expect(lim.truncated).toBe(true);
+
+    const ctx = searchPayload(await search(client, "install", { path: SEARCH_DOC, context: 1 }));
+    const ctxLines = ctx.results.split("\n");
+    // 命中 5 的前一行、命中 6 的后一行按 `行号-原文` 给出；行 5 本身是命中，不当 6 的前文重复印
+    expect(ctxLines).toContain("4-先确认 Node 版本不低于 20。");
+    expect(ctxLines).toContain("7-构建输出在 dist 目录。");
+    expect(ctxLines.filter((l) => l.startsWith("5")).length).toBe(1);
+    expect(hitRows(ctx.results)).toHaveLength(2);
+  });
+
+  it("超 100 条：limit 钳到固定上限，total_hits 如实报出，截断带提示", async () => {
+    const { client } = await setup();
+    const envelope = await search(client, "洪水", { path: MANY_HITS_DOC, limit: 200 });
+    const p = searchPayload(envelope);
+    expect(p.total_hits).toBe(120);
+    expect(p.shown_hits).toBe(100);
+    expect(p.truncated).toBe(true);
+    expect(envelope.notices).toContain("Refine query for more specific results");
+    // 截断时给"换个更准的词"的指引；命中行号单调升（同节同分按行号排）
+    expect(envelope.next_actions_hint).toContain("smart_read_search(query='<关键词或问题>')");
+    const lines = hitRows(p.results).map((m) => Number(m[1]));
+    expect(lines).toEqual([...lines].sort((a, b) => a - b));
+  });
+
+  it("拼写变体经模糊层命中，整层标 fuzzy 不混合", async () => {
+    const { client } = await setup();
+    // "限琉" 与索引词 "限流" 编辑距离 1；BM25 层全文档零命中才触发兜底
+    const p = searchPayload(await search(client, "限琉", { path: SEARCH_DOC }));
+    expect(p.total_hits).toBeGreaterThanOrEqual(2);
+    const rows = hitRows(p.results);
+    expect(rows.length).toBe(p.shown_hits);
+    expect(rows.every((m) => m[2] === "fuzzy")).toBe(true);
+    expect(rows.map((m) => Number(m[1]))).toEqual(expect.arrayContaining([10, 11]));
+  });
+
+  it("无命中：空清单 + 建议，不报错", async () => {
+    const { client } = await setup();
+    // 单字且文档中不存在：BM25 零命中，词长 <2 fuzzy 不扩展，走空命中路径
+    const envelope = await search(client, "铯", { path: SEARCH_DOC });
+    const p = searchPayload(envelope);
+    expect(envelope.mode).toBe("structured");
+    expect(p.total_hits).toBe(0);
+    expect(p.shown_hits).toBe(0);
+    expect(p.truncated).toBe(false);
+    expect(p.results).toBe("");
+    expect(envelope.notices?.some((n) => n.includes("没有命中"))).toBe(true);
+    expect(envelope.next_actions_hint?.some((h) => h.startsWith("smart_read_outline("))).toBe(true);
+  });
+
+  it("降级（无标题）文档：可搜索、给命中行，但不硬凑锚点", async () => {
+    const { client } = await setup();
+    const envelope = await search(client, "蒲公英", { path: PROSE_DOC });
+    const p = searchPayload(envelope);
+    expect(envelope.mode).toBe("degraded_summary");
+    expect(p.total_hits).toBe(2);
+    expect(hitRows(p.results).map((m) => Number(m[1]))).toEqual([1, 5]);
+    expect(p.results.split("\n").some((l) => ANCHOR_ROW.test(l))).toBe(false);
+  });
+
+  it("大纲行尾注后追加 tags（top 5 / 每个 ≤20 字符）", async () => {
+    const { client } = await setup();
+    const ov = await outline(client, SEARCH_DOC);
+    const entries = outlineEntries((ov.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure);
+    const install = byTitle(entries, "安装");
+    expect(install.tags).toContain("install");
+    for (const e of entries) {
+      expect(e.tags.length).toBeLessThanOrEqual(5);
+      for (const t of e.tags) expect(Array.from(t).length).toBeLessThanOrEqual(20);
+    }
+  });
+
+  it("命中行号直接 smart_read_section(line) 下钻闭环，hint 指到首个命中", async () => {
+    const { client } = await setup();
+    const envelope = await search(client, "令牌桶", { path: SEARCH_DOC });
+    const p = searchPayload(envelope);
+    const firstHitLine = Number(hitRows(p.results)[0]![1]);
+    expect(envelope.next_actions_hint).toContain(`smart_read_section(line=${firstHitLine})`);
+    const rs = await call(client, "smart_read_section", { line: firstHitLine, path: SEARCH_DOC });
+    expect(rs.mode).toBe("structured");
+    expect((rs.payload as { content: string }).content).toContain("令牌桶");
+  });
+});
