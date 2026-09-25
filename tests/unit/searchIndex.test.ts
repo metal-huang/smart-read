@@ -1,0 +1,126 @@
+/**
+ * 搜索索引与查询管线单测（DESIGN M4 search §5）。
+ * 覆盖：行归属（最深节属主 / 父节 trailing 行 / PREAMBLE 桶）、CJK 单字与 bigram 命中、
+ * BM25 排序、fuzzy 兜底（零命中才触发 + method 标注）、空命中、降级文档、确定性。
+ */
+import { describe, expect, it } from "vitest";
+import { parseStructure } from "../../src/pipeline/structureParser.js";
+import { buildLineStarts, indexSections } from "../../src/pipeline/sectionIndexer.js";
+import { PREAMBLE_DOC_ID, buildSearchIndex, runSearch } from "../../src/search/searchIndex.js";
+
+const DOC = [
+  "前言 lead paragraph", // 1
+  "", // 2
+  "# Alpha", // 3
+  "alpha body install", // 4
+  "## Beta", // 5
+  "beta install install", // 6
+  "tail of alpha", // 7
+  "# Gamma", // 8
+  "gamma body", // 9
+].join("\n");
+
+const buildIndex = (text: string) => {
+  const indexed = indexSections(parseStructure(text));
+  return buildSearchIndex(indexed.roots, text, buildLineStarts(text));
+};
+
+const idx = buildIndex(DOC);
+const owner = (n: number) => idx.lineOwner.get(n)!;
+const search = (query: string, text = DOC) => runSearch(buildIndex(text), query);
+
+describe("行归属（一行的属主是包含它的最深的节）", () => {
+  it("子节行归子节——尾部内容到下个标题前都归该子节（Markdown 无显式闭合）", () => {
+    expect(owner(6)).toBe(owner(5)); // Beta 正文与 Beta 标题同桶
+    expect(owner(7)).toBe(owner(5)); // "tail of alpha" 结构上仍是 Beta 的内容
+    expect(owner(4)).toBe(owner(3)); // Alpha 直接内容
+    expect(owner(7)).not.toBe(owner(3)); // 绝不回挂父节
+  });
+
+  it("首标题前的散行归 PREAMBLE 桶：可搜索，无锚点", () => {
+    expect(owner(1)).toBe(PREAMBLE_DOC_ID);
+    expect(owner(2)).toBe(PREAMBLE_DOC_ID);
+    expect(idx.anchorable.has(PREAMBLE_DOC_ID)).toBe(false);
+    expect(idx.anchorable.has(owner(3))).toBe(true);
+  });
+
+  it("df 按桶计：install 出现在 Alpha 与 Beta 两个桶", () => {
+    expect(idx.docFreq.get("install")).toBe(2);
+    expect(idx.docFreq.get("gamma")).toBe(1);
+  });
+});
+
+describe("BM25 命中与排序", () => {
+  it("命中按节 BM25 分降序：tf 更高的 Beta 排在 Alpha 前", () => {
+    const hits = search("install");
+    expect(hits.map((h) => h.line)).toEqual([6, 4]);
+    expect(hits.every((h) => h.method === "bm25")).toBe(true);
+  });
+
+  it("PREAMBLE 桶同样参与命中", () => {
+    const hits = search("lead");
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({ line: 1, docId: PREAMBLE_DOC_ID });
+  });
+
+  it("标题行本身就是命中行（标题文本进入本节词频）", () => {
+    const hits = search("gamma");
+    expect(hits.map((h) => h.line)).toEqual([8, 9]);
+  });
+
+  it("确定性：同输入两次搜索结果全等", () => {
+    expect(search("install")).toEqual(search("install"));
+  });
+});
+
+describe("CJK：bigram 与单字 unigram", () => {
+  const CJK_DOC = ["# 安装指南", "运行命令安装依赖。", "# 使用", "调用它即可。"].join("\n");
+
+  it("双字查询按 bigram 命中", () => {
+    const hits = search("安装", CJK_DOC);
+    expect(hits.map((h) => h.line).sort()).toEqual([1, 2]);
+  });
+
+  it("单字查询靠 unigram 命中（tokenizer 只出 bigram，不补 unigram 则单字永远查无）", () => {
+    const hits = search("装", CJK_DOC);
+    expect(hits.map((h) => h.line).sort()).toEqual([1, 2]);
+    expect(hits.every((h) => h.method === "bm25")).toBe(true);
+  });
+});
+
+describe("fuzzy 兜底（裁定 3：BM25 零命中才触发，两层不混合）", () => {
+  it("拼写变体经 fuzzy 命中，method 标 fuzzy", () => {
+    const hits = search("instal");
+    expect(hits.map((h) => h.line)).toEqual([6, 4]);
+    expect(hits.every((h) => h.method === "fuzzy")).toBe(true);
+  });
+
+  it("BM25 有命中时绝不走 fuzzy", () => {
+    const hits = search("install");
+    expect(hits.some((h) => h.method === "fuzzy")).toBe(false);
+  });
+
+  it("fuzzy 也扩展不出词时返回空（由调用方走空命中建议路径）", () => {
+    expect(search("zzzzzz")).toEqual([]);
+  });
+});
+
+describe("退化输入", () => {
+  it("切不出词的 query（空串 / 纯标点）→ 空命中", () => {
+    expect(search("")).toEqual([]);
+    expect(search("！！，，")).toEqual([]);
+  });
+
+  it("无标题降级文档：chunk 桶可搜索，anchorable 为空", () => {
+    const prose = "第一段 install 在这里。\n\n第二段继续 install。";
+    const idx2 = buildIndex(prose);
+    expect(idx2.anchorable.size).toBe(0);
+    const hits = runSearch(idx2, "install");
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0]?.docId).toMatch(/^chunk-/);
+  });
+
+  it("空文档不抛错、零命中", () => {
+    expect(runSearch(buildIndex(""), "anything")).toEqual([]);
+  });
+});

@@ -1,0 +1,149 @@
+/**
+ * 命中清单渲染单测（DESIGN M4 search §3，裁定 2 改判定形）。
+ * 覆盖：锚点 run-length 分组（同节一次 / 节变化重印 / 折返重印）、PREAMBLE 与 chunk 无锚点、
+ * 200 码位截断加 …、context=N 的前后文与去重、条数闸、字节闸（首单元无条件交付）、空命中。
+ */
+import { describe, expect, it } from "vitest";
+import { parseStructure } from "../../src/pipeline/structureParser.js";
+import { buildLineStarts, indexSections } from "../../src/pipeline/sectionIndexer.js";
+import { buildSearchIndex, type SearchHit } from "../../src/search/searchIndex.js";
+import { formatHits, type HitFormatOptions } from "../../src/search/hitFormat.js";
+
+const DOC = [
+  "前言 lead paragraph", // 1
+  "", // 2
+  "# Alpha", // 3
+  "alpha body install", // 4
+  "## Beta", // 5
+  "beta install install", // 6
+  "tail of alpha", // 7
+  "# Gamma", // 8
+  "gamma body", // 9
+].join("\n");
+
+const idx = buildSearchIndex(indexSections(parseStructure(DOC)).roots, DOC, buildLineStarts(DOC));
+const owner = (n: number) => idx.lineOwner.get(n)!;
+const hit = (line: number, score: number, method: SearchHit["method"] = "bm25"): SearchHit => ({
+  line,
+  docId: owner(line),
+  score,
+  method,
+});
+
+const OPTS: HitFormatOptions = { maxHits: 100, maxBytes: 40_960, context: 0, lineChars: 200 };
+const fmt = (hits: SearchHit[], opts: Partial<HitFormatOptions> = {}) => formatHits(hits, idx, { ...OPTS, ...opts });
+
+describe("锚点 run-length 分组", () => {
+  it("节变化时印锚点；PREAMBLE 命中无锚点", () => {
+    const { text } = fmt([hit(6, 3), hit(4, 2), hit(9, 1.5), hit(1, 1)]);
+    expect(text).toBe(
+      [
+        "## Beta {5-7}",
+        "6 bm25: beta install install",
+        "# Alpha {3-7}",
+        "4 bm25: alpha body install",
+        "# Gamma {8-9}",
+        "9 bm25: gamma body",
+        "1 bm25: 前言 lead paragraph",
+      ].join("\n"),
+    );
+  });
+
+  it("同节连续命中锚点只印一次", () => {
+    const { text } = fmt([hit(5, 2), hit(6, 1)]);
+    expect(text).toBe("## Beta {5-7}\n5 bm25: ## Beta\n6 bm25: beta install install");
+  });
+
+  it("按分数不相邻地折返同节时锚点重印（run-length 的代价，裁定在案）", () => {
+    const { text } = fmt([hit(4, 3), hit(6, 2), hit(3, 1)]);
+    const anchors = text.split("\n").filter((l) => l === "# Alpha {3-7}");
+    expect(anchors).toHaveLength(2);
+  });
+
+  it("降级文档（chunk 桶）没有锚点，只有命中行", () => {
+    const prose = "第一段 install 在这里。\n\n第二段继续 install。";
+    const pi = buildSearchIndex(indexSections(parseStructure(prose)).roots, prose, buildLineStarts(prose));
+    const hits: SearchHit[] = [
+      { line: 1, docId: "chunk-1", score: 2, method: "bm25" },
+      { line: 3, docId: "chunk-1", score: 1, method: "bm25" },
+    ];
+    const { text } = formatHits(hits, pi, OPTS);
+    expect(text).toBe("1 bm25: 第一段 install 在这里。\n3 bm25: 第二段继续 install。");
+  });
+
+  it("method 标在每条命中上（fuzzy 层整层标注）", () => {
+    const { text } = fmt([hit(6, 1, "fuzzy")]);
+    expect(text).toContain("6 fuzzy: beta install install");
+  });
+});
+
+describe("原文截断（紧凑配套①）", () => {
+  it("超 lineChars 码位截断并加 …，CJK 按码位不按码元", () => {
+    const longDoc = ["# A", "安".repeat(250)].join("\n");
+    const li = buildSearchIndex(indexSections(parseStructure(longDoc)).roots, longDoc, buildLineStarts(longDoc));
+    const hits: SearchHit[] = [{ line: 2, docId: li.lineOwner.get(2)!, score: 1, method: "bm25" }];
+    const { text } = formatHits(hits, li, OPTS);
+    expect(text).toBe(`# A {1-2}\n2 bm25: ${"安".repeat(200)}…`);
+  });
+});
+
+describe("context=N（grep 的 :/- 惯例）", () => {
+  it("命中行前后各 N 行以 行号-原文 给出", () => {
+    const { text } = fmt([hit(6, 1)], { context: 1 });
+    expect(text).toBe("## Beta {5-7}\n5-## Beta\n6 bm25: beta install install\n7-tail of alpha");
+  });
+
+  it("本身就是命中的行不当上下文重复印", () => {
+    const { text } = fmt([hit(4, 2), hit(6, 1)], { context: 2 });
+    // 4 的后文 5/6 里 6 是命中行 → 只印 5；6 的前文 4（命中）与 5（已印）都不重复
+    expect(text).toBe(
+      [
+        "# Alpha {3-7}",
+        "2-",
+        "3-# Alpha",
+        "4 bm25: alpha body install",
+        "5-## Beta",
+        "## Beta {5-7}",
+        "6 bm25: beta install install",
+        "7-tail of alpha",
+        "8-# Gamma",
+      ].join("\n"),
+    );
+  });
+});
+
+describe("双闸（条数 + 字节，先到先停）", () => {
+  const many = [hit(1, 9), hit(4, 8), hit(5, 7), hit(6, 6), hit(7, 5), hit(9, 4)];
+
+  it("条数闸：maxHits 截断，totalHits 如实报出", () => {
+    const r = fmt(many, { maxHits: 3 });
+    expect(r.shownHits).toBe(3);
+    expect(r.totalHits).toBe(6);
+    expect(r.truncated).toBe(true);
+  });
+
+  it("字节闸：撞到即停，totalHits 不受闸影响", () => {
+    const r = fmt(many, { maxBytes: 60 });
+    expect(r.shownHits).toBeGreaterThan(0);
+    expect(r.shownHits).toBeLessThan(6);
+    expect(r.totalHits).toBe(6);
+    expect(r.truncated).toBe(true);
+  });
+
+  it("首单元无条件交付（字节闸再小也不死锁）", () => {
+    const r = fmt(many, { maxBytes: 1 });
+    expect(r.shownHits).toBe(1);
+    expect(r.text.length).toBeGreaterThan(0);
+  });
+
+  it("未撞闸时 truncated 为假", () => {
+    const r = fmt([hit(6, 1)]);
+    expect(r.truncated).toBe(false);
+  });
+});
+
+describe("空命中", () => {
+  it("空清单 → 空文本、未截断（建议话术由调用方组）", () => {
+    expect(fmt([])).toEqual({ text: "", shownHits: 0, totalHits: 0, truncated: false });
+  });
+});
