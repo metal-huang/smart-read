@@ -8,3 +8,6 @@ bench/corpus/
 
 # 门禁工具的中间产物
 gate/.jscpd-out/
+
+# 竞品参考仓库
+.ref-github/
