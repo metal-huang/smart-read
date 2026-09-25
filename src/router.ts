@@ -517,109 +517,185 @@ function sectionAtLine(roots: IndexedNode[], line: number): IndexedNode | undefi
   return best;
 }
 
-/**
- * 标题归一（裁定 24）：调用方从目录那一行抄回来的标题可能带井号、带截断尾巴、带首尾空白。
- * 节点侧按 `level` 剥它该带的那几个井号——井号数量是 mdast 给的真值，不去正则猜结构；
- * setext 标题本就不带井号，剥不上就原样用。
- */
-function normalizeHeading(raw: string, ownHashes = ""): string {
-  let t = raw.trim();
-  if (t.endsWith(LINE_TRUNC_MARK)) t = t.slice(0, -LINE_TRUNC_MARK.length).trim();
-  if (ownHashes !== "") {
-    if (t.startsWith(ownHashes)) t = t.slice(ownHashes.length).trim();
-  } else {
-    let i = 0;
-    while (i < t.length && t[i] === "#") i++;
-    t = t.slice(i).trim();
-  }
-  return t;
+/** 空白字符判定用集合而不是正则：§2.3 的门禁规则会拦"行首井号"式正则，这里也就不留歧义 */
+const SPACE_CHARS = new Set([" ", "\t", "\n", "\r", "\v", "\f"]);
+
+/** 只剥"`#` 串后紧跟空白"这一种行首标记；剥不动就原样返回（`#define 用法` 那种文字性井号属于此类） */
+function stripMarker(t: string): string {
+  let i = 0;
+  while (i < t.length && t[i] === "#") i++;
+  if (i === 0 || i >= t.length || !SPACE_CHARS.has(t[i])) return t;
+  while (i < t.length && SPACE_CHARS.has(t[i])) i++;
+  return t.slice(i).trim();
 }
 
-const nodeHeading = (node: IndexedNode): string => normalizeHeading(node.title, "#".repeat(node.level));
+/**
+ * 标题的两种形态（裁定 24）。调用方抄回来的可能是**整行**（带 ATX 井号），也可能只是标题文字，
+ * 两者必须等价——但只认"`#` 串后面紧跟空白"这一种标记（CommonMark 规定闭合井号前也要有空格），
+ * 否则标题本身以 `#` 开头的那些（`#define 用法`）会被削掉一层，反过来又与别的节撞名。
+ * `text` 是原样那一行，`stripped` 是去掉标记后的标题文字；截断尾巴先摘掉（抄回来的就是被截的样子）。
+ */
+function headingForms(raw: string): { text: string; stripped: string } {
+  let t = raw.trim();
+  if (t.endsWith(LINE_TRUNC_MARK)) t = t.slice(0, -LINE_TRUNC_MARK.length).trim();
+  return { text: t, stripped: stripMarker(t) };
+}
+
+/** 节点侧的 `stripped` 按 `level` 剥它该带的那几个井号——井号数是 mdast 给的真值，不在字符串上重猜结构 */
+function nodeForms(node: IndexedNode): { text: string; stripped: string } {
+  let text = node.title.trim();
+  if (text.endsWith(LINE_TRUNC_MARK)) text = text.slice(0, -LINE_TRUNC_MARK.length).trim();
+  const marker = "#".repeat(node.level);
+  const stripped = text.startsWith(marker) ? text.slice(marker.length).trimStart() : text;
+  return { text, stripped };
+}
+
+const nodeHeading = (node: IndexedNode): string => nodeForms(node).stripped;
 
 const headingLabel = (node: IndexedNode): string => `《${nodeHeading(node)}》第 ${node.lineRange[0]} 行`;
 
-type Located = { node: IndexedNode; drift: string[] } | { miss: string };
+/** 与给定行号最近的一节（区间外的垂直距离优先，等距取靠前的）——查无时要能给"可抄的坐标" */
+function nearestNode(nodes: IndexedNode[], line: number): IndexedNode | undefined {
+  const distance = (n: IndexedNode): number =>
+    line < n.lineRange[0] ? n.lineRange[0] - line : line > n.lineRange[1] ? line - n.lineRange[1] : 0;
+  return [...nodes].sort((a, b) => distance(a) - distance(b) || a.lineRange[0] - b.lineRange[0])[0];
+}
+
+const copyableRanges = (nodes: IndexedNode[], limit: number): string =>
+  [...nodes]
+    .sort((a, b) => a.lineRange[0] - b.lineRange[0])
+    .slice(0, limit)
+    .map((n) => `line=${n.lineRange[0]}, upto=${n.lineRange[1]}`)
+    .join(" 或 ");
+
+type Located = { node: IndexedNode; notices: string[] } | { miss: string };
+
+/** 标题比对：三级判定（整行照抄 → 只要标题文字 → 前缀），加上"只当候选"的反向一级 */
+function matchByHeading(nodes: IndexedNode[], want: { text: string; stripped: string }): IndexedNode[] {
+  const forms = (n: IndexedNode): string[] => {
+    const have = nodeForms(n);
+    return [have.text, have.stripped];
+  };
+  const same = (n: IndexedNode): boolean => forms(n).includes(want.text);
+  const titled = (n: IndexedNode): boolean => forms(n).includes(want.stripped);
+  const forward = (n: IndexedNode): boolean =>
+    forms(n).some((have) => have.startsWith(want.text) || have.startsWith(want.stripped));
+  const whole = nodes.filter(same);
+  if (whole.length > 0) return whole;
+  const byTitle = nodes.filter(titled);
+  if (byTitle.length > 0) return byTitle;
+  return nodes.filter(forward);
+}
+
+/** 反向命中（抄回来的比目录上印的还长）只当候选，不直接读：它更可能是另一节的近似名，读了就是静默给错 */
+function headingCandidates(nodes: IndexedNode[], want: { text: string; stripped: string }): IndexedNode[] {
+  const limit = CONFIG.headingCandidateMax;
+  const reverse = nodes.filter((n) => {
+    const have = nodeForms(n);
+    return want.text.startsWith(have.text) || want.stripped.startsWith(have.stripped);
+  });
+  const pool = reverse.length > 0 ? reverse : nodes.filter((n) => nodeHeading(n).includes(want.stripped));
+  return pool.slice(0, limit);
+}
+
+/** 多解时用行号就近消歧，**要求严格更近**；消不了返回原清单（调用方据此回候选） */
+function disambiguate(picked: IndexedNode[], line: number | undefined): IndexedNode[] {
+  if (picked.length < 2 || line === undefined) return picked;
+  const byDistance = [...picked].sort((a, b) => Math.abs(a.lineRange[0] - line) - Math.abs(b.lineRange[0] - line));
+  const nearest = byDistance[0];
+  const runnerUp = byDistance[1];
+  return Math.abs(nearest.lineRange[0] - line) < Math.abs(runnerUp.lineRange[0] - line) ? [nearest] : picked;
+}
+
+const byLineAsc = (nodes: IndexedNode[]): IndexedNode[] => [...nodes].sort((a, b) => a.lineRange[0] - b.lineRange[0]);
+
+/** 按标题定位（裁定 24 的主路径） */
+function resolveByHeading(
+  p: ParsedDoc,
+  nodes: IndexedNode[],
+  args: SectionArgs,
+): { node?: IndexedNode; miss?: string } {
+  const want = headingForms(args.heading!);
+  if (want.stripped === "")
+    return { miss: "heading 是空串：抄目录那一行的标题文本（不带井号也行），或改用 line=<起始行>" };
+  const picked = disambiguate(matchByHeading(nodes, want), args.line);
+  if (picked.length === 0) {
+    const near = headingCandidates(nodes, want);
+    return {
+      miss: `《${want.stripped}》在 ${p.absPath} 的目录里没有匹配的节。${
+        near.length > 0 ? `相近的候选：${byLineAsc(near).map(headingLabel).join("、")}。` : ""
+      }目录头部几条可抄的坐标：${copyableRanges(byLineAsc(nodes), 3)}。要么照抄其中一行，要么重取目录`,
+    };
+  }
+  if (picked.length > 1) {
+    // 候选按行号升序：`p.index` 是自底向上装配的，不排会输出"第 5 行、第 1 行"这种倒挂清单
+    const listed = byLineAsc(picked);
+    return {
+      miss: `《${want.stripped}》在 ${p.absPath} 里命中 ${listed.length} 个候选节：${listed
+        .slice(0, CONFIG.headingCandidateMax)
+        .map(headingLabel)
+        .join("、")}。把目录那一行的起始行号一起带上（line=…）来消歧，不替调用方猜一节出来`,
+    };
+  }
+  return { node: picked[0] };
+}
+
+/** 按行号定位（无第二把手可对账） */
+function resolveByLine(p: ParsedDoc, nodes: IndexedNode[], line: number): { node?: IndexedNode; miss?: string } {
+  const node = sectionAtLine(p.roots, line);
+  if (node) return { node };
+  // 节与节之间没有缝，落空只可能是首标题前的空白、超出全文，或降级文档的段组缝隙。
+  // 三种都报"最近一节的完整区间"才叫可抄——只报起始行会指向一个并不存在的入口
+  const near = nearestNode(nodes, line);
+  return {
+    miss: near
+      ? `第 ${line} 行不落在 ${p.absPath} 任何章节的行号范围内（全文 ${p.lineStarts.length} 行）。最近的一节是《${nodeHeading(near)}》，可抄坐标 line=${near.lineRange[0]}, upto=${near.lineRange[1]}——照抄它，或重取目录`
+      : `第 ${line} 行读不到内容：${p.absPath} 没有任何可定位的章节（全文 ${p.lineStarts.length} 行），请重取目录`,
+  };
+}
 
 /**
  * 定位一节（裁定 24）。标题优先、行号当校验：文件改动后标题比行号稳，而漂移恰恰是要报的东西。
- * 三态里的"漂移"不拒读——把新坐标写进 notices，要不要重取整份大纲由调用方判断。
+ * 三态里的"坐标对不上"不拒读——把新坐标写进 notices，要不要重取整份大纲由调用方判断。
+ *
+ * @param versionChanged 服务端是否检出"文件在你上次取目录后被改过"（决定 notice 说漂移还是说把手互斥）
  */
-function locateSection(p: ParsedDoc, args: SectionArgs, documentId: string): Located {
-  const drift: string[] = [];
-  if (args.document_id !== undefined && args.document_id !== documentId) {
-    drift.push(
+function locateSection(p: ParsedDoc, args: SectionArgs, documentId: string, versionChanged: boolean): Located {
+  const notices: string[] = [];
+  const staleVersion = args.document_id !== undefined && args.document_id !== documentId;
+  if (staleVersion) {
+    notices.push(
       `你带的 document_id=${args.document_id} 与当前版本 ${documentId} 不符（文件在取目录后被改过），已按当前版本读取`,
     );
   }
+  const nodes = Array.from(p.index.values());
 
-  let node: IndexedNode | undefined;
-  if (args.heading !== undefined) {
-    const want = normalizeHeading(args.heading);
-    if (want === "") return { miss: `heading 是空串：抄目录那一行的标题文本（不带井号也行），或改用 line=<起始行>` };
-    const nodes = Array.from(p.index.values());
-    const hits = nodes.filter((n) => {
-      const have = nodeHeading(n);
-      return have === want || have.startsWith(want) || want.startsWith(have);
-    });
-    if (hits.length === 0) {
-      const loose = nodes.filter((n) => nodeHeading(n).includes(want)).slice(0, CONFIG.headingCandidateMax);
-      return {
-        miss: `《${want}》在 ${p.absPath} 的目录里没有匹配的节。${
-          loose.length > 0 ? `相近的有：${loose.map(headingLabel).join("、")}。` : ""
-        }要么照抄目录那一行的标题与行号，要么重取目录`,
-      };
-    }
-    const exact = hits.filter((n) => nodeHeading(n) === want);
-    let picked = exact.length > 0 ? exact : hits;
-    if (picked.length > 1 && args.line !== undefined) {
-      const byDistance = [...picked].sort(
-        (a, b) => Math.abs(a.lineRange[0] - args.line!) - Math.abs(b.lineRange[0] - args.line!),
-      );
-      const nearest = byDistance[0]!;
-      const runnerUp = byDistance[1]!;
-      if (Math.abs(nearest.lineRange[0] - args.line) < Math.abs(runnerUp.lineRange[0] - args.line)) {
-        picked = [nearest];
-      }
-    }
-    if (picked.length > 1) {
-      return {
-        miss: `《${want}》在 ${p.absPath} 里命中 ${picked.length} 个同名节：${picked
-          .slice(0, CONFIG.headingCandidateMax)
-          .map(headingLabel)
-          .join("、")}。把目录那一行的起始行号一起带上（line=…）来消歧，不替调用方猜一节出来`,
-      };
-    }
-    node = picked[0]!;
-  } else if (args.line !== undefined) {
-    node = sectionAtLine(p.roots, args.line);
-    if (!node) {
-      const first = p.roots[0];
-      const last = p.roots[p.roots.length - 1];
-      const nearest =
-        first && args.line < first.lineRange[0]
-          ? `最小合法起始行是 ${first.lineRange[0]}（${headingLabel(first)}）`
-          : last
-            ? `最大可用起始行是 ${last.lineRange[0]}（${headingLabel(last)}）`
-            : "本文档没有可定位的章节";
-      return {
-        miss: `第 ${args.line} 行不落在 ${p.absPath} 任何章节的行号范围内（全文 ${p.lineStarts.length} 行）。${nearest}——照抄目录那一行的标题与行号，或重取目录`,
-      };
-    }
-  } else {
-    return { miss: "heading 与 line 至少要给一个：照抄目录那一行的标题文本，或尾注 {起-止} 里的起始行" };
-  }
+  const resolved =
+    args.heading !== undefined
+      ? resolveByHeading(p, nodes, args)
+      : args.line !== undefined
+        ? resolveByLine(p, nodes, args.line)
+        : {
+            miss: "heading 与 line 至少要给一个：照抄目录那一行的标题文本，或尾注 {起-止} 里的起始行",
+          };
+  if (resolved.miss !== undefined) return { miss: resolved.miss };
+  const node = resolved.node!;
 
   const [start, end] = node.lineRange;
-  const stale: string[] = [];
-  if (args.heading !== undefined && args.line !== undefined && args.line !== start) stale.push(`第 ${args.line} 行`);
-  if (args.upto !== undefined && args.upto !== end) stale.push(`结束行 ${args.upto}`);
-  if (stale.length > 0) {
-    drift.push(
-      `你给的坐标（${stale.join("、")}）与当前版本不符：《${nodeHeading(node)}》现在在 ${start}-${end} 行，已按新坐标返回`,
+  const wrong: string[] = [];
+  if (args.line !== undefined && (args.line < start || args.line > end)) wrong.push(`第 ${args.line} 行`);
+  else if (args.heading !== undefined && args.line !== undefined && args.line !== start)
+    wrong.push(`第 ${args.line} 行`);
+  if (args.upto !== undefined && args.upto !== end) wrong.push(`结束行 ${args.upto}`);
+  if (wrong.length > 0) {
+    // 版本没变过就不要说"与当前版本不符"——那是把 Agent 推向一次毫无收益的重取目录
+    notices.push(
+      versionChanged || staleVersion
+        ? `你给的坐标（${wrong.join("、")}）与当前版本不符：《${nodeHeading(node)}》现在在 ${start}-${end} 行，已按新坐标返回`
+        : `你给的坐标（${wrong.join("、")}）与这一节当前的坐标不符（文件版本没变）：《${nodeHeading(node)}》的行号范围是 ${start}-${end}，已照读`,
     );
   }
-  return { node, drift };
+  return { node, notices };
 }
 
 export async function handleSection(args: SectionArgs, sessions: SessionManager): Promise<Envelope> {
@@ -631,7 +707,7 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
   const { doc, changed, cacheHit, parseMs } = loaded;
   const p = doc.parsed;
 
-  const located = locateSection(p, args, doc.documentId);
+  const located = locateSection(p, args, doc.documentId, changed);
   if ("miss" in located) {
     return withSessionNotice(
       unresolvedFailure("smart_read_section", session, located.miss, {
@@ -642,7 +718,7 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
       staleSession,
     );
   }
-  const { node, drift } = located;
+  const { node, notices: locateNotices } = located;
 
   const depth = args.depth ?? 0;
   const { payload, notices } = readSection(node, p.index, p.source, p.lineStarts, depth, args.content_offset);
@@ -662,7 +738,7 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
   }
 
   // 漂移不拒读（裁定 24）：正文照给，偏移与新坐标写在 notices 里，重不重取大纲由调用方判
-  const allNotices = [...(changed ? ["文件已被修改，结构已重新解析"] : []), ...drift, ...notices];
+  const allNotices = [...(changed ? ["文件已被修改，结构已重新解析"] : []), ...locateNotices, ...notices];
   return withSessionNotice(
     makeEnvelope({
       tool: "smart_read_section",

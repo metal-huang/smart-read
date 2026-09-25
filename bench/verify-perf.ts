@@ -73,6 +73,9 @@ const HOT_BASELINE: Record<string, number> = {
   outline_paged_hot: 0.34,
   outline_degraded_hot: 0.11,
   section_full_hot: 0.07,
+  // 裁定 24 的标题腿（2026-09-26 实测 mean 0.194ms，±1.37%，2584 样本）：`heading` 要把全量
+  // 节点各归一一次形态再比对，是 O(节数) 的——这条腿守住它，别再靠"读起来应该不慢"过日
+  section_heading_hot: 0.2,
   section_chunk_hot: 0.1,
 };
 const HOT_BUFFER = 1.5;
@@ -153,7 +156,7 @@ const CHECKS: Check[] = [
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
 function collect(): Record<string, number[]> {

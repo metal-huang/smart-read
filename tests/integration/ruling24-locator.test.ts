@@ -1,6 +1,9 @@
 /**
  * 裁定 24 的定位器契约（DESIGN 章节定位把手改判 §6）：把手是目录那一行本身。
- * 钉的是三态各一态 + 三种单把手写法 + 同名歧义不猜——旧契约里"行号 + 文档号成对"的四条断言在此作废。
+ *
+ * 断言口径（2026-09-26 变异测试后定下的规矩）：**钉机器可读的值，不钉文案**——坐标一律断
+ * `payload.line_range` 与回复里的 `line=N, upto=M` 数字，措辞只断关键词。改文案不该动测试，
+ * 但新坐标报错一个数字就必须误红（变异测试里有两条"把新坐标报错值"的变异就是这样活下来的）。
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -11,10 +14,15 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Envelope, OutlineEntry, ToolName } from "../../src/types.js";
 import { createSmartReadServer } from "../../src/server.js";
 import { SessionManager } from "../../src/session/sessionManager.js";
+import { CONFIG } from "../../src/config.js";
 import { outlineEntries } from "../helpers/csv.js";
 
 const TMP = fileURLToPath(new URL("../.tmp/ruling24/", import.meta.url));
 const DOC = `${TMP}locator.md`;
+const LONG_DOC = `${TMP}long-heading.md`;
+const HASH_DOC = `${TMP}hash-heading.md`;
+const FLAT_DOC = `${TMP}no-heading.md`;
+
 /** 首标题前有散文、末尾有无标题散文、中间有一对同名节 */
 const BODY = [
   "开头两句散文，故意落在首个标题之前，用来制造查无区。",
@@ -37,6 +45,10 @@ const BODY = [
   "它会被最后一节吸收。",
 ].join("\n");
 
+/** 标题长过大纲截断闸：钉「照抄目录那一行」的字面承诺（抄回来的就是被截断的样子） */
+const LONG_TITLE = `超长标题${"字".repeat(CONFIG.outlineLineMaxChars + 50)}结尾`;
+const FLAT_BODY = Array.from({ length: 14 }, (_, i) => `这是第 ${i + 1} 句散文，没有标题结构。`).join("\n\n");
+
 async function setup() {
   const server = createSmartReadServer(new SessionManager({ configPath: join(TMP, "absent-config.json") }));
   const client = new Client({ name: "test-client", version: "0.0.1" });
@@ -52,12 +64,15 @@ async function call(client: Client, name: ToolName, args: Record<string, unknown
 }
 
 const contentOf = (env: Envelope): string => (env.payload as { content?: string }).content ?? "";
+const rangeOf = (env: Envelope): [number, number] => (env.payload as { line_range: [number, number] }).line_range;
+/** Agent 实际能读到的字（失败原因 + notices）：只用来断关键词，不钉整句 */
+const textOf = (env: Envelope): string => `${env.mode_reason ?? ""} ${(env.notices ?? []).join(" / ")}`;
 
-/** 目录条目（含标题与 {起-止}），测试手里的线索与 Agent 看到的完全一样 */
-async function toc(client: Client, session?: string) {
-  const env = await call(client, "smart_read_outline", { path: DOC, ...(session ? { session_id: session } : {}) });
+/** 取目录：测试手里的线索与 Agent 看到的一模一样，不许预读源文件坐标 */
+async function toc(client: Client, path: string) {
+  const env = await call(client, "smart_read_outline", { path });
   const structure = (env.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure;
-  return { env, entries: outlineEntries(structure) };
+  return { env, entries: outlineEntries(structure), wire: structure.outline as string };
 }
 
 const byTitle = (entries: OutlineEntry[], title: string): OutlineEntry => entries.find((e) => e.title.includes(title))!;
@@ -66,42 +81,37 @@ beforeAll(() => {
   rmSync(TMP, { recursive: true, force: true });
   mkdirSync(TMP, { recursive: true });
   writeFileSync(DOC, BODY, "utf8");
+  writeFileSync(LONG_DOC, `# 头部\n引子。\n\n## ${LONG_TITLE}\n这一节的正文。\n`, "utf8");
+  writeFileSync(HASH_DOC, "# #define 用法\n甲文。\n\n## #define 用法\n乙文。\n", "utf8");
+  writeFileSync(FLAT_DOC, FLAT_BODY, "utf8");
 });
 afterAll(() => rmSync(TMP, { recursive: true, force: true }));
 
-describe("裁定 24：三种单把手写法读到同一节", () => {
+describe("裁定 24：单把手的几种写法", () => {
   it("只给行号（旧契约下缺 document_id 会被 -32602 拒掉）", async () => {
     const { client } = await setup();
-    const { env, entries } = await toc(client);
-    const target = byTitle(entries, "2.1 配置");
+    const { env, entries } = await toc(client, DOC);
     const rs = await call(client, "smart_read_section", {
-      line: target.line_range[0],
+      line: byTitle(entries, "2.1 配置").line_range[0],
       session_id: env.session_id,
     });
     expect(rs.mode).toBe("structured");
     expect(contentOf(rs)).toContain("配置第一段");
   });
 
-  it("只给标题（不带行号、不带 document_id）", async () => {
+  it("只给标题：与只给行号读到逐字相同的正文", async () => {
     const { client } = await setup();
-    const { env, entries } = await toc(client);
+    const { env, entries } = await toc(client, DOC);
     const target = byTitle(entries, "安装指南");
-    const byHeading = await call(client, "smart_read_section", {
-      heading: "# 安装指南",
-      session_id: env.session_id,
-    });
-    const byLine = await call(client, "smart_read_section", {
-      line: target.line_range[0],
-      session_id: env.session_id,
-    });
-    expect(contentOf(byHeading)).toContain("正文甲");
-    // 两种写法读到的是同一节的逐字内容
+    const byHeading = await call(client, "smart_read_section", { heading: "# 安装指南", session_id: env.session_id });
+    const byLine = await call(client, "smart_read_section", { line: target.line_range[0], session_id: env.session_id });
     expect(contentOf(byHeading)).toBe(contentOf(byLine));
+    expect(rangeOf(byHeading)).toEqual(target.line_range);
   });
 
-  it("整行照抄：标题 + 行号范围，三者一致时不该出现任何 notices", async () => {
+  it("整行照抄（标题 + 起 + 止）：一致时一条 notices 都不该有", async () => {
     const { client } = await setup();
-    const { env, entries } = await toc(client);
+    const { env, entries } = await toc(client, DOC);
     const target = byTitle(entries, "安装指南");
     const rs = await call(client, "smart_read_section", {
       heading: "# 安装指南",
@@ -109,81 +119,186 @@ describe("裁定 24：三种单把手写法读到同一节", () => {
       upto: target.line_range[1],
       session_id: env.session_id,
     });
-    expect(contentOf(rs)).toContain("正文甲");
     expect(rs.notices ?? []).toEqual([]);
+    expect(rangeOf(rs)).toEqual(target.line_range);
+  });
+
+  it("被截断显示的超长标题：连尾巴一起抄回来也要定位到那一节", async () => {
+    const { client } = await setup();
+    const { env, wire } = await toc(client, LONG_DOC);
+    const displayed = wire.split("\n").find((l) => l.includes("超长标题"))!;
+    expect(displayed).toContain("已截"); // 前提：目录上印的就是截断后的样子
+    const range = /\{(\d+)-(\d+) /.exec(displayed)!;
+    const rs = await call(client, "smart_read_section", {
+      heading: displayed.split(" {")[0],
+      session_id: env.session_id,
+    });
+    expect(rs.mode).toBe("structured");
+    expect(rangeOf(rs)).toEqual([Number(range[1]), Number(range[2])]);
+    // 这一节的标题本身就顶到单节预算，正文会落到下一窗——定位对不对看 line_range
+    expect(contentOf(rs)).toContain("超长标题");
+  });
+
+  it("标题自带井号：整行抄回来各归各节，剥井号两侧必须对称", async () => {
+    const { client } = await setup();
+    const { env } = await toc(client, HASH_DOC);
+    const h1 = await call(client, "smart_read_section", { heading: "# #define 用法", session_id: env.session_id });
+    const h2 = await call(client, "smart_read_section", { heading: "## #define 用法", session_id: env.session_id });
+    expect(contentOf(h1)).toContain("甲文");
+    expect(contentOf(h2)).toContain("乙文");
+    const bare = await call(client, "smart_read_section", { heading: "#define 用法", session_id: env.session_id });
+    expect(bare.mode).toBe("plain_text"); // 两节都可能，回候选不猜
+    expect(textOf(bare)).toContain("候选节");
   });
 });
 
 describe("裁定 24：三态", () => {
-  it("漂移：文件被改过、旧坐标配旧凭证 → 照读该节并在 notices 报出新坐标", async () => {
+  it("漂移（文件真被改过）：照读该节，新坐标以数字站在回复里", async () => {
     const { client } = await setup();
-    const { env, entries } = await toc(client);
+    const { env, entries } = await toc(client, DOC);
     const target = byTitle(entries, "运行");
-    const [oldStart, oldEnd] = target.line_range;
-    // 在文件头部插三行，让后面所有节的坐标整体下移（真实的外部改动，不是造出来的假坐标）
-    writeFileSync(DOC, `插入一\n插入二\n插入三\n${readFileSync(DOC, "utf8")}`, "utf8");
+    const original = readFileSync(DOC, "utf8");
+    try {
+      writeFileSync(DOC, `插入一\n插入二\n插入三\n${original}`, "utf8"); // 真实外部改动：整体下移三行
+      const rs = await call(client, "smart_read_section", {
+        heading: "# 运行",
+        line: target.line_range[0],
+        upto: target.line_range[1],
+        session_id: env.session_id,
+      });
+      expect(rs.mode).toBe("structured");
+      expect(contentOf(rs)).toContain("正文乙");
+      const shifted: [number, number] = [target.line_range[0] + 3, target.line_range[1] + 3];
+      expect(rangeOf(rs)).toEqual(shifted); // 新坐标报错值或报回旧值都会红
+      expect(textOf(rs)).toContain("与当前版本不符");
+      expect(textOf(rs)).toContain(`${shifted[0]}-${shifted[1]}`);
+    } finally {
+      writeFileSync(DOC, original, "utf8");
+    }
+  });
+
+  it("upto 单独参与核对：line 对、upto 错也要报出来", async () => {
+    const { client } = await setup();
+    const { env, entries } = await toc(client, DOC);
+    const target = byTitle(entries, "安装指南");
+    const wrongUpto = target.line_range[1] + 7;
     const rs = await call(client, "smart_read_section", {
-      heading: "# 运行",
-      line: oldStart,
-      upto: oldEnd,
-      document_id: env.document_id,
+      line: target.line_range[0],
+      upto: wrongUpto,
       session_id: env.session_id,
     });
-    expect(rs.mode).toBe("structured");
-    expect(contentOf(rs)).toContain("正文乙");
-    const joined = (rs.notices ?? []).join("；");
-    expect(joined).toContain(`第 ${oldStart} 行`);
-    expect(joined).toContain("已按新坐标返回");
-    expect(joined).toContain("document_id=");
-    writeFileSync(DOC, BODY, "utf8");
+    expect(contentOf(rs)).toContain("正文甲");
+    expect(textOf(rs)).toContain(`结束行 ${wrongUpto}`);
+    expect(textOf(rs)).toContain(`${target.line_range[0]}-${target.line_range[1]}`);
+    expect(rangeOf(rs)).toEqual(target.line_range);
   });
 
-  it("查无：行号落在首个标题之前的空白区 → 失败信封给人话与最小合法起始行", async () => {
+  it("把手互斥但文件没改：不许说成版本不符（那会骗 Agent 去白重取目录）", async () => {
     const { client } = await setup();
-    const { env, entries } = await toc(client);
+    const { env, entries } = await toc(client, DOC);
+    const target = byTitle(entries, "运行");
+    const rs = await call(client, "smart_read_section", {
+      heading: "# 运行",
+      line: byTitle(entries, "安装指南").line_range[0], // 行号指向另一节，文件从未改动
+      session_id: env.session_id,
+    });
+    expect(contentOf(rs)).toContain("正文乙");
+    expect(textOf(rs)).toContain("文件版本没变");
+    expect(textOf(rs)).not.toContain("与当前版本不符");
+    expect(rangeOf(rs)).toEqual(target.line_range);
+  });
+
+  it("查无（行号落在首标题之前）：给人话 + 最近一节的完整可抄坐标", async () => {
+    const { client } = await setup();
+    const { env, entries } = await toc(client, DOC);
+    const first = entries[0];
     const rs = await call(client, "smart_read_section", { line: 1, session_id: env.session_id });
     expect(rs.mode).toBe("plain_text");
-    expect(rs.mode_reason).toContain("不落在");
-    expect(rs.mode_reason).toContain(`最小合法起始行是 ${entries[0]!.line_range[0]}`);
-    expect((rs.next_actions_hint ?? []).some((h) => h.includes("smart_read_outline(path="))).toBe(true);
+    expect(textOf(rs)).toContain("不落在");
+    expect(textOf(rs)).toContain(`line=${first.line_range[0]}, upto=${first.line_range[1]}`);
   });
 
-  it("查无：标题在目录里根本没有 → 给相近候选，绝不替调用方猜一节出来", async () => {
+  it("查无（行号超出全文）：给最近一节的完整可抄坐标，且那对数字真在目录上", async () => {
     const { client } = await setup();
-    const { env } = await toc(client);
-    const rs = await call(client, "smart_read_section", { heading: "部署", session_id: env.session_id });
+    const { env, wire } = await toc(client, DOC);
+    const rs = await call(client, "smart_read_section", { line: 999_999, session_id: env.session_id });
     expect(rs.mode).toBe("plain_text");
-    expect(rs.mode_reason).toContain("没有匹配的节");
-    expect(contentOf(rs)).toBe("");
+    const m = /《(.+?)》，可抄坐标 line=(\d+), upto=(\d+)/.exec(textOf(rs));
+    expect(m).toBeTruthy();
+    expect(wire).toContain(`{${m![2]}-${m![3]} `); // 报出来的那对坐标必须是目录上印着的一行
+    expect(wire).toContain(m![1]); // 报出来的标题也在目录上
   });
 
-  it("歧义：同名两节且不给行号 → 回候选清单不猜；带上行号即消歧", async () => {
+  it("查无（标题不存在）：候选或目录头部坐标，总得给出能抄的东西", async () => {
     const { client } = await setup();
-    const { env, entries } = await toc(client);
+    const { env } = await toc(client, DOC);
+    const rs = await call(client, "smart_read_section", { heading: "运维手册", session_id: env.session_id });
+    expect(rs.mode).toBe("plain_text");
+    expect(textOf(rs)).toContain("没有匹配的节");
+    expect(textOf(rs)).toMatch(/line=\d+, upto=\d+/);
+  });
+
+  it("抄回来的标题比目录上印的还长：不许静默读成一节，回候选", async () => {
+    const { client } = await setup();
+    const { env } = await toc(client, DOC);
+    const rs = await call(client, "smart_read_section", {
+      heading: "# 安装指南与卸载说明",
+      session_id: env.session_id,
+    });
+    expect(rs.mode).toBe("plain_text");
+    expect(contentOf(rs)).toBe("");
+    expect(textOf(rs)).toMatch(/line=\d+, upto=\d+/);
+  });
+
+  it("同名两节不给行号：回候选清单不猜；带上行号即消歧", async () => {
+    const { client } = await setup();
+    const { env, entries } = await toc(client, DOC);
     const dup = entries.filter((e) => e.title.includes("2.1 配置"));
     expect(dup).toHaveLength(2);
     const ambiguous = await call(client, "smart_read_section", { heading: "2.1 配置", session_id: env.session_id });
     expect(ambiguous.mode).toBe("plain_text");
-    expect(ambiguous.mode_reason).toContain("命中 2 个同名节");
-    const second = await call(client, "smart_read_section", {
-      heading: "2.1 配置",
-      line: dup[1]!.line_range[0],
-      session_id: env.session_id,
-    });
-    expect(contentOf(second)).toContain("这是第二个同名节的正文");
+    expect(textOf(ambiguous)).toContain(`命中 ${dup.length} 个候选节`);
+    for (const entry of dup) {
+      const resolved = await call(client, "smart_read_section", {
+        heading: "2.1 配置",
+        line: entry.line_range[0],
+        session_id: env.session_id,
+      });
+      expect(rangeOf(resolved)).toEqual(entry.line_range); // 行号没参与消歧就会红
+    }
   });
 });
 
-describe("裁定 24：hint 与入参一样只含目录上抄得到的值", () => {
-  it("section 响应的续读/下钻 hint 不再要求 document_id", async () => {
+describe("裁定 24：无结构文档走同一套", () => {
+  it("降级文档：抄目录那行假名字能读且不多话；行号超界给最近一组的坐标", async () => {
     const { client } = await setup();
-    const { env, entries } = await toc(client);
+    const { env, entries } = await toc(client, FLAT_DOC);
+    expect(env.mode).toBe("degraded_summary");
+    const group = entries[0];
     const rs = await call(client, "smart_read_section", {
-      heading: entries[0]!.title.trim(),
+      heading: group.title,
+      line: group.line_range[0],
+      upto: group.line_range[1],
       session_id: env.session_id,
     });
-    const hints = rs.next_actions_hint ?? [];
-    for (const h of hints.filter((x) => x.startsWith("smart_read_section("))) {
+    expect(contentOf(rs)).toContain("这是第 1 句散文");
+    expect(rs.notices ?? []).toEqual([]);
+    const beyond = await call(client, "smart_read_section", { line: 99_999, session_id: env.session_id });
+    expect(textOf(beyond)).toMatch(/line=\d+, upto=\d+/);
+  });
+});
+
+describe("裁定 24：hint 只含目录那一行抄得到的值", () => {
+  it("下钻与续读 hint 用行号范围、不带 document_id", async () => {
+    const { client } = await setup();
+    const { env, entries } = await toc(client, DOC);
+    const rs = await call(client, "smart_read_section", {
+      line: entries[0].line_range[0],
+      session_id: env.session_id,
+    });
+    const hints = (rs.next_actions_hint ?? []).filter((x) => x.startsWith("smart_read_section("));
+    expect(hints.length).toBeGreaterThan(0);
+    for (const h of hints) {
       expect(h).not.toContain("document_id");
       expect(h).toMatch(/line=\d+, upto=\d+/);
     }

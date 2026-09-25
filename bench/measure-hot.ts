@@ -31,8 +31,8 @@ const structureOf = (env: Envelope) => (env.payload as { structure: Parameters<t
 
 const coldOutline = await handleOutline({ path: STRUCTURED }, sessions);
 const coldProse = await handleOutline({ path: PROSE }, sessions);
-const sid = coldOutline.session_id!;
-const proseSid = coldProse.session_id!;
+const sid = coldOutline.session_id;
+const proseSid = coldProse.session_id;
 /**
  * 中等规模节的取点：**在"有子节"的候选里按 token_estimate 取中位数**，不写死区间。
  * 写死数字是口径绑定的：裁定 23 换成折算后，原区间 300~3000 一条都选不中（实测候选最小值已是 3000），
@@ -41,14 +41,21 @@ const proseSid = coldProse.session_id!;
  */
 const candidates = outlineEntries(structureOf(coldOutline)).filter((e) => e.children_count > 0);
 if (candidates.length === 0) throw new Error("语料里没有带子节的条目：稳态腿无从取点");
-const target = candidates.sort((a, b) => a.token_estimate - b.token_estimate)[Math.floor(candidates.length / 2)]!;
-const proseEntry = outlineEntries(structureOf(coldProse))[0]!;
+const target = candidates.sort((a, b) => a.token_estimate - b.token_estimate)[Math.floor(candidates.length / 2)];
+const proseEntry = outlineEntries(structureOf(coldProse))[0];
 /** 翻页用例的游标点：取上一窗的真实边界（裁定 22⑤：它就是行号），写死条数会随载体失真 */
 const pagedFromLine =
   (coldOutline.payload as { structure: { next_outline_from_line: number | null } }).structure.next_outline_from_line ??
   1;
 
 const bench = new Bench({ time: 500, warmupTime: 100 });
+
+// 标题腿的取点有效性：语料里若这个标题不唯一，命中的会是"回候选"那条路径，量的就不是同一条腿了
+{
+  const probe = await handleSection({ heading: target.title, session_id: sid }, sessions);
+  if (probe.mode === "plain_text")
+    throw new Error(`标题腿取点无效：heading="${target.title}" 在 ${STRUCTURED} 里没有唯一命中，稳态守卫无从比对`);
+}
 
 bench
   .add("outline_structured_hot", async () => {
@@ -65,6 +72,10 @@ bench
       { line: target.line_range[0], document_id: coldOutline.document_id!, session_id: sid },
       sessions,
     );
+  })
+  // 裁定 24 的标题腿：`heading` 会把全量节点各归一一次形态（O(节数)），这条腿守的就是它别悄悄退化
+  .add("section_heading_hot", async () => {
+    await handleSection({ heading: target.title, session_id: sid }, sessions);
   })
   .add("section_chunk_hot", async () => {
     await handleSection(
