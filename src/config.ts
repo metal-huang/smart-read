@@ -95,6 +95,18 @@ export const CONFIG = {
    * （40 KB ≈ 1 万 token 对表，推导见 outlineWindowMaxBytes 注释）。与条数闸先到先停。
    */
   searchResponseMaxBytes: 40_960,
+  /**
+   * search `context` 入参的钳制上限（2026-09-26 审查返修）：超出按此值计（与 limit 同款"只能往下调"）。
+   * 没有它，调用方一个 context=100000 就能把交付单元撑到整份文件，40 KB 整响应闸被合法入参架空
+   * （五路对抗审查三路独立命中）。50 已远超 grep -C 惯例（个位数），再大的上下文该走 section 精读。
+   */
+  searchMaxContext: 50,
+  /**
+   * search `query` 的码位上限（2026-09-26 审查返修）：超出按用法错误拒（-32602）。
+   * payload 逐字回带 query，不设限时一个 100 KB 查询能把"整次响应 ≤40 KB"的承诺顶穿 7 倍。
+   * 1000 码位对"关键词或问题"已极宽限。
+   */
+  searchQueryMaxChars: 1_000,
   /** 大纲 tags（批 B 裁定 4）：每节最多这么多个高频词 */
   searchTagsMax: 5,
   /** 大纲 tags（批 B 裁定 4）：单个词的码位上限，超出直接截断 */

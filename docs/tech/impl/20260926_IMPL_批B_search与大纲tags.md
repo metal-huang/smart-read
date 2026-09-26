@@ -14,14 +14,14 @@
 | `src/search/text.ts` | `takeChars`（按码位截断加 …，与既有呈现同尺） |
 | `src/search/tokenizer.ts` | 导出 `CJK_RUN` 供索引拆 unigram |
 | `src/config.ts` | 新增 `searchHitLineChars: 200`（替换无人消费的 `searchContextChars`）、`searchMaxHits: 100`、`searchResponseMaxBytes: 40_960`、`searchTagsMax: 5`、`searchTagChars: 20` |
-| `src/session/parseCache.ts` | `buildParsedDoc` 随解析建 SearchIndex；`parsedWeight` 加第三参 `indexTermEntries`（×60 记账，旧调用两参不变） |
+| `src/session/parseCache.ts` | `parsedWeight` 第三参改 `IndexWeight` 对象（`{termEntries, lines, vocabSize}` 分账记账，返修后签名见 §7） |
 | `src/pipeline/outlineRender.ts` | `OutlineEntry` 加 `tags`，`outlineLine` 尾注后渲染 `[a, b]`（空表不印）；`renderOutline` 加可选 `tagsBySection` |
-| `src/router.ts` | `handleSearch` 实装：limit 钳到 `searchMaxHits`、三层检索、与大纲同款两段字节回校、空命中 hints/notice、截断 notice |
+| `src/router.ts` | `buildParsedDoc`（本文件的模块内函数）随解析建 SearchIndex；`handleSearch` 实装：limit/context 钳上限、三层检索、迭代字节回校（§7）、空命中 hints/notice、截断 notice |
 | `src/envelope.ts` | 新增 `sectionLineHint`（`section(line=<命中行>)` 下钻闭环的提示串） |
 | `src/types.ts` | `SearchArgs` 加 `limit`/`context`；payload 类型补 search 形状 |
 | `src/server.ts` | search 描述定形为 grep 式最终形态（先行提交 b30d0c9） |
 | `bench/verify-perf.ts` | 首窗两条基线按设计变更重标（见 §5） |
-| `tests/unit/` | bm25 / searchIndex / hitFormat / outlineTags 共 48 条（随 8af6675）；outlineRender/parseCache/sessionManager 接线断言 |
+| `tests/unit/` | searchBm25 / searchIndex / hitFormat / outlineTags 共 48 条（随 8af6675）；返修后五文件共 61 条（+tokenizer 新档 6 条，见 §7）；outlineRender/parseCache/sessionManager 接线断言 |
 | `tests/helpers/csv.ts` | `OUTLINE_LINE` 加可选 tags 段 `(?: \[(?<tags>[^\]]*)\])?$`——`[^\]]` 收紧防 tags 段贪吃标题里的 `{...} [...]` |
 
 ## 2. 实现裁定
@@ -33,7 +33,7 @@
 5. **fuzzy 只在 BM25 全文档零命中时触发，整层标 `fuzzy` 不与 BM25 混合**（裁定 3：混合打分会让 `score_method` 失去意义）。编辑距离校准：≤4 码位 1 编辑、更长 2 编辑；首码位必须相同（剪掉九成候选）；词长 <2 不扩展；每词候选 cap 10。
 6. **渲染紧凑三配套落地细节**：命中行 `行号 方式: 原文`（200 码位截加 …）；锚点 `## 标题 {起-止}` 只在节变化处印一行（run-length 分组，与 grep 多文件分组同理）；context 行 `行号-原文`，跳过已印行与命中行（命中行的 context 邻行互相是对方的 context，不去重会印两遍）。双闸按"一条命中及其上下文"为**交付单元**、首单元无条件交付（哪怕它自己就超闸——给不出一条比超闸更糟）。
 7. **tags 五道过滤**：①英文功能词小表；②df 比率 > 0.5（桶 ≥4 才启用，桶少比率失真）；③码位 <2；④纯数字串；⑤含 CJK 功能字的 bigram（只收虚字/代词/助词，能愿/数词不收——"会议"/"三层"是正当标签）。同频决胜：df 降序 → 码元字典序（确定性）。**已知上限**：两个内容字组成的跨界 bigram（"台总"类）无分词器无法消除，仓禁重型 NLP 依赖，接受。
-8. **handleSearch 字节回校复用大纲两段式**：reserve = 整次响应 − results 文本字节，先按 `searchResponseMaxBytes − reserve` 截 results，再整响应回校一次；limit 一律钳到 `searchMaxHits` 再检索。空命中 → hints 给 outlineHint + notice 建议换词，不报错（in-band 原则）。
+8. **handleSearch 字节回校复用大纲同款式**：reserve = 整次响应 − results 文本字节，先按 `searchResponseMaxBytes − reserve` 截 results，再整响应回校；limit 一律钳到 `searchMaxHits` 再检索。空命中 → hints 给 outlineHint + notice 建议换词，不报错（in-band 原则）。⚠ "两段式"在截断翻转带不收敛（翻转新增的 hint/notice 未进 reserve，实测可超闸），2026-09-26 返修改为**迭代回校**，search 与 outline 同步，见 §7.1 第 2 条。
 9. **`searchContextChars` 更名为 `searchHitLineChars`**：旧常量自 M1 快照登记后无人消费（占位时期的"前后文 200 字符"设想），裁定 2 改判后它的位置变成"每行原文 200 字符截"，更名对齐语义；旧名只存在于 M1 DESIGN 快照，不改快照。
 
 ## 3. 降级路径
@@ -44,7 +44,7 @@
 
 ## 4. 测试
 
-- 单元 48 条（bm25/searchIndex/hitFormat/outlineTags）+ 接线处断言；`npm test` 全绿（353 passed / 1 skipped，2026-09-26 工作区实测）。
+- 单元 61 条（searchBm25 11 / outlineTags 12 / hitFormat 15 / searchIndex 17 / tokenizer 6，2026-09-26 返修后实测）+ 接线处断言；全量套件 `npm test` 现查。
 - 集成端到端（AC-4）见 §6。
 
 ## 5. 性能基线重标（设计变更，非实现退化）
@@ -60,9 +60,41 @@ tags 进大纲行使首窗变大，守卫确定性腿按既有协议重标（202
 
 **耗时腿重钉与噪声甄别**（2026-09-26，工作区=本批完成态）：
 
-- `structured.outline_cold_ms` 基线 226 → **310**（实测中位 308/309/317 三轮）：+82ms 是 `buildSearchIndex` 全文取词——剖面：tokenize 19ms、unigram 展开 10ms、tf 记账 28ms、其余为建档/哈希（1040 节语料，71,439 个词项条目，索引重 5.9MB，远未及 64MB 缓存预算，无挤兑）。裁定 4"索引随解析一次建好两边用"的设计成本，非实现退化。
+- `structured.outline_cold_ms` 基线 226 → **310**（实测中位 308/309/317 三轮）：+82ms 是 `buildSearchIndex` 全文取词——剖面：tokenize 19ms、unigram 展开 10ms、tf 记账 28ms、其余为建档/哈希（1040 节语料，71,439 个词项条目；当时两参记账口径下 ParsedDoc 权重 5.9MB——那是**整份 ParsedDoc 的记账权重**（mdast 树 + 原文 + 索引），不是索引本身的重量，且旧口径低估了索引账（返修改三账分记，见 §7.2）；远未及 64MB 缓存预算，无挤兑）。裁定 4"索引随解析一次建好两边用"的设计成本，非实现退化。
 - `section_chunk_hot` / `section_heading_hot` 的 rme 离散判红（±19~54%）：**环境噪声，已用 worktree 对照排除实现嫌疑**——同机同负载下批 B 前代码（4005204）同腿 rme 同样超 5%（8.36%），且新旧 p75 同为 ~0.25-0.34ms，只有长尾尖峰差异。当时机上有 ComfyUI python 工作负载在跑；rme 闸的设计就是拒绝不可信样本，机器空闲后应复测确认，不为它松闸或重钉基线。
 
 ## 6. 端到端（AC-4）
 
 `tests/integration/search-actions.test.ts` 9 条：中英命中与锚点分组、200 码位截断、limit/context、120 命中钳 100 条且 `total_hits` 如实、fuzzy 整层标注、空命中建议不报错、降级文档无锚点、tags 上大纲行、`section(line=<命中行>)` 下钻闭环。跑 `npm test` 现查。
+
+## 7. 五路对抗审查返修（2026-09-26）
+
+批 B 落地后按裁定 24 先例派五路只读子 Agent 做对抗审查（实现正确性 / 测试盲区 / 契约一致 / 性能内存 / 边界输入），命中高/中 6 项、低 6 项，本批全修或记档；2 项留产品裁定（§7.3）。集成回归 +7 条（`search-actions.test.ts` 共 16 条），单元 +13 条（五文件 48 → 61）。
+
+### 7.1 高/中：已修
+
+1. **context 无上限可击穿 40 KB 整响应闸**（三路独立命中，审查实测响应 105-157KB）：新增 `searchMaxContext: 50`，router 与 limit 同款只往下钳，超上限不报错。
+2. **字节回校在截断翻转带不收敛**：pass1 未截断时 hint/notice 按"未截断集"生成，截断后翻转成更长的一套（约 +110B）却未进 reserve——审查实测交付 41046B 超闸。search 与 outline 同步改**迭代回校**（至多 3 轮，每轮按当前信封实算 reserve，收敛即出）。配套：`envelope.ts` 拆 `buildEnvelope`（纯构造函数）与 `recordEnvelopeMetric`，回校路径只在最终信封记一次遥测（消除"先记被丢弃信封、再记最终信封"的双记）；outline 顺补 `truncated` 透传（存量缺口：此前恒 false）。
+3. **tokenizer 非 BMP 字符切半**：CJK 滑窗按 UTF-16 码元走，`𠀀` 类代理对被切成孤儿 surrogate 且漏进大纲 tags。滑窗改 `Array.from` 按码位；索引侧新导出 `tokenizeForIndex`（bigram + 每字一次 unigram），顺带消除"unigram tf 同一字位双计"（tf 注水导致单字相关度虚高）。
+4. **query 回声不入闸**：payload 逐字回带 query，一个 100KB 查询能把响应顶到 300KB。新增 `searchQueryMaxChars: 1000`，zod `.max()` + JSON schema `maxLength` 双卡口——超限是**用法错误 -32602**（协议层拒），不走业务信封。
+5. **PREAMBLE/frontmatter 命中的下钻 hint 指死路**：首标题前散行归 PREAMBLE 桶（无属主节），`section(line=<那行>)` 必然失败。hint 改指首个有属主节的命中；命中全在 PREAMBLE 时改给 outlineHint。server 描述同步补"首标题前散行无节可落除外"。
+6. **空查询 notice 谎称"拼写变体兜底已自动试过"**：查询零可检索词（全标点/空白）时兜底根本没跑。按 tokenize 是否零词分两套措辞。
+
+### 7.2 低：已修
+
+- 截断时闸外命中仍白算白渲染 context → `hitLines` 一律 `slice(0, maxHits)`（字节闸仍是最终边界，见 hitFormat 注释）。
+- search 锚点标题此前不限长（大纲早就有 2000 码位截）→ outlineRender 导出 `truncateHeading`，两处共用同一把尺。
+- `parsedWeight` 索引账低估 11-42%（审查按真实堆占用反推）→ 改三账分记：`termEntries ×60 + lines ×56（属主行映射）+ vocabSize ×120（vocab 与 docFreq 各持一份词串）`，签名从第三参标量改 `IndexWeight` 对象。
+- `tests/helpers/csv.ts` 注释声明补已知反例（tags 段正则对"标题自带 `[...]`"的边界）；README 三处陈旧同步（占位措辞、工具表、未交付表）。
+
+### 7.3 留产品裁定（未改代码，等拍板）
+
+1. **frontmatter 是否参与检索**：现状可搜（归 PREAMBLE 桶、无锚点），hint 死路已修；但"名片算不算正文"是产品语义问题——若裁定为不搜，改动在 buildSearchIndex 的行属主映射。
+2. **CJK fuzzy 语义**：编辑距离邻域对 CJK 往往是"另一个词"而非拼写变体（"限琉"→"限流"命中是侥幸），且"首码位必须相同"对中文不对称（中文错字很少错在首字）。候选方案：CJK 词的 fuzzy 改双 unigram 分解兜底。英文侧现状合理，不动。
+
+### 7.4 只记档的行为边界（审查命中，裁定不改）
+
+- **EOF 幽灵行**：末行无换行时 `lineStarts` 多出一空行坐标，搜索可命中"末行+1"的空行。影响仅限显示，不改。
+- **空节稀释 idf**：空节也进 df 记账——与 b=0 同款立场（节长/空节是结构特征不是噪声），不改。
+- **组合字符（e + ́）按码位切半**：与 200 码位截断同尺，能接受，不改。
+- **跨节 context 印在上节锚点下**：context 行不带锚点归属（grep 同款），不为此重印锚点。

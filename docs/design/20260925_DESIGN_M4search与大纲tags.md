@@ -1,6 +1,7 @@
 # SmartRead MCP — DESIGN：M4 search 与大纲 tags
 
-版本：v1.1（2026-09-26）｜ 类型：DESIGN（快照，方案裁定；校准值与踩坑另见 IMPL，进度跑 `npm test` 现查）
+版本：v1.2（2026-09-26）｜ 类型：DESIGN（快照，方案裁定；校准值与踩坑另见 IMPL，进度跑 `npm test` 现查）
+v1.2：**批 B 落地后经五路对抗审查返修**（同日，只收口不加新概念）——入参加两道上限（`context` ≤50 钳制、`query` ≤1000 码位超限按用法错误拒，§4 同步）；字节回校从两段式改迭代收敛；命中全在首标题前散行时下钻 hint 不再指死路。返修全部细节不进本方案档，记 [IMPL 批 B 篇 §7](../tech/impl/20260926_IMPL_批B_search与大纲tags.md)；留待产品裁定的两项（frontmatter 是否可搜、CJK fuzzy 语义）同见该节。
 v1.1：裁定 2 改判定形（2026-09-26 产品主人拍板）——search 定位论收口：返回从"以章节为单位、默认带上下文"改判为 **grep 式命中行清单 + 章节锚点分组**，新增紧凑三配套（原文 200 字符截断 / 100 条 + 40 KB 双闸 / 锚点尾注只留 `{起-止}`），前后文改为 `context` 自选参数；PRD §3.1.3 与 AC-4 同步升 v1.22。
 关联：[PRD](../prd/20260914_PRD_结构感知渐进式文档阅读.md)（AC-4）｜ [DESIGN M2.5](20260921_DESIGN_token经济与结构保真修订.md)（§10 裁定表）｜ [DESIGN 定位把手改判](20260925_DESIGN_章节定位把手改判.md)（裁定 24，把手形状的源头）｜ [BACKLOG 三批计划](../backlog/20260925_BACKLOG_M3M4剩余功能三批计划.md)
 
@@ -55,11 +56,11 @@ search 的差异化：**结构感知**（命中带章节锚点 + 可以直接下
 
 ```json
 {
-  "query": { "type": "string", "description": "关键词或自然语言问题" },
+  "query": { "type": "string", "maxLength": 1000, "description": "关键词或自然语言问题；超 1000 码位按用法错误拒（query 逐字回带进响应，不设限可顶穿 40 KB 闸）" },
   "path": { "type": "string", "description": "可选。指定则搜索该文档（并设为会话焦点）；不传则搜索当前焦点文档" },
   "session_id": { "type": "string", "description": "可选，用于延续会话状态" },
-  "limit": { "type": "number", "description": "可选，最大返回条数，默认 100（与整次响应 40 KB 双闸先到先停）" },
-  "context": { "type": "number", "description": "可选，每条命中前后各带 N 行上下文，默认 0（只给命中行）" }
+  "limit": { "type": "integer", "description": "可选，最大返回条数，默认 100（与整次响应 40 KB 双闸先到先停）；上限 100，超出按 100 计" },
+  "context": { "type": "integer", "description": "可选，每条命中前后各带 N 行上下文，默认 0（只给命中行）；上限 50，超出按 50 计" }
 }
 ```
 

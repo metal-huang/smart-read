@@ -156,13 +156,21 @@ export const LINE_TRUNC_MARK = `...(超 ${CONFIG.outlineLineMaxChars} 字符已�
  * 且砍了要看得见（后缀自带闸值）。尾注永远完整：里面装着这一节的入口，砍它等于把门一起拆了。
  * 这是 D1 逐字保真唯一的例外（整行因此最多比闸值多出"标记 + 尾注"那几十字符）。
  */
+/**
+ * 标题单行限长（裁定 22⑥）：超出即截并加后缀。大纲行与 search 锚点共用同一把尺子——
+ * 锚点行由此与目录行逐字可比对（2026-09-26 审查返修：锚点此前印未截断全文标题）。
+ */
+export function truncateHeading(title: string): string {
+  const chars = Array.from(title);
+  if (chars.length <= CONFIG.outlineLineMaxChars) return title;
+  return `${chars.slice(0, CONFIG.outlineLineMaxChars).join("")}${LINE_TRUNC_MARK}`;
+}
+
 export function outlineLine(entry: OutlineEntry): string {
   const [start, end] = entry.line_range;
   const tags = entry.tags.length > 0 ? ` [${entry.tags.join(", ")}]` : "";
   const note = ` {${start}-${end} ${entry.children_count} ${compactTokens(entry.token_estimate)}}${tags}`;
-  const chars = Array.from(entry.title);
-  if (chars.length <= CONFIG.outlineLineMaxChars) return entry.title + note;
-  return `${chars.slice(0, CONFIG.outlineLineMaxChars).join("")}${LINE_TRUNC_MARK}${note}`;
+  return truncateHeading(entry.title) + note;
 }
 
 /** 开关打开时追加的那一行：`- 正文首行前 N 字… {那句话自己的行号}`（裁定 21 细节①② + 补判④） */

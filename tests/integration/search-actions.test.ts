@@ -13,6 +13,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Envelope, OutlineEntry, ToolName } from "../../src/types.js";
 import { createSmartReadServer } from "../../src/server.js";
 import { SessionManager } from "../../src/session/sessionManager.js";
+import { setMetricsSink, type RequestMetric } from "../../src/metrics.js";
 import { outlineEntries } from "../helpers/csv.js";
 
 /** 独占子目录：afterAll 整棵删 TMP，不能连带清走平级套件的临时目录 */
@@ -20,6 +21,16 @@ const TMP = fileURLToPath(new URL("../.tmp/search/", import.meta.url));
 const SEARCH_DOC = `${TMP}search-doc.md`;
 const MANY_HITS_DOC = `${TMP}many-hits.md`;
 const PROSE_DOC = `${TMP}prose.md`;
+/** 截断翻转带载体：pass1 文本 40868B 未触闸、+信封开销超 40960（旧两段回校在此交付 41046B 的实证构造） */
+const LONG_DOC = `${TMP}long-lines.md`;
+/** 3000 行单命中文档：context 钳制上限的载体 */
+const CLAMP_DOC = `${TMP}clamp-doc.md`;
+/** frontmatter + 正文都含查询词：PREAMBLE 命中 hint 的载体 */
+const FM_DOC = `${TMP}frontmatter.md`;
+/** 查询词只出现在 frontmatter：全 PREAMBLE 命中的载体 */
+const FM_ONLY_DOC = `${TMP}frontmatter-only.md`;
+/** 1500 个二层节：大纲整响应超 40 KB 主闸（撞闸遥测的载体） */
+const OUTLINE_BIG = `${TMP}outline-big.md`;
 
 /** 超 200 字符的长行（200 码位截断的用例载体）："令牌桶" + 240 字填充 = 243 码位 */
 const LONG_LINE = `令牌桶${"填充文字".repeat(60)}`;
@@ -109,6 +120,29 @@ beforeAll(() => {
     ["蒲公英的种子随风散落到各处。", "", "巷口的老槐树每年春天发芽。", "", "蒲公英又被称作婆婆丁，随处可见。"].join(
       "\n",
     ),
+    "utf8",
+  );
+  // 66 节 × 194 填充：pass1 文本 40868B 未触闸、+信封开销超 40960 的翻转带（实测定位，勿调参）
+  writeFileSync(
+    LONG_DOC,
+    Array.from({ length: 66 }, (_, i) => `## 第${i + 1}节\n洪水${"演".repeat(194)}`).join("\n\n"),
+    "utf8",
+  );
+  // 3000 行、第 1500 行唯一命中：context=1000 在修复前会印出 2001 行上下文
+  writeFileSync(
+    CLAMP_DOC,
+    Array.from({ length: 3000 }, (_, i) => (i === 1499 ? "第1500行藏着钳制关键词" : `填充行 ${i + 1}`)).join("\n"),
+    "utf8",
+  );
+  writeFileSync(
+    FM_DOC,
+    ["---", "title: 样例", "zqxy: 甲乙丙", "---", "", "# 正文", "", "这里也出现甲乙丙一词。"].join("\n"),
+    "utf8",
+  );
+  writeFileSync(FM_ONLY_DOC, ["---", "zqxy: 独有词", "---", "", "# 正文", "", "正文内容。"].join("\n"), "utf8");
+  writeFileSync(
+    OUTLINE_BIG,
+    ["# 总纲", ...Array.from({ length: 1500 }, (_, i) => `## 节${i + 1}\n正文内容${i + 1}`)].join("\n\n"),
     "utf8",
   );
 });
@@ -245,5 +279,91 @@ describe("smart_read_search 端到端（AC-4）", () => {
     const rs = await call(client, "smart_read_section", { line: firstHitLine, path: SEARCH_DOC });
     expect(rs.mode).toBe("structured");
     expect((rs.payload as { content: string }).content).toContain("令牌桶");
+  });
+});
+
+describe("2026-09-26 五路对抗审查返修回归", () => {
+  it("context 钳到 50：无上限时巨型 context 能把 40 KB 整响应闸击穿（三路审查独立命中）", async () => {
+    const { client } = await setup();
+    const envelope = await search(client, "钳制关键词", { path: CLAMP_DOC, context: 1000 });
+    const p = searchPayload(envelope);
+    expect(p.shown_hits).toBe(1);
+    // 钳在 50：行 1450 在窗内、行 1551 在窗外；修复前会印出 2001 行上下文
+    expect(p.results).toContain("1450-填充行 1450");
+    expect(p.results).toContain("1550-填充行 1550");
+    expect(p.results).not.toContain("1551-");
+    expect(Buffer.byteLength(JSON.stringify(envelope), "utf8")).toBeLessThanOrEqual(40960);
+  });
+
+  it("截断翻转带的迭代回校：pass1 未截断但信封超闸时，最终响应仍 ≤40 KB", async () => {
+    const { client } = await setup();
+    const envelope = await search(client, "洪水", { path: LONG_DOC });
+    const p = searchPayload(envelope);
+    expect(p.total_hits).toBe(66);
+    expect(p.truncated).toBe(true); // 翻转后如实报截断
+    expect(p.shown_hits).toBeLessThan(66);
+    // 回归钉：旧两段回校在本构造下交付 41046B（hint/notice 翻转增量未进 reserve）
+    expect(Buffer.byteLength(JSON.stringify(envelope), "utf8")).toBeLessThanOrEqual(40960);
+  });
+
+  it("PREAMBLE 命中的下钻 hint 不指死路：指向首个有属主节的命中", async () => {
+    const { client } = await setup();
+    const envelope = await search(client, "甲乙丙", { path: FM_DOC });
+    const p = searchPayload(envelope);
+    expect(p.total_hits).toBe(2);
+    // frontmatter 行经 PREAMBLE 桶可搜（无锚点），但 section(line=3) 是一条必然失败的下钻
+    expect(p.results.split("\n")[0]).toBe("3 bm25: zqxy: 甲乙丙");
+    expect(p.results).toContain("# 正文 {6-8}");
+    expect(envelope.next_actions_hint).toContain("smart_read_section(line=8)");
+    expect(envelope.next_actions_hint).not.toContain("smart_read_section(line=3)");
+  });
+
+  it("命中全在首标题前散行时 hint 改指大纲入口", async () => {
+    const { client } = await setup();
+    const envelope = await search(client, "独有词", { path: FM_ONLY_DOC });
+    expect(searchPayload(envelope).total_hits).toBe(1);
+    expect(envelope.next_actions_hint?.some((h) => h.startsWith("smart_read_outline("))).toBe(true);
+    expect(envelope.next_actions_hint?.some((h) => h.startsWith("smart_read_section("))).toBe(false);
+  });
+
+  it("空查询措辞分两套：零词查询不谎称「拼写变体兜底已试过」", async () => {
+    const { client } = await setup();
+    const punct = await search(client, "！！！", { path: SEARCH_DOC });
+    expect(punct.notices?.some((n) => n.includes("查询里没有可检索的词"))).toBe(true);
+    expect(punct.notices?.some((n) => n.includes("拼写变体兜底"))).toBe(false);
+    const absent = await search(client, "铯", { path: SEARCH_DOC });
+    expect(absent.notices?.some((n) => n.includes("拼写变体兜底已自动试过"))).toBe(true);
+  });
+
+  it("query 超 1000 字符 → -32602 用法错误（query 逐字回带，不设限能顶穿 40 KB 承诺）", async () => {
+    const { client } = await setup();
+    const err = await client
+      .callTool({ name: "smart_read_search", arguments: { query: "装".repeat(1001), path: SEARCH_DOC } })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as { code?: number }).code).toBe(-32602);
+    expect((err as Error).message).toContain("query");
+  });
+
+  it("撞闸响应遥测只记一条且 truncated 如实（search 双记 + outline 恒 false 的存量缺口）", async () => {
+    const records: RequestMetric[] = [];
+    setMetricsSink({ record: (m) => records.push(m) });
+    try {
+      const { client } = await setup();
+      const env = await search(client, "洪水", { path: LONG_DOC });
+      const searchRecords = records.filter((r) => r.tool === "smart_read_search");
+      expect(searchRecords).toHaveLength(1); // 修复前回校路径记两条，第一条还带被丢弃信封的值
+      expect(searchRecords[0]!.truncated).toBe(true);
+      expect(searchRecords[0]!.response_tokens).toBe(env.token_estimate);
+
+      records.length = 0;
+      const ov = await outline(client, OUTLINE_BIG);
+      expect((ov.payload as { structure: { truncated: boolean } }).structure.truncated).toBe(true);
+      const outlineRecords = records.filter((r) => r.tool === "smart_read_outline");
+      expect(outlineRecords).toHaveLength(1);
+      expect(outlineRecords[0]!.truncated).toBe(true); // 存量缺口：outline 此前从不传 truncated
+    } finally {
+      setMetricsSink({ record: () => {} });
+    }
   });
 });

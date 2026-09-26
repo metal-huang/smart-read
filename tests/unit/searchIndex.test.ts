@@ -124,3 +124,19 @@ describe("退化输入", () => {
     expect(runSearch(buildIndex(""), "anything")).toEqual([]);
   });
 });
+
+describe("索引侧 unigram 计数与 surrogate 安全（2026-09-26 审查返修）", () => {
+  it("单字 tf 按字位各计一次——run 内部字不因 bigram 中转被双计", () => {
+    const idx2 = buildIndex(["# 甲", "", "安装指南"].join("\n"));
+    const bucket = idx2.docs.find((d) => d.id !== PREAMBLE_DOC_ID)!;
+    expect(bucket.tf.get("装")).toBe(1); // 修复前经 bigram 中转时为 2（"安装"与"装指"各拆一份）
+    expect(bucket.tf.get("安装")).toBe(1);
+    expect(bucket.tf.get("南")).toBe(1);
+  });
+
+  it("非 BMP 字不产生孤儿 token：相邻两字查询不假命中不相邻的行", () => {
+    const text = ["# A", "𠀀中𠀁", "", "# B", "𠀀𠀁"].join("\n");
+    // 修复前第 2 行会被假命中（孤儿 surrogate 使单字"𠀀"/"𠀁"进了行 token 集）；只有第 5 行两字真相邻
+    expect(search("𠀀𠀁", text).map((h) => h.line)).toEqual([5]);
+  });
+});

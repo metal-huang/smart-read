@@ -15,6 +15,7 @@
  * paginateOutline 同一防死锁立场）。文本不印 section_id 与字符偏移（裁定 2 定案）。
  */
 import { sliceLines } from "../pipeline/sectionIndexer.js";
+import { truncateHeading } from "../pipeline/outlineRender.js";
 import type { SearchHit, SearchIndex } from "./searchIndex.js";
 import { takeChars } from "./text.js";
 
@@ -66,7 +67,7 @@ function unitLines(s: FormatState, hit: SearchHit, lastAnchorDoc: string | null)
   const unit: string[] = [];
   const anchor = s.index.anchorable.get(hit.docId);
   if (anchor !== undefined && hit.docId !== lastAnchorDoc) {
-    unit.push(`${anchor.title} {${anchor.lineRange[0]}-${anchor.lineRange[1]}}`);
+    unit.push(`${truncateHeading(anchor.title)} {${anchor.lineRange[0]}-${anchor.lineRange[1]}}`);
   }
   for (let n = from; n < hit.line; n++) {
     const row = contextRow(s, n);
@@ -81,7 +82,15 @@ function unitLines(s: FormatState, hit: SearchHit, lastAnchorDoc: string | null)
 }
 
 export function formatHits(hits: SearchHit[], index: SearchIndex, opts: HitFormatOptions): FormattedHits {
-  const s: FormatState = { index, opts, hitLines: new Set(hits.map((h) => h.line)), printed: new Set() };
+  // hitLines 只收条数闸后的交付候选集（2026-09-26 审查返修）：此前用全量 hits，
+  // 闸外命中会把自己的行从上下文里吞掉——limit=1 时相邻命中既不交付也不当 context 印。
+  // 字节闸切掉的残余仍 suppression：交付集要等渲染才知道，属可接受的已知边界。
+  const s: FormatState = {
+    index,
+    opts,
+    hitLines: new Set(hits.slice(0, opts.maxHits).map((h) => h.line)),
+    printed: new Set(),
+  };
   const out: string[] = [];
   let bytes = 0;
   let shown = 0;

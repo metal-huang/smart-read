@@ -24,7 +24,8 @@ export interface EnvelopeInput {
   score?: number;
 }
 
-export function makeEnvelope(input: EnvelopeInput): Envelope {
+/** 纯构造：信封对象本身（无副作用——撞闸回校会构造多个候选信封，只有最终交付的那个该被计量） */
+export function buildEnvelope(input: EnvelopeInput): Envelope {
   const text = JSON.stringify(input.payload ?? null);
   const envelope: Envelope = {
     session_id: input.sessionId,
@@ -38,6 +39,11 @@ export function makeEnvelope(input: EnvelopeInput): Envelope {
   if (input.modeReason !== undefined) envelope.mode_reason = input.modeReason;
   if (input.nextActionsHint !== undefined) envelope.next_actions_hint = input.nextActionsHint;
   if (input.notices !== undefined) envelope.notices = input.notices;
+  return envelope;
+}
+
+/** 遥测记录（裁定 13 旁路）：与构造分家，由 handler 对最终交付的信封调一次——回校的弃用候选不得落账 */
+export function recordEnvelopeMetric(input: EnvelopeInput, envelope: Envelope): void {
   recordMetric({
     tool: input.tool,
     session_id: envelope.session_id,
@@ -53,6 +59,11 @@ export function makeEnvelope(input: EnvelopeInput): Envelope {
     presentation: input.presentation,
     score: input.score,
   });
+}
+
+export function makeEnvelope(input: EnvelopeInput): Envelope {
+  const envelope = buildEnvelope(input);
+  recordEnvelopeMetric(input, envelope);
   return envelope;
 }
 

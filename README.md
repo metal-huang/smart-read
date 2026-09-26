@@ -50,30 +50,30 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 
 ## 二、一次真实调用长什么样
 
-下面第一段是 2026-09-26 从当前 `src` 现跑捕获的真实响应（裁定 24 落地后重捕，只删长了正文与后续条目）；后面三段仍是 2026-09-24 走编译产物 `dist/index.js` 的 stdio 抓取，那几处契约未被本次改判触及，但**数字与 `document_id` 会随文件内容变化**，照抄前请自己跑一遍。
+下面 outline 与 search 两段是 2026-09-26 批 B（search 实装 + 大纲 tags）落地后从当前 `src` 现跑捕获的真实响应（只删长了正文与后续条目）；降级与拒读两段仍是 2026-09-24 走编译产物 `dist/index.js` 的 stdio 抓取，那几处契约未被触及，但**数字与 `document_id` 会随文件内容变化**，照抄前请自己跑一遍。
 
 **1）第一次调用必先给目录：**`smart_read_outline({ path: "docs/prd/....md" })`
 
 ```jsonc
 {
-  "session_id": "sess-8bca183d337a",
-  "document_id": "f2790e6629af",          // 文档版本号，响应回带供对账与交叉引用（下钻不必带它）
+  "session_id": "sess-6ca891485437",
+  "document_id": "0cf1b7351f09",          // 文档版本号，响应回带供对账与交叉引用（下钻不必带它）
   "mode": "structured",
-  "token_estimate": 1029,                  // 仅"这次响应多大"的估算，不是计费数字
+  "token_estimate": 1551,                  // 仅"这次响应多大"的估算，不是计费数字
   "payload": {
-    "file_meta": { "size_bytes": 53732, "total_tokens_estimate": 24275 },
+    "file_meta": { "size_bytes": 62345, "total_tokens_estimate": 28219 },
     "structure": {
       "total_sections": 30, "max_depth": 3,
       "truncated": false, "next_outline_from_line": null, "remaining_entries": 0,
       "presentation": { "form": "tree", "folded_below_level": null, "encoding": "markdown" },
-      "outline": "# PRD：SmartRead MCP —— 面向 Agent 的结构感知渐进式文档阅读工具 {1-406 8 24.3k}\n## 第一部分：背景与动机 {9-81 5 3.2k}\n### 1.1 要解决的问题 {11-22 0 366}"
+      "outline": "# PRD：SmartRead MCP —— 面向 Agent 的结构感知渐进式文档阅读工具 {1-410 8 28.2k} [裁定, v1, 标题, 大纲, 行号]\n## 第一部分：背景与动机 {9-81 5 3.2k} [部分, 动机, 背景]\n### 1.1 要解决的问题 {11-22 0 366} [问题, 范式, 读取, 全文, 三种]"
     },
     "structure_quality": { "score": 0.47, "strategy_hint": "结构中等，建议下钻与 smart_read_search 结合",
       "metrics": { "heading_density": 1.24, "avg_paragraph_tokens": 867, "lexical_cohesion": 0.111, "top_term_dispersion": 0.53 } }
   },
   "next_actions_hint": [
-    "smart_read_section(line=1, upto=406, depth=0)",   // 两个数都来自目录第一行的尾注，照抄即用
-    "smart_read_search(query='<关键词或问题>')",   // 注：这条当前只会拿到占位响应，见第五节
+    "smart_read_section(line=1, upto=410, depth=0)",   // 两个数都来自目录第一行的尾注，照抄即用
+    "smart_read_search(query='<关键词或问题>')",   // 在文档内定位关键词，见第 3 步
     "smart_read_status()"
   ]
 }
@@ -82,10 +82,12 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 **目录行怎么读**（这是本工具唯一需要你学会的语法，一行一节）：
 
 ```
-### 1.1 要解决的问题 {11-22 0 366}
+### 1.1 要解决的问题 {11-22 0 366} [问题, 范式, 读取, 全文, 三种]
 └── 标题原文，逐字等于源文件那一行 ──┘└起-止 ┘ │ │    └ 该节规模（token 量级，≥1000 缩写成 k）
                                             │ └ 子节数：0 = 叶子；>0 = 还有更深的没展开
-                                            └ 起始行 = 下钻入口（裁定 24 起：这一行的标题文本同样是入口）
+                                            └ 起始行 = 下钻入口（这一行的标题文本同样是入口）
+尾注后的 [..] = 该节高频词 tags：top 5、词频降序、每个 ≤20 字符，扫读时帮你判断这节在讲什么
+（与 search 共用同一份按节索引；这节没有可挑的词就不印）
 ```
 
 - 标题**不美化**：闭合井号 `## 标题 ##`、多余空格、行内标记一律原样保留，setext 标题（下面压 `====` 那种）就没有井号——因为"这一行逐字等于源文件那一行"比好看值钱。唯一的例外是**超长标题**：超过 2000 字符只留前 2000，并加 `...(超 2000 字符已截)`。
@@ -103,14 +105,32 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 
 要不要重取整份大纲由你判断——多数时候不必，因为你要读的那一节已经到手了。同名节有两处且你只给了标题，则不猜，回候选清单让你补行号。
 
-**3）没有结构的文档也照样给地图**（`mode` 换成 `degraded_summary`，原因写在 `mode_reason`）：
+**3）在文档里定位一个词：**`smart_read_search({ query: "反向 RAG", limit: 3 })`——search 的职责是**定位**不是阅读：返回 grep 式命中清单，一行一条 `行号 方式: 原文`、按相关度降序，所属节变化处印一行锚点（`## 标题 {起-止}`）。真实响应（2026-09-26 同一份 PRD 现跑）：
+
+```jsonc
+{
+  "mode": "structured",
+  "token_estimate": 229,
+  "payload": {
+    "query": "反向 RAG",
+    "total_hits": 8, "shown_hits": 3, "truncated": true,   // limit=3 之外的 5 条不印，总数如实报
+    "results": "### 1.2 产品定位：反向 RAG {23-41}\n23 bm25: ### 1.2 产品定位：反向 RAG\n25 bm25: RAG 与 SmartRead 是同一问题的两种相反时序——...\n27 bm25: - **RAG 在写入时切**：..."
+  },
+  "next_actions_hint": ["smart_read_section(line=23)", "smart_read_search(query='<关键词或问题>')"],
+  "notices": ["Refine query for more specific results"]
+}
+```
+
+词法三层：先 BM25（中文按 bigram 切），全文档零命中再用编辑距离兜底，命中行的 `方式` 列标 `bm25`/`fuzzy`、两层不混合。命中行号本身就是把手——`smart_read_section(line=23)` 一次调用拿回那节正文与全局位置（面包屑、行区间）。默认只给命中行，要看前后文传 `context=N`（每条前后各 N 行，上限 50）；`limit` 上限 100、只往下调，与整次响应 40 KB 双闸先到先停。查无命中给空清单加换词建议，不报错；首标题前的散行（含 frontmatter 名片）可搜但无节可落，不印锚点。
+
+**4）没有结构的文档也照样给地图**（`mode` 换成 `degraded_summary`，原因写在 `mode_reason`）：
 
 ```jsonc
 { "mode": "degraded_summary", "mode_reason": "未检测到标题结构，已按段落分组",
   "outline": "（段落组 1） {1-9 0 381}\n..." }
 ```
 
-**4）不该读的文件，它明确拒绝且不发内容**（`payload: null`，走业务信封，协议层不报错）：
+**5）不该读的文件，它明确拒绝且不发内容**（`payload: null`，走业务信封，协议层不报错）：
 
 ```jsonc
 { "mode": "plain_text",
@@ -126,7 +146,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 | `smart_read_outline` | `path` | `session_id`、`outline_from_line` | 打开/刷新文档，给目录、元信息、结构质量建议。**任何文件的第一次调用都走它。** |
 | `smart_read_section` | `heading` 与 `line` 至少一个 | `session_id`、`path`、`upto`、`document_id`、`depth`、`content_offset` | 取那一节；`depth=1/2` 连子节一起给（受 8000 token 总预算约束）。坐标漂移时照读并在 `notices` 报新坐标 |
 | `smart_read_status` | — | `session_id` | 会话内文档清单、各自焦点与已读章节、缓存命中/重建/淘汰计数 |
-| `smart_read_search` | `query` | `session_id`、`path` | **尚未交付**（M4），现在只回一句占位说明 |
+| `smart_read_search` | `query`（≤1000 码位） | `session_id`、`path`、`limit`、`context` | 文档内定位关键词：BM25 + CJK bigram + 编辑距离兜底，grep 式命中清单按相关度降序、带章节锚点；命中行号可直接 `section(line=...)` 下钻。默认搜当前焦点文档 |
 
 三条一定要记住的语义：
 
@@ -151,6 +171,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 | 一窗目录给多少 | 双闸先到先停：**整次响应 ≤ 40 KB** + **目录 ≤ 2000 物理行** |
 | 多大的目录开始只给骨架 | 条目数越过 80 → 默认只铺开前 2 层（深层以"子节数"表意，用 `depth=1` 展开） |
 | 一节正文多少 token 后截断续读 | 3000；`depth` 展开总预算 8000 |
+| 一次搜索给多少命中 | **≤ 100 条**（`limit` 只往下调）与**整次响应 ≤ 40 KB** 双闸先到先停；前后文 `context` 上限 50 |
 | 会话/缓存活多久 | 会话 30 分钟无访问失效、进程内最多 50 个会话；解析缓存 5 分钟 + 64 MiB 字节闸 |
 
 **用户配置文件：`~/.smartread/config.json`**（安全边界 + 便利开关，用文件不用环境变量）
@@ -184,7 +205,6 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 
 | 项 | 现状 |
 | :--- | :--- |
-| `smart_read_search` | 占位响应，功能在 M4（词法三层：BM25 + CJK bigram + 模糊兜底） |
 | CI | 无 `.github`，去留并进门禁方案另行裁定 |
 | 语义检索（同义改写召回） | 明确 v1 不做，v2 内置回归 |
 

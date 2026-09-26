@@ -10,7 +10,7 @@
  * 全文档零命中时 fuzzy 兜底（编辑距离扩展词项，整层标 `fuzzy`，不混合打分）。
  * 索引按文档版本随 ParsedDoc 缓存，文档一改即整体重建（mtime 键控，无需增量）。
  */
-import { CJK_RUN, tokenize } from "./tokenizer.js";
+import { tokenize, tokenizeForIndex } from "./tokenizer.js";
 import { bm25Score, fuzzyExpand } from "./bm25.js";
 import { sliceLines } from "../pipeline/sectionIndexer.js";
 import type { IndexedNode } from "../types.js";
@@ -43,19 +43,12 @@ export interface SearchIndex {
 }
 
 /**
- * 索引侧分词 = 分词器输出 + CJK bigram 的组成单字（unigram）。
+ * 索引侧分词 = 分词器输出 + CJK run 的组成单字（每字恰好一次，见 tokenizer.tokenizeForIndex）。
  * tokenizer 对长 CJK run 只出双字滑窗，单字查询（"装"）若按原样将永远查无；
  * 补了 unigram 之后单字有真实 tf/df 可打分，且 df 天然高于 bigram、idf 天然更低——
  * "单字查询不如双字精确"由公式本身表达，不用人为调权。
  */
-function indexTokens(text: string): string[] {
-  const tokens = tokenize(text);
-  for (const t of tokens) {
-    const chars = Array.from(t);
-    if (chars.length === 2 && CJK_RUN.test(t)) tokens.push(chars[0], chars[1]);
-  }
-  return tokens;
-}
+const indexTokens = tokenizeForIndex;
 
 /** 一节拥有的行：自己的区间减去各子节区间（子节区间互不重叠、按文档序排列） */
 function ownedLines(node: IndexedNode): number[] {

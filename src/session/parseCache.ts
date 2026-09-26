@@ -14,11 +14,25 @@ export function parseCacheKey(absPath: string, mtimeMs: number, size: number): s
 
 /**
  * 内存记账权重：原文按 UTF-16 两字节/码元，派生结构（索引/大纲/评分）按节点数粗估，
- * M4 起再加 search 索引的词项条目数（tf 表条目的 Map 开销与词串，按条粗估）。
+ * M4 起再加 search 索引：tf 词项条目（Map 槽 + 词串）×60、属主行映射与行清单 ×56、
+ * 词表/df 每词两份 ×120（2026-09-26 审查返修补齐——只记词项时短行密集文档低估约 4 成）。
  * 它只服务字节闸的淘汰决策，是权重不是审计值——与真实占用的相对大小正确即可。
  */
-export function parsedWeight(sourceChars: number, nodes: number, indexTermEntries = 0): number {
-  return sourceChars * 2 + nodes * 700 + indexTermEntries * 60;
+export interface IndexWeight {
+  /** 各节 tf 表的条目总数 */
+  termEntries: number;
+  /** 属主行映射的行数（lineOwner.size ≈ docs[].lines 总长） */
+  lines: number;
+  /** 全文词表大小（vocab 与 docFreq 各持一份词串） */
+  vocabSize: number;
+}
+
+export function parsedWeight(sourceChars: number, nodes: number, index?: IndexWeight): number {
+  return (
+    sourceChars * 2 +
+    nodes * 700 +
+    (index === undefined ? 0 : index.termEntries * 60 + index.lines * 56 + index.vocabSize * 120)
+  );
 }
 
 export class ParseCache {

@@ -4,25 +4,45 @@
  * M2 供结构评分器使用；M4 供 BM25/语义混合检索使用。
  */
 
-/** CJK 单字符（不含扩展区， surrogate 对按整字处理见正则 u 标志） */
+/** CJK 单字符（ surrogate 对按整字处理：正则带 u 标志匹配码位，切片按 `Array.from` 码位循环） */
 export const CJK_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/u;
 const TOKEN_RE = /[a-z0-9_]+|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+
+/**
+ * 一个 CJK run 的 token 流：双字滑窗 bigram；`withUnigrams` 时再按**字位**补单字
+ * （每字恰好一次——经 bigram 中转拆字会让 run 内部字被计两次、边界字一次，tf 系统性失真，
+ * 2026-09-26 五路对抗审查发现）。滑窗必须按码位（`Array.from`）：非 BMP 的 Han 扩展区字
+ * 是 surrogate 对，按 UTF-16 码元 `slice(i, i+2)` 会切成孤儿 surrogate 垃圾 token。
+ */
+function cjkTokens(run: string, withUnigrams: boolean): string[] {
+  const chars = Array.from(run);
+  if (chars.length === 1) return [run];
+  const tokens: string[] = [];
+  for (let i = 0; i < chars.length - 1; i++) {
+    tokens.push(chars[i] + chars[i + 1]); // CJK bigram 双字滑窗
+  }
+  if (withUnigrams) tokens.push(...chars);
+  return tokens;
+}
 
 export function tokenize(text: string): string[] {
   const tokens: string[] = [];
   for (const match of text.toLowerCase().matchAll(TOKEN_RE)) {
     const run = match[0];
-    if (CJK_RUN.test(run)) {
-      if (run.length === 1) {
-        tokens.push(run);
-      } else {
-        for (let i = 0; i < run.length - 1; i++) {
-          tokens.push(run.slice(i, i + 2)); // CJK bigram 双字滑窗
-        }
-      }
-    } else {
-      tokens.push(run);
-    }
+    tokens.push(...(CJK_RUN.test(run) ? cjkTokens(run, false) : [run]));
+  }
+  return tokens;
+}
+
+/**
+ * 索引侧分词（批 B）：bigram 之外按字位补 CJK 单字。单字查询（"装"）由此有真实 tf/df；
+ * 单字几乎遍布各节 ⇒ df 高 ⇒ idf 低 ⇒ 天然降权，不用人为调权。
+ */
+export function tokenizeForIndex(text: string): string[] {
+  const tokens: string[] = [];
+  for (const match of text.toLowerCase().matchAll(TOKEN_RE)) {
+    const run = match[0];
+    tokens.push(...(CJK_RUN.test(run) ? cjkTokens(run, true) : [run]));
   }
   return tokens;
 }

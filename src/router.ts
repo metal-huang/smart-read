@@ -9,10 +9,12 @@ import { readFile, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { CONFIG } from "./config.js";
 import {
+  buildEnvelope,
   makeEnvelope,
   outlineHint,
   outlineHints,
   outlineFromLineHint,
+  recordEnvelopeMetric,
   searchHint,
   sectionHint,
   sectionLineHint,
@@ -20,6 +22,7 @@ import {
   sectionUsageHint,
   statusHint,
   unfoldHint,
+  type EnvelopeInput,
 } from "./envelope.js";
 import { makeDocumentId, type Session, SessionManager } from "./session/sessionManager.js";
 import { parseCacheKey, parsedWeight } from "./session/parseCache.js";
@@ -36,9 +39,10 @@ import {
 } from "./pipeline/outlineRender.js";
 import { scoreStructure } from "./pipeline/structureScorer.js";
 import { readSection } from "./pipeline/sectionReader.js";
-import { buildSearchIndex, runSearch } from "./search/searchIndex.js";
+import { buildSearchIndex, PREAMBLE_DOC_ID, runSearch } from "./search/searchIndex.js";
 import { formatHits, type FormattedHits } from "./search/hitFormat.js";
 import { buildAllTags } from "./search/outlineTags.js";
+import { tokenize } from "./search/tokenizer.js";
 import { estimateTokens } from "./tokenEstimator.js";
 import type {
   DocListing,
@@ -194,11 +198,11 @@ function buildParsedDoc(
       tags,
     ),
     search,
-    weightBytes: parsedWeight(
-      source.length,
-      indexed.index.size,
-      search.docs.reduce((sum, d) => sum + d.tf.size, 0),
-    ),
+    weightBytes: parsedWeight(source.length, indexed.index.size, {
+      termEntries: search.docs.reduce((sum, d) => sum + d.tf.size, 0),
+      lines: search.lineOwner.size,
+      vocabSize: search.vocab.size,
+    }),
     lastAccess: Date.now(),
   };
   return { doc, parseMs: Math.round((performance.now() - t0) * 100) / 100 };
@@ -402,26 +406,29 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
       firstLineChars,
       parseMs,
     });
-  const first = paginateOutline(doc.parsed.outline.entries, args.outline_from_line, limits, firstLineChars);
-  const firstEnvelope = build(first);
   // 主闸量的是**整次响应**的字节（裁定 22），而信封其余部分（名片原文、评分、指南、hint）不随窗口变：
-  // 撞闸时把这部分真实开销从字节闸里扣掉、重装一次。第二次 paginate 只会更少不会更多，故无需迭代。
-  const firstBytes = Buffer.byteLength(JSON.stringify(firstEnvelope), "utf8");
-  if (firstBytes <= limits.maxBytes) return withSessionNotice(firstEnvelope, staleSession);
-  const reserve = firstBytes - Buffer.byteLength(renderOutlineLines(first.entries, firstLineChars), "utf8");
-  const second = paginateOutline(
-    doc.parsed.outline.entries,
-    args.outline_from_line,
-    {
-      ...limits,
-      maxBytes: limits.maxBytes - reserve,
-    },
-    firstLineChars,
-  );
-  return withSessionNotice(build(second), staleSession);
+  // 撞闸时把这部分真实开销从字节闸里扣掉、重装一次。2026-09-26 审查返修：截断态翻转本身会多长
+  // hint/续读提示（约百字节），"第二次只会更少"不成立——改为迭代回校，每轮按当前信封实算 reserve，
+  // 信封形状最多变一次，三轮内收敛；遥测只对最终交付的信封记一次（弃用候选不进 metrics）。
+  let window = paginateOutline(doc.parsed.outline.entries, args.outline_from_line, limits, firstLineChars);
+  let built = build(window);
+  for (let round = 0; round < 2; round++) {
+    const bytes = Buffer.byteLength(JSON.stringify(built.envelope), "utf8");
+    if (bytes <= limits.maxBytes) break;
+    const reserve = bytes - Buffer.byteLength(renderOutlineLines(window.entries, firstLineChars), "utf8");
+    window = paginateOutline(
+      doc.parsed.outline.entries,
+      args.outline_from_line,
+      { ...limits, maxBytes: limits.maxBytes - reserve },
+      firstLineChars,
+    );
+    built = build(window);
+  }
+  recordEnvelopeMetric(built.input, built.envelope);
+  return withSessionNotice(built.envelope, staleSession);
 }
 
-/** 大纲响应的组装。撞过字节闸的响应会走两次（handleOutline 的回校），所以它必须是无副作用的纯函数 */
+/** 大纲响应的组装。撞过字节闸的响应会走多轮（handleOutline 的迭代回校），所以它必须是无副作用的纯构造 */
 interface OutlineResponseInput {
   doc: DocState;
   session: Session;
@@ -442,7 +449,7 @@ function outlineEnvelope({
   fromLine,
   firstLineChars,
   parseMs,
-}: OutlineResponseInput): Envelope {
+}: OutlineResponseInput): { input: EnvelopeInput; envelope: Envelope } {
   const p = doc.parsed;
   const rendered = p.outline;
   const degraded = p.mode === "degraded_summary";
@@ -501,7 +508,7 @@ function outlineEnvelope({
     notices.push(`outline_from_line=${fromLine} 越过目录最后一条（起于第 ${lastLine} 行），本次无内容`);
   }
   if (p.mode === "plain_text" && p.modeReason) notices.push(p.modeReason);
-  return makeEnvelope({
+  const input: EnvelopeInput = {
     tool: "smart_read_outline",
     sessionId: session.id,
     documentId: doc.documentId,
@@ -510,6 +517,7 @@ function outlineEnvelope({
     payload,
     nextActionsHint: hints,
     notices: notices.length > 0 ? notices : undefined,
+    truncated: window.truncated,
     cacheHit,
     path: p.absPath,
     sizeBytes: p.sizeBytes,
@@ -517,7 +525,8 @@ function outlineEnvelope({
     parseMs,
     presentation: `${rendered.presentation.form}/${rendered.presentation.encoding}`,
     score: p.score?.score,
-  });
+  };
+  return { input, envelope: buildEnvelope(input) };
 }
 
 /** 行号 → 章节：落在哪一节就取哪一节，多层嵌套时取最深的那一节（裁定 20 的"锚点"语义） */
@@ -791,11 +800,12 @@ export async function handleSearch(args: SearchArgs, sessions: SessionManager): 
   const hits = runSearch(p.search, args.query);
   // 裁定 1：固定上限不翻页——limit 只能把闸往下调，超出按 searchMaxHits 计
   const maxHits = Math.min(args.limit ?? CONFIG.searchMaxHits, CONFIG.searchMaxHits);
-  const context = args.context ?? 0;
+  // context 同款钳制（2026-09-26 审查返修）：无上限时巨型 context 会把交付单元撑过 40 KB 整响应闸
+  const context = Math.min(args.context ?? 0, CONFIG.searchMaxContext);
   const format = (maxBytes: number): FormattedHits =>
     formatHits(hits, p.search, { maxHits, maxBytes, context, lineChars: CONFIG.searchHitLineChars });
 
-  const build = (formatted: FormattedHits): Envelope => {
+  const build = (formatted: FormattedHits): { input: EnvelopeInput; envelope: Envelope } => {
     const empty = formatted.totalHits === 0;
     const payload = {
       query: args.query,
@@ -809,14 +819,25 @@ export async function handleSearch(args: SearchArgs, sessions: SessionManager): 
     if (empty) {
       hints.push(outlineHint(p.absPath));
     } else {
-      hints.push(sectionLineHint(hits[0].line));
+      // PREAMBLE 命中（首标题前的散行）没有节可落，line 把手对它是一条必然失败的下钻——
+      // 指向首个有属主节的命中；全篇命中都在散行时改指大纲入口（2026-09-26 审查返修）
+      const drillable = hits.find((h) => h.docId !== PREAMBLE_DOC_ID);
+      hints.push(drillable ? sectionLineHint(drillable.line) : outlineHint(p.absPath));
       if (formatted.truncated) hints.push(searchHint());
     }
     const notices: string[] = [];
     if (changed) notices.push("文件已被修改，结构已重新解析");
-    if (empty) notices.push("没有命中：试试更宽泛或更短的关键词（拼写变体兜底已自动试过），或换大纲逐节浏览");
-    else if (formatted.truncated) notices.push("Refine query for more specific results");
-    return makeEnvelope({
+    if (empty) {
+      // 零词查询（纯标点/空白）根本没进检索层，不能声称"拼写变体兜底已试过"（措辞不许说谎，裁定 24 同款）
+      notices.push(
+        tokenize(args.query).length === 0
+          ? "查询里没有可检索的词（纯标点或空白）：换成关键词再试"
+          : "没有命中：试试更宽泛或更短的关键词（拼写变体兜底已自动试过），或换大纲逐节浏览",
+      );
+    } else if (formatted.truncated) {
+      notices.push("Refine query for more specific results");
+    }
+    const input: EnvelopeInput = {
       tool: "smart_read_search",
       sessionId: session.id,
       documentId: doc.documentId,
@@ -830,17 +851,27 @@ export async function handleSearch(args: SearchArgs, sessions: SessionManager): 
       path: p.absPath,
       sizeBytes: p.sizeBytes,
       parseMs,
-    });
+    };
+    return { input, envelope: buildEnvelope(input) };
   };
 
-  // 与大纲同一回校（裁定 22 的口径在 search 复用，裁定 2 紧凑配套②）：主闸量整次响应字节，
-  // 撞闸时把信封其余开销从闸里预扣、重排一次；第二次只会更少不会更多，故无需迭代
-  const first = format(CONFIG.searchResponseMaxBytes);
-  const firstEnvelope = build(first);
-  const firstBytes = Buffer.byteLength(JSON.stringify(firstEnvelope), "utf8");
-  if (firstBytes <= CONFIG.searchResponseMaxBytes) return withSessionNotice(firstEnvelope, staleSession);
-  const reserve = firstBytes - Buffer.byteLength(first.text, "utf8");
-  return withSessionNotice(build(format(CONFIG.searchResponseMaxBytes - reserve)), staleSession);
+  // 与大纲同一迭代回校（裁定 22 的口径在 search 复用，裁定 2 紧凑配套②）：主闸量整次响应字节，
+  // 撞闸时把信封其余开销从闸里预扣、按新预算重排。2026-09-26 审查返修：截断态翻转会多长
+  // hint/notice（约 110 B），"第二次只会更少不会更多"被证伪——改为每轮按当前信封实算 reserve
+  // 迭代收敛（形状最多变一次，三轮内收敛）；遥测只对最终交付的信封记一次。
+  let budget = CONFIG.searchResponseMaxBytes;
+  let formatted = format(budget);
+  let built = build(formatted);
+  for (let round = 0; round < 2; round++) {
+    const bytes = Buffer.byteLength(JSON.stringify(built.envelope), "utf8");
+    if (bytes <= CONFIG.searchResponseMaxBytes) break;
+    const reserve = bytes - Buffer.byteLength(formatted.text, "utf8");
+    budget = CONFIG.searchResponseMaxBytes - reserve;
+    formatted = format(budget);
+    built = build(formatted);
+  }
+  recordEnvelopeMetric(built.input, built.envelope);
+  return withSessionNotice(built.envelope, staleSession);
 }
 
 export function handleStatus(args: StatusArgs, sessions: SessionManager): Envelope {

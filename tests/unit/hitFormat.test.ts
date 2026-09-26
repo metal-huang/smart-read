@@ -8,6 +8,7 @@ import { parseStructure } from "../../src/pipeline/structureParser.js";
 import { buildLineStarts, indexSections } from "../../src/pipeline/sectionIndexer.js";
 import { buildSearchIndex, type SearchHit } from "../../src/search/searchIndex.js";
 import { formatHits, type HitFormatOptions } from "../../src/search/hitFormat.js";
+import { LINE_TRUNC_MARK } from "../../src/pipeline/outlineRender.js";
 
 const DOC = [
   "前言 lead paragraph", // 1
@@ -145,5 +146,25 @@ describe("双闸（条数 + 字节，先到先停）", () => {
 describe("空命中", () => {
   it("空清单 → 空文本、未截断（建议话术由调用方组）", () => {
     expect(fmt([])).toEqual({ text: "", shownHits: 0, totalHits: 0, truncated: false });
+  });
+});
+
+describe("2026-09-26 审查返修", () => {
+  it("条数闸外的命中行不再被吞：可作为上下文印出", () => {
+    // 命中 4 与 6，limit=1 只交付行 4；行 6 在 context=3 范围内，应以 `6-` 上下文行出现
+    // （修复前 hitLines 用全量 hits 构建，闸外命中把自己的行从上下文里吞掉）
+    const { text, shownHits } = fmt([hit(4, 3), hit(6, 2)], { maxHits: 1, context: 3 });
+    expect(shownHits).toBe(1);
+    expect(text).toContain("6-beta install install");
+  });
+
+  it("锚点标题与大纲同尺限长（超 2000 码位截断加后缀，锚点行与目录行逐字可比对）", () => {
+    const longDoc = [`# ${"长".repeat(2100)}`, "body hit"].join("\n");
+    const li = buildSearchIndex(indexSections(parseStructure(longDoc)).roots, longDoc, buildLineStarts(longDoc));
+    const hits: SearchHit[] = [{ line: 2, docId: li.lineOwner.get(2)!, score: 1, method: "bm25" }];
+    const anchor = formatHits(hits, li, OPTS).text.split("\n")[0]!;
+    expect(anchor).toContain(LINE_TRUNC_MARK);
+    expect(anchor).toMatch(/ \{1-2\}$/);
+    expect(Array.from(anchor).length).toBeLessThan(2100 + 100);
   });
 });

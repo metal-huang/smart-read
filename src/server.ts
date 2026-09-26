@@ -118,9 +118,9 @@ const TOOLS: Array<{
   {
     name: "smart_read_search",
     description:
-      "在文档内做结构感知搜索（对标 Grep 的定位工具）：关键词/自然语言均可，返回 grep 式命中清单——一行一条 `行号 方式: 原文`、按相关度降序，每条命中的所属节以锚点（`## 标题 {起-止}`）在节变化处标出；命中行号本身就是合法把手，抄给 smart_read_section(line=<命中行>) 即可下钻精读。词法三层检索（BM25 + CJK bigram + 模糊兜底），零网络；同义改写召回由 v2 本地语义模型提供。默认搜索范围是会话当前焦点文档，跨文档搜索 v1 不提供。",
+      "在文档内做结构感知搜索（对标 Grep 的定位工具）：关键词/自然语言均可，返回 grep 式命中清单——一行一条 `行号 方式: 原文`、按相关度降序，每条命中的所属节以锚点（`## 标题 {起-止}`）在节变化处标出；命中行号本身就是合法把手，抄给 smart_read_section(line=<命中行>) 即可下钻精读（首标题前的散行命中无节可落，除外）。词法三层检索（BM25 + CJK bigram + 模糊兜底），零网络；同义改写召回由 v2 本地语义模型提供。默认搜索范围是会话当前焦点文档，跨文档搜索 v1 不提供。",
     properties: {
-      query: { type: "string", description: "关键词或自然语言问题" },
+      query: { type: "string", maxLength: 1000, description: "关键词或自然语言问题（最长 1000 字符）" },
       path: {
         type: "string",
         description: "可选。指定则搜索该文档（并设为会话焦点）；不传则搜索当前焦点文档（见 PRD §3.1.5）",
@@ -132,14 +132,14 @@ const TOOLS: Array<{
       },
       context: {
         type: "integer",
-        description: "可选。每条命中前后各带 N 行上下文（grep 的 :/- 惯例），默认 0 只给命中行",
+        description: "可选。每条命中前后各带 N 行上下文（grep 的 :/- 惯例），默认 0 只给命中行；上限 50，超出按 50 计",
       },
       session_id: { type: "string", description: "可选，用于延续会话状态" },
     },
     required: ["query"],
     argsSchema: z
       .object({
-        query: z.string().min(1, "query 不能为空"),
+        query: z.string().min(1, "query 不能为空").max(1000, "query 最长 1000 字符"),
         path: z.string().optional(),
         limit: z.number().int().min(1, "limit 至少是 1").optional(),
         context: z.number().int().min(0, "context 不能为负").optional(),
