@@ -306,24 +306,31 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
     expect(Buffer.byteLength(JSON.stringify(envelope), "utf8")).toBeLessThanOrEqual(40960);
   });
 
-  it("PREAMBLE 命中的下钻 hint 不指死路：指向首个有属主节的命中", async () => {
+  it("散行区命中的 hint 直指首个命中并可下钻：section 直读该区域原文（2026-09-27 裁定①改写）", async () => {
     const { client } = await setup();
     const envelope = await search(client, "甲乙丙", { path: FM_DOC });
     const p = searchPayload(envelope);
     expect(p.total_hits).toBe(2);
-    // frontmatter 行经 PREAMBLE 桶可搜（无锚点），但 section(line=3) 是一条必然失败的下钻
+    // frontmatter 行经 PREAMBLE 桶可搜（无锚点）；裁定①后 line 把手对散行区同样有效
     expect(p.results.split("\n")[0]).toBe("3 bm25: zqxy: 甲乙丙");
     expect(p.results).toContain("# 正文 {6-8}");
-    expect(envelope.next_actions_hint).toContain("smart_read_section(line=8)");
-    expect(envelope.next_actions_hint).not.toContain("smart_read_section(line=3)");
+    expect(envelope.next_actions_hint).toContain("smart_read_section(line=3)");
+    const rs = await call(client, "smart_read_section", { line: 3, path: FM_DOC });
+    expect(rs.mode).toBe("structured");
+    const rp = rs.payload as { content: string; section_id: string | null; line_range: [number, number] };
+    expect(rp.content).toContain("甲乙丙");
+    expect(rp.section_id).toBeNull();
+    expect(rp.line_range).toEqual([1, 5]);
   });
 
-  it("命中全在首标题前散行时 hint 改指大纲入口", async () => {
+  it("命中全在首标题前散行：hint 同样指 section 直读（裁定①拆掉了大纲入口岔路）", async () => {
     const { client } = await setup();
     const envelope = await search(client, "独有词", { path: FM_ONLY_DOC });
     expect(searchPayload(envelope).total_hits).toBe(1);
-    expect(envelope.next_actions_hint?.some((h) => h.startsWith("smart_read_outline("))).toBe(true);
-    expect(envelope.next_actions_hint?.some((h) => h.startsWith("smart_read_section("))).toBe(false);
+    expect(envelope.next_actions_hint).toContain("smart_read_section(line=2)");
+    expect(envelope.next_actions_hint?.some((h) => h.startsWith("smart_read_outline("))).toBe(false);
+    const rs = await call(client, "smart_read_section", { line: 2, path: FM_ONLY_DOC });
+    expect((rs.payload as { content: string }).content).toContain("独有词");
   });
 
   it("空查询措辞分两套：零词查询不谎称「拼写变体兜底已试过」", async () => {

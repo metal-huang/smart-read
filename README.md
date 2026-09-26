@@ -121,7 +121,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 }
 ```
 
-词法三层：先 BM25（中文按 bigram 切），全文档零命中再用编辑距离兜底，命中行的 `方式` 列标 `bm25`/`fuzzy`、两层不混合。命中行号本身就是把手——`smart_read_section(line=23)` 一次调用拿回那节正文与全局位置（面包屑、行区间）。默认只给命中行，要看前后文传 `context=N`（每条前后各 N 行，上限 50）；`limit` 上限 100、只往下调，与整次响应 40 KB 双闸先到先停。查无命中给空清单加换词建议，不报错；首标题前的散行（含 frontmatter 名片）可搜但无节可落，不印锚点。
+词法三层：先 BM25（中文按 bigram 切），全文档零命中再用编辑距离兜底，命中行的 `方式` 列标 `bm25`/`fuzzy`、两层不混合。命中行号本身就是把手——`smart_read_section(line=23)` 一次调用拿回那节正文与全局位置（面包屑、行区间）。默认只给命中行，要看前后文传 `context=N`（每条前后各 N 行，上限 50）；`limit` 上限 100、只往下调，与整次响应 40 KB 双闸先到先停。查无命中给空清单加换词建议，不报错；首标题前的散行（含 frontmatter 名片）不印锚点，但命中行号照样能下钻——section 直接返回该区域整体原文（它不是章节，`section_id` 为 null）。
 
 **4）没有结构的文档也照样给地图**（`mode` 换成 `degraded_summary`，原因写在 `mode_reason`）：
 

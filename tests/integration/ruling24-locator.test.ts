@@ -208,14 +208,30 @@ describe("裁定 24：三态", () => {
     expect(rangeOf(rs)).toEqual(target.line_range);
   });
 
-  it("查无（行号落在首标题之前）：给人话 + 最近一节的完整可抄坐标", async () => {
+  it("散行区（首标题前）直读：返回该区域原文，不是章节（id/路径为 null），hint 指第一节", async () => {
     const { client } = await setup();
     const { env, entries } = await toc(client, DOC);
-    const first = entries[0];
+    const first = entries[0]!;
     const rs = await call(client, "smart_read_section", { line: 1, session_id: env.session_id });
-    expect(rs.mode).toBe("plain_text");
-    expect(textOf(rs)).toContain("不落在");
-    expect(textOf(rs)).toContain(`line=${first.line_range[0]}, upto=${first.line_range[1]}`);
+    expect(rs.mode).toBe("structured");
+    // 区域 = 第 1 行到首标题前（机器可读坐标钉死，裁定① 2026-09-27：散行行号不再吃查无信封）
+    expect(rangeOf(rs)).toEqual([1, first.line_range[0] - 1]);
+    expect(contentOf(rs)).toContain("开头两句散文");
+    const pl = rs.payload as { section_id: string | null; section_path: string | null };
+    expect(pl.section_id).toBeNull();
+    expect(pl.section_path).toBeNull();
+    expect(textOf(rs)).toContain("散行区");
+    expect((rs.next_actions_hint ?? []).some((h) => h.includes(`line=${first.line_range[0]}`))).toBe(true);
+  });
+
+  it("散行区直读的 upto 自证：对不上报真实范围、照读不拒", async () => {
+    const { client } = await setup();
+    const { env, entries } = await toc(client, DOC);
+    const first = entries[0]!;
+    const rs = await call(client, "smart_read_section", { line: 2, upto: 999, session_id: env.session_id });
+    expect(rs.mode).toBe("structured");
+    expect(rangeOf(rs)).toEqual([1, first.line_range[0] - 1]);
+    expect(textOf(rs)).toContain(`第 1-${first.line_range[0] - 1} 行`);
   });
 
   it("查无（行号超出全文）：给最近一节的完整可抄坐标，且那对数字真在目录上", async () => {

@@ -8,11 +8,12 @@ import { sliceLines } from "./sectionIndexer.js";
 import type { IndexedNode } from "../types.js";
 
 export interface ReadSectionPayload {
-  /** 内容寻址的章节标识：入口已换成行号（裁定 20），本字段仅供交叉引用与"同节续读" */
-  section_id: string;
+  /** 内容寻址的章节标识：入口已换成行号（裁定 20），本字段仅供交叉引用与"同节续读"；散行区读取（裁定① 2026-09-27）不是章节，为 null */
+  section_id: string | null;
   /** 该节的行号范围（1-based inclusive），与大纲行的尾注同源 */
   line_range: [number, number];
-  section_path: string;
+  /** 祖先标题链；散行区没有标题，为 null */
+  section_path: string | null;
   depth_applied: number;
   content: string;
   content_tokens: number;
@@ -118,7 +119,12 @@ function fitWindow(window: string, budget: number): WindowFit {
   const windowTokens = sampleLen === chars ? sampleTokens : Math.ceil(chars / density);
   if (windowTokens <= budget) {
     // 整窗装得下：此时窗长 ≤ 预算×密度，编码规模受预算约束而非文档规模约束
-    return { cutChars: chars, truncated: false, windowTokens, cutTokens: sampleLen === chars ? sampleTokens : estimateTokens(window) };
+    return {
+      cutChars: chars,
+      truncated: false,
+      windowTokens,
+      cutTokens: sampleLen === chars ? sampleTokens : estimateTokens(window),
+    };
   }
 
   let cut = Math.min(chars, Math.max(1, Math.floor(budget * density)));
@@ -153,7 +159,13 @@ export function truncateAtBudget(full: string, offset: number, budget: number): 
 
   const fit = fitWindow(window, budget);
   if (!fit.truncated) {
-    return { content: window, truncated: false, deliveredEnd: window.length, contentTokens: fit.cutTokens, remainingTokens: 0 };
+    return {
+      content: window,
+      truncated: false,
+      deliveredEnd: window.length,
+      contentTokens: fit.cutTokens,
+      remainingTokens: 0,
+    };
   }
 
   let cut = fit.cutChars;
@@ -225,7 +237,13 @@ export function readSection(
     const piece = pieceByNode.get(child);
     const included = piece !== undefined && depth >= 1;
     const omitted = !included || (truncated && piece !== undefined && piece.endOffset > deliveredGlobalEnd);
-    return { section_id: child.id, line: child.lineRange[0], title: child.title, token_estimate: child.tokenEstimate, omitted };
+    return {
+      section_id: child.id,
+      line: child.lineRange[0],
+      title: child.title,
+      token_estimate: child.tokenEstimate,
+      omitted,
+    };
   });
 
   return {
@@ -246,6 +264,52 @@ export function readSection(
         next: node.meta.nextSiblingId,
         siblings_total: node.meta.siblingsTotal,
       },
+    },
+    notices,
+  };
+}
+
+/**
+ * 散行区读取（2026-09-27 裁定①：frontmatter 可搜的配套协议）：首标题前的行不属于任何章节，
+ * 但 search 印出的行号必须是有效把手——直接返回该区域原文，不冒充节（section_id/section_path
+ * 为 null、无面包屑无子节），截断续读复用同一预算机制。
+ */
+export function readPreamble(
+  source: string,
+  lineStarts: number[],
+  endLine: number,
+  contentOffset: number | undefined,
+): { payload: ReadSectionPayload; notices: string[] } {
+  const full = sliceLines(source, lineStarts, 1, endLine);
+  const notices: string[] = [];
+  let content = "";
+  let truncated = false;
+  let contentTokens = 0;
+  let remainingTokens = 0;
+  let nextContentOffset: number | null = null;
+  if (contentOffset !== undefined && contentOffset >= full.length) {
+    notices.push("已到末尾，无剩余内容");
+  } else {
+    const r = truncateAtBudget(full, contentOffset ?? 0, CONFIG.sectionTokenBudget);
+    content = r.content;
+    truncated = r.truncated;
+    contentTokens = r.contentTokens;
+    remainingTokens = r.remainingTokens;
+    if (truncated) nextContentOffset = (contentOffset ?? 0) + r.deliveredEnd;
+  }
+  return {
+    payload: {
+      section_id: null,
+      line_range: [1, endLine],
+      section_path: null,
+      depth_applied: 0,
+      content,
+      content_tokens: contentTokens,
+      truncated,
+      remaining_tokens: remainingTokens,
+      next_content_offset: nextContentOffset,
+      children: [],
+      breadcrumb: { siblings_total: 0 },
     },
     notices,
   };

@@ -38,8 +38,8 @@ import {
   type OutlineWindow,
 } from "./pipeline/outlineRender.js";
 import { scoreStructure } from "./pipeline/structureScorer.js";
-import { readSection } from "./pipeline/sectionReader.js";
-import { buildSearchIndex, PREAMBLE_DOC_ID, runSearch } from "./search/searchIndex.js";
+import { readPreamble, readSection } from "./pipeline/sectionReader.js";
+import { buildSearchIndex, runSearch } from "./search/searchIndex.js";
 import { formatHits, type FormattedHits } from "./search/hitFormat.js";
 import { buildAllTags } from "./search/outlineTags.js";
 import { tokenize } from "./search/tokenizer.js";
@@ -735,6 +735,48 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
   const { doc, changed, cacheHit, parseMs } = loaded;
   const p = doc.parsed;
 
+  // 散行区读取（2026-09-27 裁定①）：行号落在首标题之前（frontmatter 名片与无属主行）时直接返回
+  // 该区域原文——它不是章节（无 id/路径/面包屑），但 search 印出的行号必须是有效把手，不许吃查无信封。
+  // 只在"纯按行号定位"时进入：带了 heading 就由标题定位，line 退回顾有的校验角色。
+  const preambleEnd = (p.roots[0]?.lineRange[0] ?? 1) - 1;
+  if (args.heading === undefined && args.line !== undefined && args.line >= 1 && args.line <= preambleEnd) {
+    const { payload, notices } = readPreamble(p.source, p.lineStarts, preambleEnd, args.content_offset);
+    if (args.document_id !== undefined && args.document_id !== doc.documentId) {
+      notices.unshift(
+        `你带的 document_id=${args.document_id} 与当前版本 ${doc.documentId} 不符（文件在取目录后被改过），已按当前版本读取`,
+      );
+    }
+    if (args.upto !== undefined && args.upto !== preambleEnd) {
+      notices.push(`你给的坐标（结束行 ${args.upto}）与散行区当前的范围不符：第 1-${preambleEnd} 行，已照读`);
+    }
+    notices.push(
+      `第 ${args.line} 行落在首标题前的散行区（frontmatter 名片与无属主行），不属于任何章节——已返回该区域整体（第 1-${preambleEnd} 行）`,
+    );
+    const firstRoot = p.roots[0]!;
+    doc.lastAccess = Date.now(); // 不进已读列表、不动焦点：它不是章节
+    return withSessionNotice(
+      makeEnvelope({
+        tool: "smart_read_section",
+        sessionId: session.id,
+        documentId: doc.documentId,
+        mode: p.mode,
+        modeReason: p.modeReason,
+        payload,
+        nextActionsHint: payload.truncated
+          ? [sectionOffsetHint(payload.line_range, payload.next_content_offset ?? 0)]
+          : [sectionHint(firstRoot.lineRange), searchHint()],
+        notices: [...(changed ? ["文件已被修改，结构已重新解析"] : []), ...notices],
+        truncated: payload.truncated,
+        cacheHit,
+        path: p.absPath,
+        sizeBytes: p.sizeBytes,
+        continueOffset: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
+        parseMs,
+      }),
+      staleSession,
+    );
+  }
+
   const located = locateSection(p, args, doc.documentId, changed);
   if ("miss" in located) {
     return withSessionNotice(
@@ -819,10 +861,8 @@ export async function handleSearch(args: SearchArgs, sessions: SessionManager): 
     if (empty) {
       hints.push(outlineHint(p.absPath));
     } else {
-      // PREAMBLE 命中（首标题前的散行）没有节可落，line 把手对它是一条必然失败的下钻——
-      // 指向首个有属主节的命中；全篇命中都在散行时改指大纲入口（2026-09-26 审查返修）
-      const drillable = hits.find((h) => h.docId !== PREAMBLE_DOC_ID);
-      hints.push(drillable ? sectionLineHint(drillable.line) : outlineHint(p.absPath));
+      // hint 恒指首个命中：散行区命中同样可下钻（2026-09-27 裁定①——section 直接返回该区域原文）
+      hints.push(sectionLineHint(hits[0].line));
       if (formatted.truncated) hints.push(searchHint());
     }
     const notices: string[] = [];

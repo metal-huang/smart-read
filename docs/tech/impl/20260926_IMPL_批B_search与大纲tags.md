@@ -89,7 +89,7 @@ tags 进大纲行使首窗变大，守卫确定性腿按既有协议重标（202
 
 ### 7.3 留产品裁定（未改代码，等拍板）
 
-1. **frontmatter 是否参与检索**：现状可搜（归 PREAMBLE 桶、无锚点），hint 死路已修；但"名片算不算正文"是产品语义问题——若裁定为不搜，改动在 buildSearchIndex 的行属主映射。
+1. ~~**frontmatter 是否参与检索**~~ **已裁定（2026-09-27 产品主人拍板）**：维持可搜；配套协议——search 印出的行号恒为有效把手，section 直读首标题前散行区原文（不造伪节抽象，`section_id`/`section_path` 可空）。方案与否决项见 DESIGN M4 search 裁定 5，实现见 §8。
 2. **CJK fuzzy 语义**：编辑距离邻域对 CJK 往往是"另一个词"而非拼写变体（"限琉"→"限流"命中是侥幸），且"首码位必须相同"对中文不对称（中文错字很少错在首字）。候选方案：CJK 词的 fuzzy 改双 unigram 分解兜底。英文侧现状合理，不动。
 
 ### 7.4 只记档的行为边界（审查命中，裁定不改）
@@ -98,3 +98,17 @@ tags 进大纲行使首窗变大，守卫确定性腿按既有协议重标（202
 - **空节稀释 idf**：空节也进 df 记账——与 b=0 同款立场（节长/空节是结构特征不是噪声），不改。
 - **组合字符（e + ́）按码位切半**：与 200 码位截断同尺，能接受，不改。
 - **跨节 context 印在上节锚点下**：context 行不带锚点归属（grep 同款），不为此重印锚点。
+
+## 8. 追补裁定落地：散行区读取通路（2026-09-27，裁定 5）
+
+frontmatter 维持可搜的配套协议：**search 印出的行号恒为有效把手**。行号落在首标题前散行区时 `section(line=N)` 直读该区域原文，不再吃查无信封（[DESIGN 定位把手改判](../../design/20260925_DESIGN_章节定位把手改判.md) §3.3 的"查无"定义同步收窄，已回改原文）。
+
+| 文件 | 改了什么 |
+| :--- | :--- |
+| `src/pipeline/sectionReader.ts` | `ReadSectionPayload.section_id`/`section_path` 改可空（wire 破坏性变更，v1 未发布不留兼容层）；新增 `readPreamble`：`sliceLines(1, 首标题行-1)` + `truncateAtBudget` 复用预算截断与 `content_offset` 续读，children/breadcrumb 恒空 |
+| `src/router.ts` | `handleSection` 加散行区分支：仅在**纯行号定位**（不带 heading）且 `1 ≤ line ≤ 首标题行-1` 时进入——带 heading 时 line 退回顾有的校验角色；`upto` 自证（不符报真实范围照读）、`document_id` 漂移 notice 复用现有措辞；**不进已读列表、不动焦点**（它不是章节）；hint 指第一个真节继续往后读。`handleSearch` hint 拆掉审查返修里的 PREAMBLE 岔路，恒指首个命中 |
+| `src/server.ts` | section 描述补散行区行为（`section_id`/`section_path` 为 null 的语义）；search 描述把"散行命中无节可落除外"改为"下钻返回该区域整体原文" |
+| `tests/integration/ruling24-locator.test.ts` | 旧"查无（行号落在首标题之前）"**就是钉旧行为的测试**，改写为直读断言（坐标钉 `[1, 首标题行-1]`、id/路径 null、hint 指第一节）+ upto 自证一条 |
+| `tests/integration/search-actions.test.ts` | 两条返修回归改新行为：散行命中 hint 直指首个命中 + 下钻闭环（内容含名片行、id 为 null） |
+
+判断记录：伪节抽象（保留 id/title/breadcrumb 的完整节形态）被产品主人否掉——"别搞额外抽象"；就近吸附（给最近一节 + notice）给的不是 Agent 要的内容（名片行不在响应里），否。散行区**不进大纲、不产锚点**（裁定 19 与批 B 裁定 2 不动）：它是读取通路不是导航条目。套件 380 passed / 1 skipped（2026-09-27 工作区实测）。
