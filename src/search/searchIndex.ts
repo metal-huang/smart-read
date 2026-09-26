@@ -7,7 +7,8 @@
  * 导语）没有属主，归入 PREAMBLE 桶：能被搜到，格式化时没有锚点可印。
  *
  * 查询管线（裁定 3 的三层策略）：BM25 打分取正分节、节内找命中行 →
- * 全文档零命中时 fuzzy 兜底（编辑距离扩展词项，整层标 `fuzzy`，不混合打分）。
+ * 全文档零命中时 fuzzy 兜底（编辑距离扩展词项，整层标 `fuzzy`，不混合打分；
+ * 2026-09-27 裁定②起仅 ASCII 词参与扩展，CJK 查询零命中即空）。
  * 索引按文档版本随 ParsedDoc 缓存，文档一改即整体重建（mtime 键控，无需增量）。
  */
 import { tokenize, tokenizeForIndex } from "./tokenizer.js";

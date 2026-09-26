@@ -30,7 +30,7 @@
 2. **索引随解析缓存建**：tags 与 search 共用一份索引（裁定 4"一次建好两边用"），故 `buildSearchIndex` 进 `buildParsedDoc` 而非首次 search 时懒建；索引项数进 `parsedWeight` 记账（×60，量级与节点/文本账同估）。
 3. **CJK unigram 进索引**：tokenizer 产出 bigram，索引再把 CJK 串拆 unigram 一并计入。单字查询（"装"）由此有真实 tf/df；单字几乎遍布各节 ⇒ df 高 ⇒ idf 低 ⇒ 天然降权，不需要特判。
 4. **BM25 取值**：k1=1.2（Lucene 9+/ES 8.x 默认）、b=0（单文档内节长差异是结构特征不是噪声，不惩罚长节）；idf 用 Lucene 式 `ln(1+(N-df+0.5)/(df+0.5))`，恒正、无需负值钳。
-5. **fuzzy 只在 BM25 全文档零命中时触发，整层标 `fuzzy` 不与 BM25 混合**（裁定 3：混合打分会让 `score_method` 失去意义）。编辑距离校准：≤4 码位 1 编辑、更长 2 编辑；首码位必须相同（剪掉九成候选）；词长 <2 不扩展；每词候选 cap 10。
+5. **fuzzy 只在 BM25 全文档零命中时触发，整层标 `fuzzy` 不与 BM25 混合**（裁定 3：混合打分会让 `score_method` 失去意义）。编辑距离校准：≤4 码位 1 编辑、更长 2 编辑；首码位必须相同（剪掉九成候选）；词长 <2 不扩展；每词候选 cap 10。⚠ 2026-09-27 裁定②起 **CJK 词不扩展**（闸门收口在 `fuzzyExpandable`），上述校准自此只对 ASCII 词生效，见 §9。
 6. **渲染紧凑三配套落地细节**：命中行 `行号 方式: 原文`（200 码位截加 …）；锚点 `## 标题 {起-止}` 只在节变化处印一行（run-length 分组，与 grep 多文件分组同理）；context 行 `行号-原文`，跳过已印行与命中行（命中行的 context 邻行互相是对方的 context，不去重会印两遍）。双闸按"一条命中及其上下文"为**交付单元**、首单元无条件交付（哪怕它自己就超闸——给不出一条比超闸更糟）。
 7. **tags 五道过滤**：①英文功能词小表；②df 比率 > 0.5（桶 ≥4 才启用，桶少比率失真）；③码位 <2；④纯数字串；⑤含 CJK 功能字的 bigram（只收虚字/代词/助词，能愿/数词不收——"会议"/"三层"是正当标签）。同频决胜：df 降序 → 码元字典序（确定性）。**已知上限**：两个内容字组成的跨界 bigram（"台总"类）无分词器无法消除，仓禁重型 NLP 依赖，接受。
 8. **handleSearch 字节回校复用大纲同款式**：reserve = 整次响应 − results 文本字节，先按 `searchResponseMaxBytes − reserve` 截 results，再整响应回校；limit 一律钳到 `searchMaxHits` 再检索。空命中 → hints 给 outlineHint + notice 建议换词，不报错（in-band 原则）。⚠ "两段式"在截断翻转带不收敛（翻转新增的 hint/notice 未进 reserve，实测可超闸），2026-09-26 返修改为**迭代回校**，search 与 outline 同步，见 §7.1 第 2 条。
@@ -90,7 +90,7 @@ tags 进大纲行使首窗变大，守卫确定性腿按既有协议重标（202
 ### 7.3 留产品裁定（未改代码，等拍板）
 
 1. ~~**frontmatter 是否参与检索**~~ **已裁定（2026-09-27 产品主人拍板）**：维持可搜；配套协议——search 印出的行号恒为有效把手，section 直读首标题前散行区原文（不造伪节抽象，`section_id`/`section_path` 可空）。方案与否决项见 DESIGN M4 search 裁定 5，实现见 §8。
-2. **CJK fuzzy 语义**：编辑距离邻域对 CJK 往往是"另一个词"而非拼写变体（"限琉"→"限流"命中是侥幸），且"首码位必须相同"对中文不对称（中文错字很少错在首字）。候选方案：CJK 词的 fuzzy 改双 unigram 分解兜底。英文侧现状合理，不动。
+2. ~~**CJK fuzzy 语义**~~ **已裁定（2026-09-27 产品主人拍板，选项 c）**：CJK 词不进 fuzzy，编辑距离兜底只留 ASCII；否决 (b) unigram 语素召回（更宽更泛、与定位职责有张力，且对"界湖"类 case 并不更准）。实现见 §9。
 
 ### 7.4 只记档的行为边界（审查命中，裁定不改）
 
@@ -112,3 +112,19 @@ frontmatter 维持可搜的配套协议：**search 印出的行号恒为有效�
 | `tests/integration/search-actions.test.ts` | 两条返修回归改新行为：散行命中 hint 直指首个命中 + 下钻闭环（内容含名片行、id 为 null） |
 
 判断记录：伪节抽象（保留 id/title/breadcrumb 的完整节形态）被产品主人否掉——"别搞额外抽象"；就近吸附（给最近一节 + notice）给的不是 Agent 要的内容（名片行不在响应里），否。散行区**不进大纲、不产锚点**（裁定 19 与批 B 裁定 2 不动）：它是读取通路不是导航条目。套件 380 passed / 1 skipped（2026-09-27 工作区实测）。
+
+## 9. 追补裁定落地：CJK 词不进 fuzzy（2026-09-27，裁定 6）
+
+前提与理由见 DESIGN M4 search 裁定 6（调用方是 Agent、错别字极少；编辑距离对中文既不准确——邻域是另一个词，又救不对位置——拼音错字极少错在首字，首码位闸恰好挡掉）。
+
+| 文件 | 改了什么 |
+| :--- | :--- |
+| `src/search/bm25.ts` | 新增导出 `fuzzyExpandable`（词长 ≥2 且非 CJK）作唯一闸门，`fuzzyExpand` 与 router 措辞判定共用；`fuzzyExpand` 注释里"CJK 伪近邻"的旧表述移除（那段理由已由裁定 6 整体接管） |
+| `src/search/searchIndex.ts` | 头注管线描述补"仅 ASCII 词参与扩展，CJK 零命中即空"（行为在 bm25 层收口，本文件无逻辑改动） |
+| `src/router.ts` | 空命中措辞分三套：零词查询 / 有词但无一可扩展（纯 CJK）/ 含可扩展 ASCII 词——没跑过兜底的不得说"拼写变体兜底已自动试过"（措辞诚实性与裁定 24 同款立场） |
+| `src/server.ts` | search 工具描述改"英文拼写编辑距离兜底；CJK 词不做模糊扩展，零命中即如实给空" |
+| `tests/unit/searchBm25.test.ts` | 原"CJK 可扩展（安装→安置）"用例**翻转**为不扩展断言，补"限琉"↓ |
+| `tests/unit/searchIndex.test.ts` | 加"安袉"零命中即空（裁定②前会经 fuzzy 命中"安装"） |
+| `tests/integration/search-actions.test.ts` | fuzzy 端到端用例从"限琉"换成英文 "instal"（钉行 5/6、整层 fuzzy），并加"限琉"零命中对照；空查询措辞回归升级为三态 |
+
+行为边界（裁定内）：单字 CJK 查询仍由索引 unigram 承担（BM25 层正常命中，与 fuzzy 无关）；fuzzy 层 method 标注不变。套件测试数现跑现查（本节落地后 searchBm25 12 条 / searchIndex 18 条 / search 集成 16 条，2026-09-27 工作区实测）。

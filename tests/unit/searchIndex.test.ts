@@ -103,6 +103,12 @@ describe("fuzzy 兜底（裁定 3：BM25 零命中才触发，两层不混合）
   it("fuzzy 也扩展不出词时返回空（由调用方走空命中建议路径）", () => {
     expect(search("zzzzzz")).toEqual([]);
   });
+
+  it("CJK 词零命中即空，不走 fuzzy（2026-09-27 裁定②）", () => {
+    // CJK_DOC 里有"安装"；"安袉"与"安装"编辑距离 1，裁定②前会被扩展命中，现在给诚实的空
+    const CJK_DOC = ["# 安装指南", "运行命令安装依赖。", "# 使用", "调用它即可。"].join("\n");
+    expect(search("安袉", CJK_DOC)).toEqual([]);
+  });
 });
 
 describe("退化输入", () => {

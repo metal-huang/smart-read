@@ -223,15 +223,17 @@ describe("smart_read_search 端到端（AC-4）", () => {
     expect(lines).toEqual([...lines].sort((a, b) => a - b));
   });
 
-  it("拼写变体经模糊层命中，整层标 fuzzy 不混合", async () => {
+  it("英文拼写变体经模糊层命中，整层标 fuzzy 不混合（CJK 词自裁定②起不扩展）", async () => {
     const { client } = await setup();
-    // "限琉" 与索引词 "限流" 编辑距离 1；BM25 层全文档零命中才触发兜底
-    const p = searchPayload(await search(client, "限琉", { path: SEARCH_DOC }));
-    expect(p.total_hits).toBeGreaterThanOrEqual(2);
+    // "instal" 与索引词 "install" 编辑距离 1；BM25 层全文档零命中才触发兜底
+    const p = searchPayload(await search(client, "instal", { path: SEARCH_DOC }));
+    expect(p.total_hits).toBe(2);
     const rows = hitRows(p.results);
     expect(rows.length).toBe(p.shown_hits);
     expect(rows.every((m) => m[2] === "fuzzy")).toBe(true);
-    expect(rows.map((m) => Number(m[1]))).toEqual(expect.arrayContaining([10, 11]));
+    expect(rows.map((m) => Number(m[1]))).toEqual([5, 6]);
+    // 裁定②：CJK 词的编辑距离邻域是"另一个词"不是拼写变体——"限琉"给诚实的空
+    expect(searchPayload(await search(client, "限琉", { path: SEARCH_DOC })).total_hits).toBe(0);
   });
 
   it("无命中：空清单 + 建议，不报错", async () => {
@@ -333,13 +335,18 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
     expect((rs.payload as { content: string }).content).toContain("独有词");
   });
 
-  it("空查询措辞分两套：零词查询不谎称「拼写变体兜底已试过」", async () => {
+  it("空查询措辞分三套：零词与纯 CJK 查询都不谎称「拼写变体兜底已试过」", async () => {
     const { client } = await setup();
     const punct = await search(client, "！！！", { path: SEARCH_DOC });
     expect(punct.notices?.some((n) => n.includes("查询里没有可检索的词"))).toBe(true);
     expect(punct.notices?.some((n) => n.includes("拼写变体兜底"))).toBe(false);
+    // 裁定②：CJK 词不进 fuzzy——兜底没跑过就是没跑过，措辞不许说谎
     const absent = await search(client, "铯", { path: SEARCH_DOC });
-    expect(absent.notices?.some((n) => n.includes("拼写变体兜底已自动试过"))).toBe(true);
+    expect(absent.notices?.some((n) => n.includes("没有命中"))).toBe(true);
+    expect(absent.notices?.some((n) => n.includes("拼写变体兜底"))).toBe(false);
+    // ASCII 词的兜底真的跑过，才说"已试过"
+    const en = await search(client, "zebrq", { path: SEARCH_DOC });
+    expect(en.notices?.some((n) => n.includes("拼写变体兜底已自动试过"))).toBe(true);
   });
 
   it("query 超 1000 字符 → -32602 用法错误（query 逐字回带，不设限能顶穿 40 KB 承诺）", async () => {

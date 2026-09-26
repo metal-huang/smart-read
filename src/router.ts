@@ -40,6 +40,7 @@ import {
 import { scoreStructure } from "./pipeline/structureScorer.js";
 import { readPreamble, readSection } from "./pipeline/sectionReader.js";
 import { buildSearchIndex, runSearch } from "./search/searchIndex.js";
+import { fuzzyExpandable } from "./search/bm25.js";
 import { formatHits, type FormattedHits } from "./search/hitFormat.js";
 import { buildAllTags } from "./search/outlineTags.js";
 import { tokenize } from "./search/tokenizer.js";
@@ -868,11 +869,15 @@ export async function handleSearch(args: SearchArgs, sessions: SessionManager): 
     const notices: string[] = [];
     if (changed) notices.push("文件已被修改，结构已重新解析");
     if (empty) {
-      // 零词查询（纯标点/空白）根本没进检索层，不能声称"拼写变体兜底已试过"（措辞不许说谎，裁定 24 同款）
+      // 措辞不许说谎（裁定 24 同款）：零词查询根本没进检索层；2026-09-27 裁定②起 CJK 词
+      // 不进 fuzzy——查询里一个可扩展的词都没有时，不能声称"拼写变体兜底已试过"
+      const qTokens = tokenize(args.query);
       notices.push(
-        tokenize(args.query).length === 0
+        qTokens.length === 0
           ? "查询里没有可检索的词（纯标点或空白）：换成关键词再试"
-          : "没有命中：试试更宽泛或更短的关键词（拼写变体兜底已自动试过），或换大纲逐节浏览",
+          : qTokens.some((t) => fuzzyExpandable(t))
+            ? "没有命中：试试更宽泛或更短的关键词（拼写变体兜底已自动试过），或换大纲逐节浏览"
+            : "没有命中：试试更宽泛或更短的关键词，或换大纲逐节浏览",
       );
     } else if (formatted.truncated) {
       notices.push("Refine query for more specific results");

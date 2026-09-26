@@ -121,7 +121,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 }
 ```
 
-词法三层：先 BM25（中文按 bigram 切），全文档零命中再用编辑距离兜底，命中行的 `方式` 列标 `bm25`/`fuzzy`、两层不混合。命中行号本身就是把手——`smart_read_section(line=23)` 一次调用拿回那节正文与全局位置（面包屑、行区间）。默认只给命中行，要看前后文传 `context=N`（每条前后各 N 行，上限 50）；`limit` 上限 100、只往下调，与整次响应 40 KB 双闸先到先停。查无命中给空清单加换词建议，不报错；首标题前的散行（含 frontmatter 名片）不印锚点，但命中行号照样能下钻——section 直接返回该区域整体原文（它不是章节，`section_id` 为 null）。
+词法三层：先 BM25（中文按 bigram 切），全文档零命中再用编辑距离兜底（**仅英文拼写变体**——中文的编辑距离邻域是"另一个词"不是变体，CJK 词零命中就如实给空），命中行的 `方式` 列标 `bm25`/`fuzzy`、两层不混合。命中行号本身就是把手——`smart_read_section(line=23)` 一次调用拿回那节正文与全局位置（面包屑、行区间）。默认只给命中行，要看前后文传 `context=N`（每条前后各 N 行，上限 50）；`limit` 上限 100、只往下调，与整次响应 40 KB 双闸先到先停。查无命中给空清单加换词建议，不报错；首标题前的散行（含 frontmatter 名片）不印锚点，但命中行号照样能下钻——section 直接返回该区域整体原文（它不是章节，`section_id` 为 null）。
 
 **4）没有结构的文档也照样给地图**（`mode` 换成 `degraded_summary`，原因写在 `mode_reason`）：
 
@@ -146,7 +146,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 | `smart_read_outline` | `path` | `session_id`、`outline_from_line` | 打开/刷新文档，给目录、元信息、结构质量建议。**任何文件的第一次调用都走它。** |
 | `smart_read_section` | `heading` 与 `line` 至少一个 | `session_id`、`path`、`upto`、`document_id`、`depth`、`content_offset` | 取那一节；`depth=1/2` 连子节一起给（受 8000 token 总预算约束）。坐标漂移时照读并在 `notices` 报新坐标 |
 | `smart_read_status` | — | `session_id` | 会话内文档清单、各自焦点与已读章节、缓存命中/重建/淘汰计数 |
-| `smart_read_search` | `query`（≤1000 码位） | `session_id`、`path`、`limit`、`context` | 文档内定位关键词：BM25 + CJK bigram + 编辑距离兜底，grep 式命中清单按相关度降序、带章节锚点；命中行号可直接 `section(line=...)` 下钻。默认搜当前焦点文档 |
+| `smart_read_search` | `query`（≤1000 码位） | `session_id`、`path`、`limit`、`context` | 文档内定位关键词：BM25 + CJK bigram + 编辑距离兜底（仅英文拼写变体），grep 式命中清单按相关度降序、带章节锚点；命中行号可直接 `section(line=...)` 下钻。默认搜当前焦点文档 |
 
 三条一定要记住的语义：
 

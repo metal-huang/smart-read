@@ -6,6 +6,8 @@
  * k1 与结构评分器的 HEADING_DENSITY_CAP 等同属算法校准常量，按仓惯例留在模块内（取值依据见 IMPL）。
  */
 
+import { CJK_RUN } from "./tokenizer.js";
+
 /** 裁定 3：k1 控制词频饱和速度（tf 越大增量越小，趋于 k1+1 倍 idf） */
 export const BM25_K1 = 1.2;
 /** 裁定 3：长度归一取消。保留导出仅为"这个旋钮存在过且被定为 0"留证 */
@@ -77,15 +79,24 @@ export function maxEditsFor(term: string): number {
 export const FUZZY_MATCH_CAP = 10;
 
 /**
- * fuzzy 词项扩展（裁定 3 的兜底层）：在词表里找编辑距离 ≤ 阈值的变体词。
+ * 该词是否进 fuzzy 兜底（2026-09-27 裁定②：CJK 词不扩展）。编辑距离对英文≈拼写错误模型，
+ * 对 CJK 不成立——换一个字是"另一个词"（"界湖"的 1-编辑邻域是"界河/界限"），且首码位闸
+ * 恰好挡住中文错字的常见位置；本工具的调用方是 Agent，错别字极少，中文零命中就给诚实的空。
+ * 词长 < 2 同不扩展：单字符的 1 编辑邻域等于半个字表，无精度可言。
+ */
+export function fuzzyExpandable(term: string): boolean {
+  return Array.from(term).length >= 2 && !CJK_RUN.test(term);
+}
+
+/**
+ * fuzzy 词项扩展（裁定 3 的兜底层；裁定②起仅 ASCII 词）：在词表里找编辑距离 ≤ 阈值的变体词。
  * 两道剪枝：①长度差 > 阈值的不可能达阈值，跳过 DP；②**首码位必须相同**——
- * 拼写变体极少错在首字母，这道闸把"装"对"安"这类 CJK 伪近邻和短词爆炸一并剪掉。
- * 精确命中（距离 0）是 BM25 层的事，这里只捡变体。词长 < 2 不扩展：单字符的
- * 1 编辑邻域等于半个字表，无精度可言（CJK 单字查询的命中由 searchIndex 的子串规则承担）。
+ * 拼写变体极少错在首字母，这道闸把短词爆炸剪掉。
+ * 精确命中（距离 0）是 BM25 层的事，这里只捡变体。
  */
 export function fuzzyExpand(term: string, vocab: ReadonlySet<string>, cap: number = FUZZY_MATCH_CAP): string[] {
+  if (!fuzzyExpandable(term)) return [];
   const chars = Array.from(term);
-  if (chars.length < 2) return [];
   const maxEdits = maxEditsFor(term);
   const first = chars[0];
   const hits: Array<{ word: string; distance: number }> = [];

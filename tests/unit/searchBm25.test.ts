@@ -74,9 +74,13 @@ describe("fuzzyExpand", () => {
     expect(fuzzyExpand("instal", vocab)).toEqual(["install"]);
   });
 
-  it("首码位闸：首字母不同的近形词不扩展（剪 CJK 伪近邻与短词爆炸）", () => {
+  it("首码位闸：首字母不同的近形词不扩展（剪短词爆炸）", () => {
     expect(fuzzyExpand("instal", new Set(["xinstal"]))).toEqual([]);
-    expect(fuzzyExpand("安装", new Set(["安装", "安置"]))).toEqual(["安置"]);
+  });
+
+  it("CJK 词一律不扩展（2026-09-27 裁定②：编辑距离邻域对中文是另一个词，不是拼写变体）", () => {
+    expect(fuzzyExpand("安装", new Set(["安装", "安置"]))).toEqual([]);
+    expect(fuzzyExpand("限琉", new Set(["限流"]))).toEqual([]);
   });
 
   it("单字不扩展（1 编辑邻域等于半个字表；CJK 单字命中由索引 unigram 承担）", () => {
