@@ -1,7 +1,7 @@
 /** SectionReader 单测：depth 组装边界、预算截断、content_offset 续读闭环、代理对切点。 */
 import { describe, expect, it } from "vitest";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
-import { buildLineStarts, indexSections, sliceLines } from "../../src/pipeline/sectionIndexer.js";
+import { buildLineStarts, indexSections, sliceLines, type IndexedNode } from "../../src/pipeline/sectionIndexer.js";
 import { readSection, truncateAtBudget } from "../../src/pipeline/sectionReader.js";
 import { estimateTokens } from "../../src/tokenEstimator.js";
 import { CONFIG } from "../../src/config.js";
@@ -56,22 +56,20 @@ describe("depth 组装", () => {
     expect(payload.children.map((c) => c.omitted)).toEqual([true, true]);
   });
 
-  it("breadcrumb 给父与同级邻位（E 裁定：不再有全量 siblings）", () => {
+  it("breadcrumb 给父与同级邻位的可抄把手（裁定 25：{line, upto, title}，不再是 section_id）", () => {
     const { index, lineStarts } = setup(SOURCE);
     const child = index.get("s-根节--子节一")!;
     const { payload } = readSection(child, index, SOURCE, lineStarts, 0, undefined);
     expect(payload.breadcrumb).toEqual({
-      parent: "s-根节",
-      prev: undefined,
-      next: "s-根节--子节二",
+      parent: { line: 1, upto: 14, title: "根节" },
+      next: { line: 12, upto: 14, title: "子节二" },
       siblings_total: 1,
     });
     expect(payload.section_path).toBe("根节 > 子节一");
     const second = readSection(index.get("s-根节--子节二")!, index, SOURCE, lineStarts, 0, undefined).payload;
     expect(second.breadcrumb).toEqual({
-      parent: "s-根节",
-      prev: "s-根节--子节一",
-      next: undefined,
+      parent: { line: 1, upto: 14, title: "根节" },
+      prev: { line: 6, upto: 11, title: "子节一" },
       siblings_total: 1,
     });
   });
@@ -87,18 +85,27 @@ describe("E 组：同级邻位与兄弟规模无关（设计 §7.1）", () => {
     const { payload } = readSection(node, index, wide, lineStarts, 0, undefined);
     expect(Object.keys(payload.breadcrumb)).toHaveLength(4);
     expect(payload.breadcrumb.siblings_total).toBe(299);
-    expect(JSON.stringify(payload.breadcrumb).length).toBeLessThan(120);
+    // 2026-09-27 裁定 25 重标：id 串换成 {line, upto, title} 把手，实测 159 字符（旧 id 形态阈值 120）
+    expect(JSON.stringify(payload.breadcrumb).length).toBeLessThan(200);
   });
 
-  it("邻位可反向走回：prev.next === 自身、next.prev === 自身", () => {
+  it("邻位把手可抄回：prev/next 的行号区间就落在相邻兄弟节上（裁定 25）", () => {
     const { index, lineStarts } = setup(wide);
     const self = index.get("s-宽节--节150")!;
     const { payload } = readSection(self, index, wide, lineStarts, 0, undefined);
-    const prev = index.get(payload.breadcrumb.prev!)!;
-    const next = index.get(payload.breadcrumb.next!)!;
+    // 把手不含 id——消费侧拿 line 去对目录行（这里用索引反查模拟"抄回定位"）
+    const atLine = (line: number): IndexedNode => Array.from(index.values()).find((n) => n.lineRange[0] === line)!;
+    const prev = atLine(payload.breadcrumb.prev!.line);
+    const next = atLine(payload.breadcrumb.next!.line);
     expect([prev.id, next.id]).toEqual(["s-宽节--节149", "s-宽节--节151"]);
-    expect(readSection(prev, index, wide, lineStarts, 0, undefined).payload.breadcrumb.next).toBe(self.id);
-    expect(readSection(next, index, wide, lineStarts, 0, undefined).payload.breadcrumb.prev).toBe(self.id);
+    expect(payload.breadcrumb.prev!.title).toBe("节149"); // 纯标题文本，不带 ATX 井号
+    expect(payload.breadcrumb.prev!.upto).toBe(prev.lineRange[1]); // line/upto 与目录尾注 {起-止} 同源
+    expect(readSection(prev, index, wide, lineStarts, 0, undefined).payload.breadcrumb.next!.line).toBe(
+      self.lineRange[0],
+    );
+    expect(readSection(next, index, wide, lineStarts, 0, undefined).payload.breadcrumb.prev!.line).toBe(
+      self.lineRange[0],
+    );
   });
 
   it("整节响应体不再随同级数放大（旧口径 2158 token 读 13 字符）", () => {

@@ -145,18 +145,25 @@ describe("F5：已读清单上限", () => {
   it("超出 readHistoryLimit 丢最旧并标注截断（不再无界增长）", () => {
     const mgr = new SessionManager();
     const doc = fakeDoc(1);
-    for (let i = 0; i < CONFIG.readHistoryLimit + 10; i++) mgr.recordRead(doc, `s-${i}`);
+    for (let i = 0; i < CONFIG.readHistoryLimit + 10; i++) {
+      mgr.recordRead(doc, { line: i + 1, upto: i + 1, title: `节${i}` });
+    }
     expect(doc.readHistory).toHaveLength(CONFIG.readHistoryLimit);
-    expect(doc.readHistory[doc.readHistory.length - 1]).toBe(`s-${CONFIG.readHistoryLimit + 9}`);
-    expect(doc.readHistory.includes("s-0")).toBe(false);
+    expect(doc.readHistory[doc.readHistory.length - 1]).toEqual({
+      line: CONFIG.readHistoryLimit + 10,
+      upto: CONFIG.readHistoryLimit + 10,
+      title: `节${CONFIG.readHistoryLimit + 9}`,
+    });
+    expect(doc.readHistory.some((h) => h.line === 1)).toBe(false); // 最旧的已丢
     expect(doc.historyTruncated).toBe(true);
   });
 
-  it("重复读同一节不增长、不标注截断", () => {
+  it("重复读同一节（同一行号区间）不增长、不标注截断（裁定 25：把手按 line+upto 去重）", () => {
     const mgr = new SessionManager();
     const doc = fakeDoc(1);
-    for (let i = 0; i < 5; i++) mgr.recordRead(doc, "s-甲");
-    expect(doc.readHistory).toEqual(["s-甲"]);
+    const handle = { line: 7, upto: 12, title: "甲" };
+    for (let i = 0; i < 5; i++) mgr.recordRead(doc, handle);
+    expect(doc.readHistory).toEqual([handle]);
     expect(doc.historyTruncated).toBe(false);
   });
 });

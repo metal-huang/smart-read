@@ -22,6 +22,10 @@ const DOC = `${TMP}locator.md`;
 const LONG_DOC = `${TMP}long-heading.md`;
 const HASH_DOC = `${TMP}hash-heading.md`;
 const FLAT_DOC = `${TMP}no-heading.md`;
+/** 裁定 25 钉子载体：一层父节带三个子节（中间子节才有 prev/next 双向邻位） */
+const SIB_DOC = `${TMP}siblings.md`;
+/** 裁定 25 钉子载体：足够长的无标题散文，保证分出 ≥2 个段落组 */
+const CHUNKS_DOC = `${TMP}multi-chunks.md`;
 
 /** 首标题前有散文、末尾有无标题散文、中间有一对同名节 */
 const BODY = [
@@ -84,6 +88,16 @@ beforeAll(() => {
   writeFileSync(LONG_DOC, `# 头部\n引子。\n\n## ${LONG_TITLE}\n这一节的正文。\n`, "utf8");
   writeFileSync(HASH_DOC, "# #define 用法\n甲文。\n\n## #define 用法\n乙文。\n", "utf8");
   writeFileSync(FLAT_DOC, FLAT_BODY, "utf8");
+  writeFileSync(
+    SIB_DOC,
+    ["# 父节", "父节正文。", "", "## 甲", "甲正文。", "", "## 乙", "乙正文。", "", "## 丙", "丙正文。"].join("\n"),
+    "utf8",
+  );
+  writeFileSync(
+    CHUNKS_DOC,
+    Array.from({ length: 120 }, (_, i) => `这是第 ${i + 1} 句散文，没有标题结构。`).join("\n\n"),
+    "utf8",
+  );
 });
 afterAll(() => rmSync(TMP, { recursive: true, force: true }));
 
@@ -318,5 +332,104 @@ describe("裁定 24：hint 只含目录那一行抄得到的值", () => {
       expect(h).not.toContain("document_id");
       expect(h).toMatch(/line=\d+, upto=\d+/);
     }
+  });
+});
+
+/** 裁定 25（2026-09-27）：breadcrumb / 叶子节 hint 不再回 section_id 或空转的 status，一律给可抄把手 */
+describe("裁定 25：回声表面一律回可抄把手", () => {
+  interface Handle {
+    line: number;
+    upto: number;
+    title: string;
+  }
+  const breadcrumbOf = (env: Envelope): { parent?: Handle; prev?: Handle; next?: Handle; siblings_total: number } =>
+    (env.payload as { breadcrumb: { parent?: Handle; prev?: Handle; next?: Handle; siblings_total: number } })
+      .breadcrumb;
+
+  it("中间子节的 breadcrumb 三向把手：{line, upto, title} 与目录尾注同源，且每一个都能抄回 section 读到对应节", async () => {
+    const { client } = await setup();
+    const { env, entries } = await toc(client, SIB_DOC);
+    const mid = byTitle(entries, "乙");
+    const rs = await call(client, "smart_read_section", { line: mid.line_range[0], session_id: env.session_id });
+    expect(contentOf(rs)).toContain("乙正文");
+    const bc = breadcrumbOf(rs);
+    expect(bc).toEqual({
+      parent: {
+        line: byTitle(entries, "父节").line_range[0],
+        upto: byTitle(entries, "父节").line_range[1],
+        title: "父节",
+      },
+      prev: { line: byTitle(entries, "甲").line_range[0], upto: byTitle(entries, "甲").line_range[1], title: "甲" },
+      next: { line: byTitle(entries, "丙").line_range[0], upto: byTitle(entries, "丙").line_range[1], title: "丙" },
+      siblings_total: 2,
+    });
+    // 钉子①：把手不需要回大纲、不需要任何换算，照抄即读（title 只是给人看的，定位靠 line/upto）
+    for (const [handle, text] of [
+      [bc.next!, "丙正文"],
+      [bc.prev!, "甲正文"],
+      [bc.parent!, "父节正文"],
+    ] as const) {
+      const copied = await call(client, "smart_read_section", {
+        line: handle.line,
+        upto: handle.upto,
+        session_id: env.session_id,
+      });
+      expect(rangeOf(copied)).toEqual([handle.line, handle.upto]);
+      expect(contentOf(copied)).toContain(text);
+      expect(copied.notices ?? []).toEqual([]); // 坐标一致时一句废话都不该有
+    }
+  });
+
+  it("读完叶子节：hint 指文档顺序上的下一节（跨级也算）；全文最后一节回退 search", async () => {
+    const { client } = await setup();
+    const { env, entries } = await toc(client, DOC);
+    const dup = entries.filter((e) => e.title.includes("2.1 配置"));
+    // 配置一是叶子：文档序的下一节不是同级兄弟（它没有），而是父节的下一个兄弟「# 运行」
+    const run = byTitle(entries, "运行");
+    const leaf = await call(client, "smart_read_section", { line: dup[0]!.line_range[0], session_id: env.session_id });
+    expect(leaf.next_actions_hint).toEqual([
+      `smart_read_section(line=${run.line_range[0]}, upto=${run.line_range[1]}, depth=0)`,
+    ]);
+    // 配置二是全文最后一节（末尾散行已被它吸收）：没有下一节，回退 search，绝不指去空转的 status
+    const last = await call(client, "smart_read_section", { line: dup[1]!.line_range[0], session_id: env.session_id });
+    expect(last.next_actions_hint).toEqual(["smart_read_search(query='<关键词或问题>')"]);
+  });
+
+  it("降级文档（chunk）：把手同样可抄——breadcrumb.next 指下一组、无父节键，叶子 hint 同款", async () => {
+    const { client } = await setup();
+    const { env, entries } = await toc(client, CHUNKS_DOC);
+    expect(env.mode).toBe("degraded_summary");
+    expect(entries.length).toBeGreaterThanOrEqual(2); // 前提：散文真的被分成了多组
+    const first = await call(client, "smart_read_section", {
+      line: entries[0]!.line_range[0],
+      session_id: env.session_id,
+    });
+    const bc = breadcrumbOf(first);
+    expect("parent" in bc).toBe(false); // 段落组没有父节：键继续缺席，不给 null
+    expect("prev" in bc).toBe(false);
+    expect(bc.next).toEqual({
+      line: entries[1]!.line_range[0],
+      upto: entries[1]!.line_range[1],
+      title: "（段落组 2）", // 降级假名原样当 title
+    });
+    expect(bc.siblings_total).toBe(entries.length - 1);
+    // 抄回下一组，读到的就是第二组原文
+    const copied = await call(client, "smart_read_section", {
+      line: bc.next!.line,
+      upto: bc.next!.upto,
+      session_id: env.session_id,
+    });
+    expect(rangeOf(copied)).toEqual(entries[1]!.line_range);
+    expect(copied.notices ?? []).toEqual([]);
+    // 叶子 hint：第一组指第二组；最后一组回退 search
+    expect(first.next_actions_hint).toEqual([
+      `smart_read_section(line=${entries[1]!.line_range[0]}, upto=${entries[1]!.line_range[1]}, depth=0)`,
+    ]);
+    const lastEntry = entries[entries.length - 1]!;
+    const last = await call(client, "smart_read_section", {
+      line: lastEntry.line_range[0],
+      session_id: env.session_id,
+    });
+    expect(last.next_actions_hint).toEqual(["smart_read_search(query='<关键词或问题>')"]);
   });
 });

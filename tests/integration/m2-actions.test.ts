@@ -570,17 +570,40 @@ describe("大纲载体：Markdown 目录行（裁定 12 的 C 组被裁定 20 �
 });
 
 describe("AC-2 会话状态与缓存失效", () => {
-  it("status 返回 read_history 与 current_focus", async () => {
+  it("status 返回 read_history 与 current_focus（裁定 25：可抄把手，可直接抄回 section）", async () => {
     const { client } = await setup();
     const opened = await outline(client, BIG_DOC);
     const session = opened.session_id;
     const entries = outlineEntries(structureOf(opened));
-    await section(client, byTitle(entries, "数据管道"), { session_id: session, document_id: opened.document_id! });
-    await section(client, byTitle(entries, "服务治理"), { session_id: session, document_id: opened.document_id! });
+    const pipe = byTitle(entries, "数据管道");
+    const gov = byTitle(entries, "服务治理");
+    await section(client, pipe, { session_id: session, document_id: opened.document_id! });
+    await section(client, gov, { session_id: session, document_id: opened.document_id! });
     const st = await status(client, { session_id: session });
-    const doc = (st.payload as { documents: Array<{ read_history: string[]; current_focus?: string }> }).documents[0]!;
-    expect(doc.read_history).toEqual(["s-数据管道", "s-服务治理"]);
-    expect(doc.current_focus).toBe("s-服务治理");
+    interface Handle {
+      line: number;
+      upto: number;
+      title: string;
+    }
+    const doc = (st.payload as { documents: Array<{ read_history: Handle[]; current_focus?: Handle }> }).documents[0]!;
+    expect(doc.read_history).toEqual([
+      { line: pipe.line_range[0], upto: pipe.line_range[1], title: "数据管道" },
+      { line: gov.line_range[0], upto: gov.line_range[1], title: "服务治理" },
+    ]);
+    expect(doc.current_focus).toEqual({ line: gov.line_range[0], upto: gov.line_range[1], title: "服务治理" });
+    // 钉子（裁定 25）：status 回带的每个位置字段都能原样抄进 section——「恢复上下文」不再空转
+    const resumed = await call(client, "smart_read_section", {
+      line: doc.current_focus!.line,
+      upto: doc.current_focus!.upto,
+      session_id: session,
+    });
+    expect((resumed.payload as { line_range: [number, number] }).line_range).toEqual(gov.line_range);
+    expect((resumed.payload as { content: string }).content).toContain("# 服务治理");
+    const first = await call(client, "smart_read_section", {
+      line: doc.read_history[0]!.line,
+      session_id: session,
+    });
+    expect((first.payload as { line_range: [number, number] }).line_range).toEqual(pipe.line_range);
   });
 
   it("文件被外部修改 → 重新解析 + notices 提示；旧坐标一律按漂移照读并报新坐标（裁定 24）", async () => {

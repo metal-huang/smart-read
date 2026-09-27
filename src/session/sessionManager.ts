@@ -8,7 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { CONFIG } from "../config.js";
 import { AccessPolicy } from "../accessPolicy.js";
 import { ParseCache } from "./parseCache.js";
-import type { CacheStats, DocState } from "../types.js";
+import type { CacheStats, DocState, SectionHandle } from "../types.js";
 
 export class LRUCache<V> {
   private map = new Map<string, V>();
@@ -136,9 +136,12 @@ export class SessionManager {
     if (session.focusDocumentId === documentId) session.focusDocumentId = undefined;
   }
 
-  /** F5：已读清单只留最近 N 条，超出即丢最旧并标注截断（防长会话无界增长） */
-  recordRead(doc: DocState, sectionId: string): void {
-    if (!doc.readHistory.includes(sectionId)) doc.readHistory.push(sectionId);
+  /** F5：已读清单只留最近 N 条，超出即丢最旧并标注截断（防长会话无界增长）。
+   *  条目是可抄把手（裁定 25）：有序去重按行号区间判等——同一节的把手必然同区间 */
+  recordRead(doc: DocState, handle: SectionHandle): void {
+    if (!doc.readHistory.some((h) => h.line === handle.line && h.upto === handle.upto)) {
+      doc.readHistory.push(handle);
+    }
     while (doc.readHistory.length > CONFIG.readHistoryLimit) {
       doc.readHistory.shift();
       doc.historyTruncated = true;

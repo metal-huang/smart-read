@@ -38,7 +38,7 @@ import {
   type OutlineWindow,
 } from "./pipeline/outlineRender.js";
 import { scoreStructure } from "./pipeline/structureScorer.js";
-import { readPreamble, readSection } from "./pipeline/sectionReader.js";
+import { readPreamble, readSection, sectionHandle } from "./pipeline/sectionReader.js";
 import { buildSearchIndex, runSearch } from "./search/searchIndex.js";
 import { fuzzyExpandable } from "./search/bm25.js";
 import { formatHits, type FormattedHits } from "./search/hitFormat.js";
@@ -546,6 +546,29 @@ function sectionAtLine(roots: IndexedNode[], line: number): IndexedNode | undefi
   return best;
 }
 
+/**
+ * 文档顺序（前序扁平序列）里的下一节（裁定 25：读完叶子节时 hint 指它，不再指 status）。
+ * 索引进程的 collectFlat 就是这个序列，但它不进缓存——这里在 roots 上前序走一遍现找，
+ * O(节数) 指针跳转，与 locateSection 的标题比对同量级。已是全文最后一节时返回 undefined。
+ */
+function nextInDocOrder(roots: IndexedNode[], node: IndexedNode): IndexedNode | undefined {
+  let prev: IndexedNode | undefined;
+  let nxt: IndexedNode | undefined;
+  const walk = (nodes: IndexedNode[]): void => {
+    for (const n of nodes) {
+      if (nxt !== undefined) return;
+      if (prev === node) {
+        nxt = n;
+        return;
+      }
+      prev = n;
+      walk(n.children);
+    }
+  };
+  walk(roots);
+  return nxt;
+}
+
 /** 空白字符判定用集合而不是正则：§2.3 的门禁规则会拦"行首井号"式正则，这里也就不留歧义 */
 const SPACE_CHARS = new Set([" ", "\t", "\n", "\r", "\v", "\f"]);
 
@@ -794,9 +817,11 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
   const depth = args.depth ?? 0;
   const { payload, notices } = readSection(node, p.index, p.source, p.lineStarts, depth, args.content_offset);
 
-  // 会话状态：已读列表有序去重（F5 有上限）+ 当前焦点（PRD §4.2），仍按内容寻址 id 记账
-  sessions.recordRead(doc, node.id);
-  doc.currentFocus = node.id;
+  // 会话状态：已读列表有序去重（F5 有上限）+ 当前焦点（PRD §4.2）。
+  // 裁定 25：记账与回带都用可抄把手（行号区间 + 标题），不再是只能对账不能行动的 section_id
+  const handle = sectionHandle(node);
+  sessions.recordRead(doc, handle);
+  doc.currentFocus = handle;
   doc.lastAccess = Date.now();
 
   let hints: string[];
@@ -805,7 +830,10 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
   } else if (node.children.length > 0) {
     hints = [sectionHint(node.children[0].lineRange), searchHint()];
   } else {
-    hints = [statusHint()];
+    // 裁定 25：读完叶子节的下一步是文档顺序上的下一节（前序扁平序列的下一个节点）；
+    // 已是全文最后一节时回退 search——原来一律指 status，而 status 给不出"接下来读哪"
+    const nxt = nextInDocOrder(p.roots, node);
+    hints = nxt ? [sectionHint(nxt.lineRange)] : [searchHint()];
   }
 
   // 漂移不拒读（裁定 24）：正文照给，偏移与新坐标写在 notices 里，重不重取大纲由调用方判

@@ -5,7 +5,7 @@
 import { CONFIG } from "../config.js";
 import { estimateTokens } from "../tokenEstimator.js";
 import { sliceLines } from "./sectionIndexer.js";
-import type { IndexedNode } from "../types.js";
+import type { IndexedNode, SectionHandle } from "../types.js";
 
 export interface ReadSectionPayload {
   /** 内容寻址的章节标识：入口已换成行号（裁定 20），本字段仅供交叉引用与"同节续读"；散行区读取（裁定① 2026-09-27）不是章节，为 null */
@@ -21,8 +21,12 @@ export interface ReadSectionPayload {
   remaining_tokens: number;
   next_content_offset: number | null;
   children: Array<{ section_id: string; line: number; title: string; token_estimate: number; omitted: boolean }>;
-  /** 同级只给邻位与总数（设计 §7.1 E 裁定）：字段数恒定，不随兄弟节数增长 */
-  breadcrumb: { parent?: string; prev?: string; next?: string; siblings_total: number };
+  /**
+   * 同级只给邻位与总数（设计 §7.1 E 裁定）：字段数恒定，不随兄弟节数增长。
+   * 裁定 25（2026-09-27）：parent/prev/next 从 section_id 换成可抄把手——拿着 id 调不了 section，
+   * "还能去哪"必须连"怎么去"一起给。无此方向时键缺席（不给 null）。
+   */
+  breadcrumb: { parent?: SectionHandle; prev?: SectionHandle; next?: SectionHandle; siblings_total: number };
 }
 
 /** 标题去掉 "# " 前缀（wire 的 section_path 用纯文本） */
@@ -31,6 +35,11 @@ function plainTitle(node: IndexedNode): string {
   // 属裁定 20「标题逐字保真、消费侧自行剥前缀」的消费端动作，不是正则解析结构。
   // eslint-disable-next-line smart-read/no-regex-markdown -- 输入已是 AST 认定的标题文本，仅剥显示前缀
   return node.title.replace(/^#+\s*/, "");
+}
+
+/** 一节的可抄把手（裁定 25）：breadcrumb 与 status 的已读/焦点共用这一份——行号区间与目录尾注同源 */
+export function sectionHandle(node: IndexedNode): SectionHandle {
+  return { line: node.lineRange[0], upto: node.lineRange[1], title: plainTitle(node) };
 }
 
 /** section_path：祖先标题链 "A > B > C"（经 parentId 上溯，与 id 同源稳定） */
@@ -246,6 +255,15 @@ export function readSection(
     };
   });
 
+  // 裁定 25：邻位 id → 可抄把手。无此方向（或索引缺失，属不可能但别炸）时键缺席，与 wire 现风格一致
+  const handleOf = (id: string | undefined): SectionHandle | undefined => {
+    const target = id === undefined ? undefined : index.get(id);
+    return target === undefined ? undefined : sectionHandle(target);
+  };
+  const parent = handleOf(node.meta.parentId);
+  const prev = handleOf(node.meta.prevSiblingId);
+  const next = handleOf(node.meta.nextSiblingId);
+
   return {
     payload: {
       section_id: node.id,
@@ -259,9 +277,9 @@ export function readSection(
       next_content_offset: nextContentOffset,
       children: childrenWire,
       breadcrumb: {
-        parent: node.meta.parentId,
-        prev: node.meta.prevSiblingId,
-        next: node.meta.nextSiblingId,
+        ...(parent ? { parent } : {}),
+        ...(prev ? { prev } : {}),
+        ...(next ? { next } : {}),
         siblings_total: node.meta.siblingsTotal,
       },
     },
