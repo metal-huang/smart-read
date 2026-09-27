@@ -27,7 +27,7 @@ npm install && npm run build
 claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 ```
 
-会话里 `/mcp` 应看到 `smartread` connected 与四个工具；没看到就重启一次客户端。
+会话里 `/mcp` 应看到 `smartread` connected 与三个工具；没看到就重启一次客户端。
 
 **通用 MCP 配置（`.mcp.json` / Claude Desktop 等同形）**
 
@@ -73,8 +73,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
   },
   "next_actions_hint": [
     "smart_read_section(line=1, upto=410, depth=0)",   // 两个数都来自目录第一行的尾注，照抄即用
-    "smart_read_search(query='<关键词或问题>')",   // 在文档内定位关键词，见第 3 步
-    "smart_read_status()"
+    "smart_read_search(query='<关键词或问题>')"   // 在文档内定位关键词，见第 3 步
   ]
 }
 ```
@@ -139,13 +138,12 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 
 ---
 
-## 三、四工具契约速查
+## 三、三工具契约速查
 
 | 工具 | 必填 | 可选 | 干什么 |
 | :--- | :--- | :--- | :--- |
 | `smart_read_outline` | `path` | `session_id`、`outline_from_line` | 打开/刷新文档，给目录、元信息、结构质量建议。**任何文件的第一次调用都走它。** |
 | `smart_read_section` | `heading` 与 `line` 至少一个 | `session_id`、`path`、`upto`、`document_id`、`depth`、`content_offset` | 取那一节；`depth=1/2` 连子节一起给（受 8000 token 总预算约束）。坐标漂移时照读并在 `notices` 报新坐标 |
-| `smart_read_status` | — | `session_id` | 会话内文档清单、各自焦点与已读章节、缓存命中/重建/淘汰计数 |
 | `smart_read_search` | `query`（≤1000 码位） | `session_id`、`path`、`limit`、`context` | 文档内定位关键词：BM25 + CJK bigram + 编辑距离兜底（仅英文拼写变体），grep 式命中清单按相关度降序、带章节锚点；命中行号可直接 `section(line=...)` 下钻。默认搜当前焦点文档 |
 
 三条一定要记住的语义：

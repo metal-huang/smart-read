@@ -1,5 +1,5 @@
 /**
- * 四个语义化工具的 handler（PRD §3.1、DESIGN M2.5 §11 第 0 步；AGENTS.md §2.1 禁止单工具 + action 路由）。
+ * 三个语义化工具的 handler（PRD §3.1、DESIGN M2.5 §11 第 0 步；AGENTS.md §2.1 禁止单工具 + action 路由）。
  *
  * 跨工具文档解析走 PRD §3.1.5 三规则：section_id 唯一性是 (文档, section_id) 二元组；
  * 带 path 锚定并置焦点，不带则在焦点文档内解析；解析失败回 in-band 信封 + 会话内文档清单。
@@ -19,8 +19,6 @@ import {
   sectionHint,
   sectionLineHint,
   sectionOffsetHint,
-  sectionUsageHint,
-  statusHint,
   unfoldHint,
   type EnvelopeInput,
 } from "./envelope.js";
@@ -38,7 +36,7 @@ import {
   type OutlineWindow,
 } from "./pipeline/outlineRender.js";
 import { scoreStructure } from "./pipeline/structureScorer.js";
-import { readPreamble, readSection, sectionHandle } from "./pipeline/sectionReader.js";
+import { readPreamble, readSection } from "./pipeline/sectionReader.js";
 import { buildSearchIndex, runSearch } from "./search/searchIndex.js";
 import { fuzzyExpandable } from "./search/bm25.js";
 import { formatHits, type FormattedHits } from "./search/hitFormat.js";
@@ -48,7 +46,6 @@ import { estimateTokens } from "./tokenEstimator.js";
 import type {
   DocListing,
   DocState,
-  DocSummary,
   Envelope,
   IndexedNode,
   Mode,
@@ -56,7 +53,6 @@ import type {
   ParsedDoc,
   SearchArgs,
   SectionArgs,
-  StatusArgs,
   ToolName,
 } from "./types.js";
 
@@ -315,8 +311,6 @@ async function loadDocByPath(
   const doc: DocState = trajectory ?? {
     documentId,
     parsed,
-    readHistory: [],
-    historyTruncated: false,
     lastAccess: Date.now(),
   };
   doc.parsed = parsed; // 轨迹指向缓存里的那一份，同版本全进程只存一个解析产物
@@ -497,9 +491,7 @@ function outlineEnvelope({
   if (window.truncated && window.next_outline_from_line !== null) {
     hints.push(outlineFromLineHint(p.absPath, window.next_outline_from_line));
   }
-  hints.push(
-    ...(window.entries.length > 0 ? outlineHints(window.entries[0].line_range) : [searchHint(), statusHint()]),
-  );
+  hints.push(...(window.entries.length > 0 ? outlineHints(window.entries[0].line_range) : [searchHint()]));
   if (rendered.presentation.folded_below_level !== null) hints.push(unfoldHint());
 
   const notices: string[] = [];
@@ -777,7 +769,7 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
       `第 ${args.line} 行落在首标题前的散行区（frontmatter 名片与无属主行），不属于任何章节——已返回该区域整体（第 1-${preambleEnd} 行）`,
     );
     const firstRoot = p.roots[0]!;
-    doc.lastAccess = Date.now(); // 不进已读列表、不动焦点：它不是章节
+    doc.lastAccess = Date.now(); // 不动焦点：它不是章节
     return withSessionNotice(
       makeEnvelope({
         tool: "smart_read_section",
@@ -817,11 +809,6 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
   const depth = args.depth ?? 0;
   const { payload, notices } = readSection(node, p.index, p.source, p.lineStarts, depth, args.content_offset);
 
-  // 会话状态：已读列表有序去重（F5 有上限）+ 当前焦点（PRD §4.2）。
-  // 裁定 25：记账与回带都用可抄把手（行号区间 + 标题），不再是只能对账不能行动的 section_id
-  const handle = sectionHandle(node);
-  sessions.recordRead(doc, handle);
-  doc.currentFocus = handle;
   doc.lastAccess = Date.now();
 
   let hints: string[];
@@ -945,61 +932,4 @@ export async function handleSearch(args: SearchArgs, sessions: SessionManager): 
   }
   recordEnvelopeMetric(built.input, built.envelope);
   return withSessionNotice(built.envelope, staleSession);
-}
-
-export function handleStatus(args: StatusArgs, sessions: SessionManager): Envelope {
-  sessions.sweep();
-  let session: Session | undefined;
-  let staleSession: string | undefined;
-  if (args.session_id !== undefined) {
-    const got = sessions.getOrCreate(args.session_id);
-    session = got.session;
-    staleSession = staleSessionNotice(args.session_id, got.session);
-  } else {
-    session = sessions.mostRecentSession();
-  }
-  if (!session || session.docs.size === 0) {
-    return withSessionNotice(
-      businessFailure(
-        "smart_read_status",
-        session ?? sessions.getOrCreate().session,
-        "当前无阅读会话或会话内无文档，请先调用 smart_read_outline 打开文档",
-        [outlineHint("<markdown 文件路径>")],
-      ),
-      staleSession,
-    );
-  }
-
-  const docs: DocSummary[] = [];
-  // 先快照再取值：LRUCache.get 的 touch（delete+set）会在迭代中重排 Map，
-  // 直接对 keys() 迭代会让迭代器永不收敛（无限循环 → OOM）
-  const keys = Array.from(session.docs.keys());
-  for (const key of keys) {
-    const doc = session.docs.get(key);
-    if (!doc) continue;
-    docs.push({
-      document_id: doc.documentId,
-      path: doc.parsed.absPath,
-      mode: doc.parsed.mode,
-      read_history: doc.readHistory,
-      read_history_truncated: doc.historyTruncated,
-      current_focus: doc.currentFocus,
-    });
-  }
-  return withSessionNotice(
-    makeEnvelope({
-      tool: "smart_read_status",
-      sessionId: session.id,
-      mode: "structured",
-      // F3：缓存指标是验证 A/F6 改造效果的现成观测面（口径＝进程级解析缓存）
-      payload: {
-        session_id: session.id,
-        focus_document_id: session.focusDocumentId,
-        documents: docs,
-        cache_stats: sessions.cacheStats(),
-      },
-      nextActionsHint: [sectionUsageHint(), searchHint()],
-    }),
-    staleSession,
-  );
 }

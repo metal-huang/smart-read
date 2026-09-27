@@ -2,8 +2,8 @@ import type { SearchIndex } from "./search/searchIndex.js";
 
 /** 降级等级（PRD §4.1） */
 export type Mode = "structured" | "degraded_summary" | "plain_text";
-/** 四个语义化工具名（PRD §3.1；AGENTS.md §2.1 禁止增删） */
-export type ToolName = "smart_read_outline" | "smart_read_section" | "smart_read_search" | "smart_read_status";
+/** 三个语义化工具名（PRD §3.1；AGENTS.md §2.1 禁止增删；status 于 2026-09-27 裁定 26 删除） */
+export type ToolName = "smart_read_outline" | "smart_read_section" | "smart_read_search";
 
 /** smart_read_outline 入参（PRD §3.1.1） */
 export interface OutlineArgs {
@@ -50,11 +50,6 @@ export interface SearchArgs {
   limit?: number;
   /** 每条命中前后各带 N 行上下文（裁定 2：grep 的 :/- 惯例，默认 0 只给命中行） */
   context?: number;
-  session_id?: string;
-}
-
-/** smart_read_status 入参（PRD §3.1.4） */
-export interface StatusArgs {
   session_id?: string;
 }
 
@@ -208,7 +203,7 @@ export interface ParsedDoc {
 }
 
 /**
- * 可抄把手（2026-09-27 裁定 25）：breadcrumb / status 已读记录与焦点的位置回带一律用它，
+ * 可抄把手（2026-09-27 裁定 25）：breadcrumb 的位置回带用它，
  * 不再是 section_id——拿着 id 无法调 section（入参要 heading/line），"还能去哪"必须有"怎么去"。
  * `line`/`upto` 就是该节行号区间（与目录行尾注 {起-止} 同源）；`title` 是纯标题文本
  * （不带 ATX 井号，与 section_path 段同形态；降级段落组用其假名「（段落组 N）」）。
@@ -219,14 +214,10 @@ export interface SectionHandle {
   title: string;
 }
 
-/** 会话内的文档条目：只有轨迹与焦点，解析产物指向共享 ParsedDoc（裁定 2 的"会话只保留阅读轨迹"） */
+/** 会话内的文档条目：登记本会话打开的文档（焦点解析与失败清单要用），解析产物指向共享 ParsedDoc（裁定 2） */
 export interface DocState {
   documentId: string;
   parsed: ParsedDoc;
-  readHistory: SectionHandle[];
-  /** 轨迹是否因长度上限被截过（F5）：status 标注，免得 Agent 以为"已读清单"是完整的 */
-  historyTruncated: boolean;
-  currentFocus?: SectionHandle;
   lastAccess: number;
 }
 
@@ -236,17 +227,6 @@ export interface CacheStats {
   misses: number;
   rebuilds: number;
   evictions: number;
-}
-
-/** status 响应中单文档摘要（PRD §4.2） */
-export interface DocSummary {
-  document_id: string;
-  path: string;
-  mode: Mode;
-  /** 裁定 25：已读记录与焦点回可抄把手（不再是 section_id），可直接抄进 smart_read_section */
-  read_history: SectionHandle[];
-  read_history_truncated: boolean;
-  current_focus?: SectionHandle;
 }
 
 /** §3.1.5 规则 3：解析失败时回给 Agent 的会话内文档清单（带 path 重试即可恢复） */

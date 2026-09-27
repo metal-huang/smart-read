@@ -335,7 +335,7 @@ describe("裁定 24：hint 只含目录那一行抄得到的值", () => {
   });
 });
 
-/** 裁定 25（2026-09-27）：breadcrumb / 叶子节 hint 不再回 section_id 或空转的 status，一律给可抄把手 */
+/** 裁定 25（2026-09-27）：breadcrumb / 叶子节 hint 不再回 section_id，一律给可抄把手（status 工具已由裁定 26 删除） */
 describe("裁定 25：回声表面一律回可抄把手", () => {
   interface Handle {
     line: number;
@@ -390,7 +390,7 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
     expect(leaf.next_actions_hint).toEqual([
       `smart_read_section(line=${run.line_range[0]}, upto=${run.line_range[1]}, depth=0)`,
     ]);
-    // 配置二是全文最后一节（末尾散行已被它吸收）：没有下一节，回退 search，绝不指去空转的 status
+    // 配置二是全文最后一节（末尾散行已被它吸收）：没有下一节，回退 search（status 已随裁定 26 删除）
     const last = await call(client, "smart_read_section", { line: dup[1]!.line_range[0], session_id: env.session_id });
     expect(last.next_actions_hint).toEqual(["smart_read_search(query='<关键词或问题>')"]);
   });

@@ -1,5 +1,5 @@
 /**
- * M2 集成测试（PRD AC-1 / AC-2 / AC-3 主项）：真实 outline/section/status 走完整 MCP 链路。
+ * M2 集成测试（PRD AC-1 / AC-2 / AC-3 主项）：真实 outline/section/search 走完整 MCP 链路。
  * M2.5 第 0 步按裁定 9 走四语义工具；大纲窗口自裁定 22 起受「整次响应 40 KB / 目录 2000 行」双闸封顶，
  * 游标就是源文件行号（翻页契约见 AC-1）。
  */
@@ -76,7 +76,6 @@ const section = (
   });
 const search = (client: Client, query: string, extra: Record<string, unknown> = {}) =>
   call(client, "smart_read_search", { query, ...extra });
-const status = (client: Client, extra: Record<string, unknown> = {}) => call(client, "smart_read_status", extra);
 
 interface OutlinePayload {
   file_meta: {
@@ -570,42 +569,6 @@ describe("大纲载体：Markdown 目录行（裁定 12 的 C 组被裁定 20 �
 });
 
 describe("AC-2 会话状态与缓存失效", () => {
-  it("status 返回 read_history 与 current_focus（裁定 25：可抄把手，可直接抄回 section）", async () => {
-    const { client } = await setup();
-    const opened = await outline(client, BIG_DOC);
-    const session = opened.session_id;
-    const entries = outlineEntries(structureOf(opened));
-    const pipe = byTitle(entries, "数据管道");
-    const gov = byTitle(entries, "服务治理");
-    await section(client, pipe, { session_id: session, document_id: opened.document_id! });
-    await section(client, gov, { session_id: session, document_id: opened.document_id! });
-    const st = await status(client, { session_id: session });
-    interface Handle {
-      line: number;
-      upto: number;
-      title: string;
-    }
-    const doc = (st.payload as { documents: Array<{ read_history: Handle[]; current_focus?: Handle }> }).documents[0]!;
-    expect(doc.read_history).toEqual([
-      { line: pipe.line_range[0], upto: pipe.line_range[1], title: "数据管道" },
-      { line: gov.line_range[0], upto: gov.line_range[1], title: "服务治理" },
-    ]);
-    expect(doc.current_focus).toEqual({ line: gov.line_range[0], upto: gov.line_range[1], title: "服务治理" });
-    // 钉子（裁定 25）：status 回带的每个位置字段都能原样抄进 section——「恢复上下文」不再空转
-    const resumed = await call(client, "smart_read_section", {
-      line: doc.current_focus!.line,
-      upto: doc.current_focus!.upto,
-      session_id: session,
-    });
-    expect((resumed.payload as { line_range: [number, number] }).line_range).toEqual(gov.line_range);
-    expect((resumed.payload as { content: string }).content).toContain("# 服务治理");
-    const first = await call(client, "smart_read_section", {
-      line: doc.read_history[0]!.line,
-      session_id: session,
-    });
-    expect((first.payload as { line_range: [number, number] }).line_range).toEqual(pipe.line_range);
-  });
-
   it("文件被外部修改 → 重新解析 + notices 提示；旧坐标一律按漂移照读并报新坐标（裁定 24）", async () => {
     const { client } = await setup();
     const before = await collectOutline(client, BIG_DOC);
@@ -620,9 +583,9 @@ describe("AC-2 会话状态与缓存失效", () => {
       ...spansBefore,
       byTitle(after.entries, "追加章节").line_range.join("-"),
     ]);
-    // 旧版本条目不留存：status 对同一路径只回一条（F2）
-    const st = await status(client, { session_id: before.session });
-    const docs = (st.payload as { documents: Array<{ path: string }> }).documents;
+    // 旧版本条目不留存：会话内文档清单（查无信封回带）对同一路径只回一条（F2；裁定 26 后改道此处观察）
+    const miss = await call(client, "smart_read_section", { heading: "查无此节", session_id: before.session });
+    const docs = (miss.payload as { documents: Array<{ path: string }> }).documents;
     expect(docs).toHaveLength(1);
     expect(docs[0]!.path).toBe(resolve(BIG_DOC));
     // 焦点指向新版本：带**新**文档号的 section 可用
@@ -644,8 +607,9 @@ describe("AC-2 会话状态与缓存失效", () => {
     const first = await outline(client, BIG_DOC);
     const second = await outline(client, `${FIXTURES}structured-3-levels.md`, { session_id: first.session_id });
     expect(second.session_id).toBe(first.session_id);
-    const st = await status(client, { session_id: first.session_id });
-    expect((st.payload as { documents: unknown[] }).documents).toHaveLength(2);
+    // 会话内文档桶的观察窗：查无信封回带的 documents（裁定 26 删 status 后改道此处）
+    const miss = await call(client, "smart_read_section", { heading: "查无此节", session_id: first.session_id });
+    expect((miss.payload as { documents: unknown[] }).documents).toHaveLength(2);
   });
 
   it("F1：传入未知/过期 session_id → notices 明说状态已丢，绝不静默换新", async () => {
@@ -659,19 +623,19 @@ describe("AC-2 会话状态与缓存失效", () => {
     // 活着的有效 id 不该报（否则每次调用都是噪声）
     const alive = await outline(client, BIG_DOC, { session_id: opened.session_id });
     expect(alive.notices ?? []).toEqual([]);
-    // status 与 section 同样要报（三处入口同一 helper）
+    // section 入口同样要报（各入口同一 helper）
     const f1Entries = outlineEntries(structureOf(opened));
     const rs = await section(client, byTitle(f1Entries, "数据管道"), {
       session_id: gone,
       document_id: opened.document_id!,
     });
     expect(rs.notices?.join()).toContain("此前阅读状态未保留");
-    const st = await status(client, { session_id: gone });
-    expect(st.notices?.join()).toContain("已新建会话");
   });
 
-  it("F3：status.cache_stats 四计数自洽（同版本重复装载只算命中、不算重建）", async () => {
-    const { client } = await setup();
+  it("F3：解析缓存四计数自洽（同版本重复装载只算命中、不算重建）", async () => {
+    // 观察窗：裁定 26 删 status 后改道进程级缓存的 snapshot（同一口径，走完整 MCP 链路记账）
+    const mgr = new SessionManager({ configPath: join(TMP, "absent-config.json") });
+    const { client } = await setup(mgr);
     const opened = await outline(client, BIG_DOC);
     const session = opened.session_id;
     await outline(client, BIG_DOC, { session_id: session });
@@ -679,18 +643,18 @@ describe("AC-2 会话状态与缓存失效", () => {
       session_id: session,
       document_id: opened.document_id!,
     });
-    const stats = (await status(client, { session_id: session })).payload as {
-      cache_stats: { hits: number; misses: number; rebuilds: number; evictions: number };
-    };
-    expect(Object.keys(stats.cache_stats).sort()).toEqual(["evictions", "hits", "misses", "rebuilds"]);
-    expect(stats.cache_stats.misses).toBe(1); // 只有首次真解析
-    expect(stats.cache_stats.hits).toBe(2);
-    expect(stats.cache_stats.rebuilds).toBe(0);
-    expect(stats.cache_stats.evictions).toBe(0);
+    const stats = mgr.parseCache.snapshot();
+    expect(Object.keys(stats).sort()).toEqual(["evictions", "hits", "misses", "rebuilds"]);
+    expect(stats.misses).toBe(1); // 只有首次真解析
+    expect(stats.hits).toBe(2);
+    expect(stats.rebuilds).toBe(0);
+    expect(stats.evictions).toBe(0);
   });
 
-  it("F6（裁定 2）：解析产物跨会话共享——第二个会话不重新解析，轨迹各算各的", async () => {
-    const { client } = await setup();
+  it("F6（裁定 2）：解析产物跨会话共享——第二个会话不重新解析", async () => {
+    // 观察窗：裁定 26 删 status 后改道进程级缓存的 snapshot（同一口径）
+    const mgr = new SessionManager({ configPath: join(TMP, "absent-config.json") });
+    const { client } = await setup(mgr);
     const a = await outline(client, BIG_DOC);
     await section(client, byTitle(outlineEntries(structureOf(a)), "数据管道"), {
       session_id: a.session_id,
@@ -699,18 +663,9 @@ describe("AC-2 会话状态与缓存失效", () => {
     const b = await outline(client, BIG_DOC); // 不带 session_id ⇒ 新会话
     expect(b.session_id).not.toBe(a.session_id);
 
-    const statsOf = async (sessionId: string) =>
-      ((await status(client, { session_id: sessionId })).payload as { cache_stats: { hits: number; misses: number } })
-        .cache_stats;
-    expect((await statsOf(b.session_id)).misses).toBe(1); // 全进程只解析过一次
-    expect((await statsOf(b.session_id)).hits).toBeGreaterThanOrEqual(1); // 第二个会话直接复用产物
-    // 会话只保留轨迹：新会话的已读清单不含旧会话读过的节
-    const docB = (
-      (await status(client, { session_id: b.session_id })).payload as {
-        documents: Array<{ read_history: string[] }>;
-      }
-    ).documents[0]!;
-    expect(docB.read_history).toEqual([]);
+    const stats = mgr.parseCache.snapshot();
+    expect(stats.misses).toBe(1); // 全进程只解析过一次
+    expect(stats.hits).toBeGreaterThanOrEqual(1); // 第二个会话直接复用产物
   });
 });
 
@@ -1023,14 +978,6 @@ describe("§3.1.5 跨工具文档解析三规则（裁定 10）", () => {
     expect(payload.total_hits).toBeGreaterThan(0);
     expect(payload.results).toContain("bm25:");
     expect(payload.results).toContain("# 共享标题 {1-");
-  });
-
-  it("status 不带 session_id → 回最近会话", async () => {
-    const { client } = await setup();
-    const opened = await outline(client, DUP_A);
-    const st = await status(client);
-    expect(st.session_id).toBe(opened.session_id);
-    expect((st.payload as { documents: unknown[] }).documents).toHaveLength(1);
   });
 });
 

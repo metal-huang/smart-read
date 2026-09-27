@@ -1,6 +1,6 @@
 /**
  * 会话状态管理（设计 §4.3 + M2.5 §7.2）：
- * - per session_id 一个 Session；会话内文档条目是**阅读轨迹**（LRU capacity=10），解析产物在进程级 ParseCache 里共享
+ * - per session_id 一个 Session；会话内文档条目登记本会话打开的文档（LRU capacity=10，焦点解析与失败清单要用），解析产物在进程级 ParseCache 里共享
  * - 会话 TTL 30 分钟 + 进程级会话数上限（F4，反模式 7 要求两者皆有），均惰性清扫，无后台定时器
  * - 传入未知的 session_id 不复活旧会话，新建并回报 reused=false（F1：调用方必须把它写成 notice）
  */
@@ -8,7 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { CONFIG } from "../config.js";
 import { AccessPolicy } from "../accessPolicy.js";
 import { ParseCache } from "./parseCache.js";
-import type { CacheStats, DocState, SectionHandle } from "../types.js";
+import type { DocState } from "../types.js";
 
 export class LRUCache<V> {
   private map = new Map<string, V>();
@@ -113,15 +113,6 @@ export class SessionManager {
     return session;
   }
 
-  /** PRD §3.1.4：status 不带 session_id 时回最近访问的会话（无会话则返回 undefined 由调用方兜） */
-  mostRecentSession(): Session | undefined {
-    let best: Session | undefined;
-    for (const [, session] of this.sessions) {
-      if (!best || session.lastAccess > best.lastAccess) best = session;
-    }
-    return best;
-  }
-
   getDoc(session: Session, documentId: string): DocState | undefined {
     return session.docs.get(documentId);
   }
@@ -130,22 +121,10 @@ export class SessionManager {
     session.docs.set(state.documentId, state);
   }
 
-  /** F2：文件改动后清退旧版本条目（否则白占 LRU 槽，且文档清单/status 出现同路径两条） */
+  /** F2：文件改动后清退旧版本条目（否则白占 LRU 槽，且文档清单出现同路径两条） */
   deleteDoc(session: Session, documentId: string): void {
     session.docs.delete(documentId);
     if (session.focusDocumentId === documentId) session.focusDocumentId = undefined;
-  }
-
-  /** F5：已读清单只留最近 N 条，超出即丢最旧并标注截断（防长会话无界增长）。
-   *  条目是可抄把手（裁定 25）：有序去重按行号区间判等——同一节的把手必然同区间 */
-  recordRead(doc: DocState, handle: SectionHandle): void {
-    if (!doc.readHistory.some((h) => h.line === handle.line && h.upto === handle.upto)) {
-      doc.readHistory.push(handle);
-    }
-    while (doc.readHistory.length > CONFIG.readHistoryLimit) {
-      doc.readHistory.shift();
-      doc.historyTruncated = true;
-    }
   }
 
   /** TTL 惰性清扫：每次请求入口调用，删除超时会话并顺带回收空闲的解析条目 */
@@ -175,10 +154,5 @@ export class SessionManager {
 
   get sessionCount(): number {
     return this.sessions.size;
-  }
-
-  /** F3：status 暴露的缓存指标（口径＝进程级解析缓存，见 IMPL F 组） */
-  cacheStats(): CacheStats {
-    return this.parseCache.snapshot();
   }
 }

@@ -37,8 +37,8 @@ function plainTitle(node: IndexedNode): string {
   return node.title.replace(/^#+\s*/, "");
 }
 
-/** 一节的可抄把手（裁定 25）：breadcrumb 与 status 的已读/焦点共用这一份——行号区间与目录尾注同源 */
-export function sectionHandle(node: IndexedNode): SectionHandle {
+/** 一节的可抄把手（裁定 25）：breadcrumb 三向共用这一份——行号区间与目录尾注同源 */
+function sectionHandle(node: IndexedNode): SectionHandle {
   return { line: node.lineRange[0], upto: node.lineRange[1], title: plainTitle(node) };
 }
 

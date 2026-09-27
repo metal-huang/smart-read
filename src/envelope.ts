@@ -100,11 +100,6 @@ export function unfoldHint(): string {
   return "深层已折叠：取目录里该行尾注 {起-止 …} 的两个行号，用 smart_read_section(line=<起始行>, upto=<结束行>, depth=1) 展开一层，或带 outline_from_line=<下一窗首行的起始行> 续读大纲";
 }
 
-/** 还不知道坐标时的用法提示（status 用）：两个值都从目录那一行上抄 */
-export function sectionUsageHint(): string {
-  return "smart_read_section(heading='<目录那一行的标题原文>', line=<尾注 {起-止} 的起始行>)";
-}
-
 export function searchHint(): string {
   return "smart_read_search(query='<关键词或问题>')";
 }
@@ -116,11 +111,8 @@ export function searchHint(): string {
 export function sectionLineHint(line: number): string {
   return `smart_read_section(line=${line})`;
 }
-export function statusHint(): string {
-  return "smart_read_status()";
-}
 
 /** outline 首次响应的 hint 必须包含"如何下钻"的示例（PRD §3.2） */
 export function outlineHints(sampleRange: [number, number]): string[] {
-  return [sectionHint(sampleRange), searchHint(), statusHint()];
+  return [sectionHint(sampleRange), searchHint()];
 }

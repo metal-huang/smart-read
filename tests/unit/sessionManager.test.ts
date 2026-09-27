@@ -1,6 +1,7 @@
 /**
  * SessionManager 单测：会话生成/复用（F1 必报 reused）、文档轨迹 LRU(10)、
- * 会话 TTL 惰性清扫、会话数上限（F4）、已读清单上限（F5）、document_id 生成。
+ * 会话 TTL 惰性清扫、会话数上限（F4）、document_id 生成。
+ *（已读清单 F5 与 cacheStats 观察窗随 status 工具一并删除——2026-09-27 裁定 26）
  */
 import { describe, expect, it } from "vitest";
 import { CONFIG } from "../../src/config.js";
@@ -35,8 +36,6 @@ function fakeDoc(i: number): DocState {
       weightBytes: 0,
       lastAccess: Date.now(),
     },
-    readHistory: [],
-    historyTruncated: false,
     lastAccess: Date.now(),
   };
 }
@@ -141,48 +140,11 @@ describe("F4：进程级会话数上限", () => {
   });
 });
 
-describe("F5：已读清单上限", () => {
-  it("超出 readHistoryLimit 丢最旧并标注截断（不再无界增长）", () => {
-    const mgr = new SessionManager();
-    const doc = fakeDoc(1);
-    for (let i = 0; i < CONFIG.readHistoryLimit + 10; i++) {
-      mgr.recordRead(doc, { line: i + 1, upto: i + 1, title: `节${i}` });
-    }
-    expect(doc.readHistory).toHaveLength(CONFIG.readHistoryLimit);
-    expect(doc.readHistory[doc.readHistory.length - 1]).toEqual({
-      line: CONFIG.readHistoryLimit + 10,
-      upto: CONFIG.readHistoryLimit + 10,
-      title: `节${CONFIG.readHistoryLimit + 9}`,
-    });
-    expect(doc.readHistory.some((h) => h.line === 1)).toBe(false); // 最旧的已丢
-    expect(doc.historyTruncated).toBe(true);
-  });
-
-  it("重复读同一节（同一行号区间）不增长、不标注截断（裁定 25：把手按 line+upto 去重）", () => {
-    const mgr = new SessionManager();
-    const doc = fakeDoc(1);
-    const handle = { line: 7, upto: 12, title: "甲" };
-    for (let i = 0; i < 5; i++) mgr.recordRead(doc, handle);
-    expect(doc.readHistory).toEqual([handle]);
-    expect(doc.historyTruncated).toBe(false);
-  });
-});
-
 describe("document_id 生成", () => {
   it("同输入同输出，不同输入不同输出", () => {
     expect(makeDocumentId("/a.md", 1, 100)).toBe(makeDocumentId("/a.md", 1, 100));
     expect(makeDocumentId("/a.md", 1, 100)).not.toBe(makeDocumentId("/a.md", 2, 100));
     expect(makeDocumentId("/a.md", 1, 100)).not.toBe(makeDocumentId("/b.md", 1, 100));
     expect(makeDocumentId("/a.md", 1, 100)).toMatch(/^[0-9a-f]{12}$/);
-  });
-});
-
-describe("F3：缓存计数", () => {
-  it("初值全 0 且 snapshot 是副本（外部改不动内部账）", () => {
-    const mgr = new SessionManager();
-    expect(mgr.cacheStats()).toEqual({ hits: 0, misses: 0, rebuilds: 0, evictions: 0 });
-    const snap = mgr.cacheStats();
-    snap.hits = 99;
-    expect(mgr.cacheStats().hits).toBe(0);
   });
 });

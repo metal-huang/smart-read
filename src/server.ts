@@ -1,18 +1,18 @@
 /**
  * MCP Server 组装（设计 §4、PRD §3.1 权威 schema）。
  *
- * 四个语义化工具各一份手写 JSON Schema + 一份 zod strict 校验（未知参数 → -32602，设计 §2.2）；
+ * 三个语义化工具各一份手写 JSON Schema + 一份 zod strict 校验（未知参数 → -32602，设计 §2.2）；
  * 禁止单工具 + action 枚举路由（AGENTS.md §2.1）。用 low-level Server 而非 McpServer.registerTool：
  * 后者内部 z.object() 默认静默剥离未知参数，无法实现严格拒绝（设计 §5.6）。
  */
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { handleOutline, handleSearch, handleSection, handleStatus } from "./router.js";
+import { handleOutline, handleSearch, handleSection } from "./router.js";
 import { SessionManager } from "./session/sessionManager.js";
 import { setMetricsSink } from "./metrics.js";
 import { createFileSink } from "./telemetry.js";
-import type { OutlineArgs, SearchArgs, SectionArgs, StatusArgs, ToolName } from "./types.js";
+import type { OutlineArgs, SearchArgs, SectionArgs, ToolName } from "./types.js";
 
 export const SERVER_INFO = { name: "smart-read-mcp", version: "0.1.0" } as const;
 
@@ -147,17 +147,6 @@ const TOOLS: Array<{
       })
       .strict(),
     handle: (args, sessions) => handleSearch(args as SearchArgs, sessions),
-  },
-  {
-    name: "smart_read_status",
-    description:
-      "返回当前阅读会话的状态：已读文档列表、各文档阅读进度（已读章节与焦点位置——均以 {line, upto, title} 可抄把手给出，可直接抄给 smart_read_section 续读）、缓存情况。用于 Agent 恢复上下文或盘点阅读轨迹。",
-    properties: {
-      session_id: { type: "string", description: "可选。不传则返回最近会话或提示无会话" },
-    },
-    required: [],
-    argsSchema: z.object({ session_id: z.string().optional() }).strict(),
-    handle: (args, sessions) => Promise.resolve(handleStatus(args as StatusArgs, sessions)),
   },
 ];
 
