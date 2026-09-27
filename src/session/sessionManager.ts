@@ -1,6 +1,6 @@
 /**
  * 会话状态管理（设计 §4.3 + M2.5 §7.2）：
- * - per session_id 一个 Session；会话内文档条目登记本会话打开的文档（LRU capacity=10，焦点解析与失败清单要用），解析产物在进程级 ParseCache 里共享
+ * - per session_id 一个 Session；会话内文档条目登记本会话打开的文档（LRU capacity=10，查无信封的文档清单要用），解析产物在进程级 ParseCache 里共享
  * - 会话 TTL 30 分钟 + 进程级会话数上限（F4，反模式 7 要求两者皆有），均惰性清扫，无后台定时器
  * - 传入未知的 session_id 不复活旧会话，新建并回报 reused=false（F1：调用方必须把它写成 notice）
  */
@@ -59,8 +59,6 @@ export interface Session {
   lastAccess: number;
   /** 会话内文档条目（轨迹），LRU 上限 = perSessionDocLimit */
   docs: LRUCache<DocState>;
-  /** §3.1.5 规则 2：不带 path 的 section/search 在此文档内解析 */
-  focusDocumentId?: string;
 }
 
 export function newSessionId(): string {
@@ -124,7 +122,6 @@ export class SessionManager {
   /** F2：文件改动后清退旧版本条目（否则白占 LRU 槽，且文档清单出现同路径两条） */
   deleteDoc(session: Session, documentId: string): void {
     session.docs.delete(documentId);
-    if (session.focusDocumentId === documentId) session.focusDocumentId = undefined;
   }
 
   /** TTL 惰性清扫：每次请求入口调用，删除超时会话并顺带回收空闲的解析条目 */

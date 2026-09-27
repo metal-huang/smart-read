@@ -58,7 +58,7 @@ const TOOLS: Array<{
   {
     name: "smart_read_section",
     description:
-      "读取大纲某一节的内容，入参照抄目录那一行即可：那一行的标题文本，和行尾注 {起-止 子节数 规模} 里的行号。标题与行号至少给一个；两个都给时以标题定位、行号当核对——文件改过时标题的位置会漂，此时照读并在 notices 里告诉你它现在在哪几行，由你决定是否重取大纲。注意目录那一行不含文档坐标：同一会话内照抄即可（读的是当前焦点文档），换文档或新会话请带 path。行号落在首标题前的散行区（含 frontmatter 名片）时直接返回该区域整体原文——它不是章节，此时 section_id 与 section_path 为 null。depth 控制展开子节层级（0=只给本节正文，1/2=连子节一起给，受总预算约束）；内容超预算按文档顺序截断并提供 content_offset 续读；响应自带 breadcrumb（父节与前后兄弟节的可抄把手 {line, upto, title}，照抄进本工具即可接着读）与续读提示；读完叶子节时下一步提示指向文档顺序上的下一节。",
+      "读取大纲某一节的内容，入参照抄目录那一行即可：那一行的标题文本，和行尾注 {起-止 子节数 规模} 里的行号。标题与行号至少给一个；两个都给时以标题定位、行号当核对——文件改过时标题的位置会漂，此时照读并在 notices 里告诉你它现在在哪几行，由你决定是否重取大纲。注意目录那一行不含文档坐标，所以 path 必填：这次读的是哪份文档由它锚定。行号落在首标题前的散行区（含 frontmatter 名片）时直接返回该区域整体原文——它不是章节，此时 section_id 与 section_path 为 null。depth 控制展开子节层级（0=只给本节正文，1/2=连子节一起给，受总预算约束）；内容超预算按文档顺序截断并提供 content_offset 续读；响应自带 breadcrumb（父节与前后兄弟节的可抄把手 {line, upto, title}，配同一路径照抄进本工具即可接着读）与续读提示；读完叶子节时下一步提示指向文档顺序上的下一节。",
     properties: {
       heading: {
         type: "string",
@@ -92,12 +92,11 @@ const TOOLS: Array<{
       },
       path: {
         type: "string",
-        description:
-          "可选。跨文档锚定：显式指定所属文档并将其设为会话焦点；不传则在当前焦点文档内解析（见 PRD §3.1.5）",
+        description: "必填。目标 Markdown 文件路径：目录那一行不含文档坐标，读的哪份文档由它锚定",
       },
       ...sessionIdProp,
     },
-    required: [],
+    required: ["path"],
     argsSchema: z
       .object({
         heading: z.string().min(1, "heading 不能为空（抄目录那一行的标题文本，或改用 line）").optional(),
@@ -106,7 +105,7 @@ const TOOLS: Array<{
         document_id: z.string().min(1, "document_id 不能为空").optional(),
         depth: z.number().int().min(0).max(6).optional(),
         content_offset: z.number().int().min(0).optional(),
-        path: z.string().optional(),
+        path: z.string().min(1, "path 不能为空"),
         session_id: z.string().optional(),
       })
       .strict()
@@ -118,12 +117,12 @@ const TOOLS: Array<{
   {
     name: "smart_read_search",
     description:
-      "在文档内做结构感知搜索（对标 Grep 的定位工具）：关键词/自然语言均可，返回 grep 式命中清单——一行一条 `行号 方式: 原文`、按相关度降序，每条命中的所属节以锚点（`## 标题 {起-止}`）在节变化处标出；命中行号本身就是合法把手，抄给 smart_read_section(line=<命中行>) 即可下钻精读（首标题前的散行命中下钻时返回该区域整体原文）。词法三层检索（BM25 + CJK bigram + 英文拼写编辑距离兜底；CJK 词不做模糊扩展，零命中即如实给空），零网络；同义改写召回由 v2 本地语义模型提供。默认搜索范围是会话当前焦点文档，跨文档搜索 v1 不提供。",
+      "在文档内做结构感知搜索（对标 Grep 的定位工具）：关键词/自然语言均可，返回 grep 式命中清单——一行一条 `行号 方式: 原文`、按相关度降序，每条命中的所属节以锚点（`## 标题 {起-止}`）在节变化处标出；命中行号本身就是合法把手，配同一 path 抄给 smart_read_section(line=<命中行>) 即可下钻精读（首标题前的散行命中下钻时返回该区域整体原文）。词法三层检索（BM25 + CJK bigram + 英文拼写编辑距离兜底；CJK 词不做模糊扩展，零命中即如实给空），零网络；同义改写召回由 v2 本地语义模型提供。搜索范围就是 path 指定的这一份文档，跨文档搜索 v1 不提供。",
     properties: {
       query: { type: "string", maxLength: 1000, description: "关键词或自然语言问题（最长 1000 字符）" },
       path: {
         type: "string",
-        description: "可选。指定则搜索该文档（并设为会话焦点）；不传则搜索当前焦点文档（见 PRD §3.1.5）",
+        description: "必填。目标 Markdown 文件路径，搜索在该文档内进行",
       },
       limit: {
         type: "integer",
@@ -136,11 +135,11 @@ const TOOLS: Array<{
       },
       session_id: { type: "string", description: "可选，用于延续会话状态" },
     },
-    required: ["query"],
+    required: ["query", "path"],
     argsSchema: z
       .object({
         query: z.string().min(1, "query 不能为空").max(1000, "query 最长 1000 字符"),
-        path: z.string().optional(),
+        path: z.string().min(1, "path 不能为空"),
         limit: z.number().int().min(1, "limit 至少是 1").optional(),
         context: z.number().int().min(0, "context 不能为负").optional(),
         session_id: z.string().optional(),

@@ -16,7 +16,7 @@ export interface OutlineArgs {
   session_id?: string;
 }
 
-/** smart_read_section 入参（PRD §3.1.2；path 缺省时解析于会话焦点文档，见 §3.1.5） */
+/** smart_read_section 入参（PRD §3.1.2；path 必填——2026-09-28 裁定 28，焦点机制退役） */
 export interface SectionArgs {
   /**
    * 入口把手之一（裁定 24）：目录那一行的标题文本，原样抄。按前缀匹配——
@@ -38,14 +38,16 @@ export interface SectionArgs {
   document_id?: string;
   depth?: number;
   content_offset?: number;
-  path?: string;
+  /** 必填（裁定 28）：目录那一行不含文档坐标，读的哪份文档由它锚定 */
+  path: string;
   session_id?: string;
 }
 
 /** smart_read_search 入参（PRD §3.1.3，M4 交付） */
 export interface SearchArgs {
   query: string;
-  path?: string;
+  /** 必填（裁定 28）：搜索范围就是这一份文档 */
+  path: string;
   /** 最大返回条数（裁定 1：默认与上限都是 100，超出按 100 计；与 40 KB 字节闸先到先停） */
   limit?: number;
   /** 每条命中前后各带 N 行上下文（裁定 2：grep 的 :/- 惯例，默认 0 只给命中行） */
@@ -214,7 +216,7 @@ export interface SectionHandle {
   title: string;
 }
 
-/** 会话内的文档条目：登记本会话打开的文档（焦点解析与失败清单要用），解析产物指向共享 ParsedDoc（裁定 2） */
+/** 会话内的文档条目：登记本会话打开的文档（查无信封的文档清单要用），解析产物指向共享 ParsedDoc（裁定 2） */
 export interface DocState {
   documentId: string;
   parsed: ParsedDoc;

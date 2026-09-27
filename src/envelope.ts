@@ -75,16 +75,16 @@ export function outlineHint(path: string): string {
 }
 
 /**
- * 入口把手是目录那一行（裁定 24）：hint 里的每个值都必须能在目录行上原样抄到，
- * 所以只给行号范围（尾注自带），不再要求调用方去上一次响应里找版本凭证。
+ * 入口把手是目录那一行（裁定 24），path 必填（2026-09-28 裁定 28）：hint 里的每个值都必须让
+ * 调用能直接成功——行号范围照抄该行尾注，path 就是正在读的这份文档（路径经 q() JSON 转义）。
  */
-export function sectionHint(range: [number, number], depth = 0): string {
-  return `smart_read_section(line=${range[0]}, upto=${range[1]}, depth=${depth})`;
+export function sectionHint(path: string, range: [number, number], depth = 0): string {
+  return `smart_read_section(line=${range[0]}, upto=${range[1]}, depth=${depth}, path=${q(path)})`;
 }
 
 /** truncated 时的续读示例（PRD §3.2：截断必须含 content_offset 续读示例） */
-export function sectionOffsetHint(range: [number, number], offset: number): string {
-  return `smart_read_section(line=${range[0]}, upto=${range[1]}, content_offset=${offset})`;
+export function sectionOffsetHint(path: string, range: [number, number], offset: number): string {
+  return `smart_read_section(line=${range[0]}, upto=${range[1]}, content_offset=${offset}, path=${q(path)})`;
 }
 
 /**
@@ -95,24 +95,29 @@ export function outlineFromLineHint(path: string, fromLine: number): string {
   return `smart_read_outline(path=${q(path)}, outline_from_line=${fromLine})`;
 }
 
-/** 折叠可逆是裁定 3 接受误折叠风险的前提，必须把展开路径显式告诉 Agent */
-export function unfoldHint(): string {
-  return "深层已折叠：取目录里该行尾注 {起-止 …} 的两个行号，用 smart_read_section(line=<起始行>, upto=<结束行>, depth=1) 展开一层，或带 outline_from_line=<下一窗首行的起始行> 续读大纲";
+/** 折叠可逆是裁定 3 接受误折叠风险的前提，必须把展开路径显式告诉 Agent（path 必填后一并写实） */
+export function unfoldHint(path: string): string {
+  return `深层已折叠：取目录里该行尾注 {起-止 …} 的两个行号，用 smart_read_section(line=<起始行>, upto=<结束行>, depth=1, path=${q(path)}) 展开一层，或带 outline_from_line=<下一窗首行的起始行> 续读大纲`;
 }
 
-export function searchHint(): string {
-  return "smart_read_search(query='<关键词或问题>')";
+export function searchHint(path: string): string {
+  return `smart_read_search(query='<关键词或问题>', path=${q(path)})`;
+}
+
+/** 查无信封里的重试示例：坐标在 mode_reason 里给好了（`line=N, upto=M`），path 一并写实 */
+export function sectionRetryHint(path: string): string {
+  return `smart_read_section(line=<mode_reason 里的可抄坐标>, path=${q(path)})`;
 }
 
 /**
  * search 命中后的下钻示例（批 B 裁定 2：命中行号本身就是合法把手）。
  * 行号落在哪一节就被哪一节吸收（裁定 24 证据 A），一次调用同时拿回正文与全局位置。
  */
-export function sectionLineHint(line: number): string {
-  return `smart_read_section(line=${line})`;
+export function sectionLineHint(path: string, line: number): string {
+  return `smart_read_section(line=${line}, path=${q(path)})`;
 }
 
 /** outline 首次响应的 hint 必须包含"如何下钻"的示例（PRD §3.2） */
-export function outlineHints(sampleRange: [number, number]): string[] {
-  return [sectionHint(sampleRange), searchHint()];
+export function outlineHints(path: string, sampleRange: [number, number]): string[] {
+  return [sectionHint(path, sampleRange), searchHint(path)];
 }

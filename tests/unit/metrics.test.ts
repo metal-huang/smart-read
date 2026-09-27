@@ -28,7 +28,12 @@ describe("metrics 钩子", () => {
     // 裁定 24 之后把手是目录那一行；这里仍走行号腿（单把手写法之一），document_id 只是可选对账字段
     const entries = outlineEntries((opened.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure);
     const rs = await handleSection(
-      { line: entries[0].line_range[0], document_id: opened.document_id!, session_id: opened.session_id },
+      {
+        line: entries[0].line_range[0],
+        document_id: opened.document_id!,
+        path: STRUCTURED,
+        session_id: opened.session_id,
+      },
       sessions,
     );
 

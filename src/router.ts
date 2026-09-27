@@ -2,7 +2,8 @@
  * 三个语义化工具的 handler（PRD §3.1、DESIGN M2.5 §11 第 0 步；AGENTS.md §2.1 禁止单工具 + action 路由）。
  *
  * 跨工具文档解析走 PRD §3.1.5 三规则：section_id 唯一性是 (文档, section_id) 二元组；
- * 带 path 锚定并置焦点，不带则在焦点文档内解析；解析失败回 in-band 信封 + 会话内文档清单。
+ * path 必填、恒为 path 锚定（2026-09-28 裁定 28，"会话焦点文档"机制整体退役）；
+ * 解析失败回 in-band 信封 + 会话内文档清单。
  * 错误策略：业务失败走 in-band 信封，不向协议层抛业务异常。
  */
 import { readFile, stat } from "node:fs/promises";
@@ -19,6 +20,7 @@ import {
   sectionHint,
   sectionLineHint,
   sectionOffsetHint,
+  sectionRetryHint,
   unfoldHint,
   type EnvelopeInput,
 } from "./envelope.js";
@@ -103,7 +105,7 @@ function staleSessionNotice(requested: string | undefined, session: Session): st
 
 /**
  * F1：任何出口都补上"会话未复用"说明。业务失败信封更要带——Agent 拿旧 id 重试时，
- * 若只看到"会话尚无焦点文档"而不知道会话被换过，会一直往新会话上要旧状态。
+ * 若只看到失败原因而不知道会话被换过，会一直往新会话上要旧状态。
  * token_estimate 只按 payload 计量（§3.2-3），事后追加 notices 不影响该数字。
  */
 function withSessionNotice(envelope: Envelope, notice: string | undefined): Envelope {
@@ -111,12 +113,12 @@ function withSessionNotice(envelope: Envelope, notice: string | undefined): Enve
   return { ...envelope, notices: [...(envelope.notices ?? []), notice] };
 }
 
-/** §3.1.5 规则 3：焦点缺失 / 坐标查无 → 列会话内文档清单供带 path 重试 */
+/** §3.1.5 规则 3（裁定 28 后只剩"坐标查无"一支）：列会话内文档清单供带 path 重试 */
 function unresolvedFailure(
   tool: "smart_read_section" | "smart_read_search",
   session: Session,
   reason: string,
-  opts: { requested?: string; documentId?: string; focusPath?: string } = {},
+  opts: { requested?: string; documentId?: string; path?: string } = {},
 ): Envelope {
   const documents: DocListing[] = [];
   const keys = Array.from(session.docs.keys());
@@ -124,13 +126,10 @@ function unresolvedFailure(
     const doc = session.docs.get(key);
     if (doc) documents.push({ path: doc.parsed.absPath, title: doc.parsed.title, document_id: doc.documentId });
   }
-  const hintPath = opts.focusPath ?? documents[0]?.path ?? "<markdown 文件路径>";
+  const hintPath = opts.path ?? documents[0]?.path ?? "<markdown 文件路径>";
   const hints =
     documents.length > 0
-      ? [
-          outlineHint(hintPath),
-          `smart_read_${tool === "smart_read_search" ? "search" : "section"}(..., path='<上列某文档>')`,
-        ]
+      ? [outlineHint(hintPath), tool === "smart_read_search" ? searchHint(hintPath) : sectionRetryHint(hintPath)]
       : [outlineHint(hintPath)];
   return makeEnvelope({
     tool,
@@ -316,41 +315,7 @@ async function loadDocByPath(
   doc.parsed = parsed; // 轨迹指向缓存里的那一份，同版本全进程只存一个解析产物
   doc.lastAccess = Date.now();
   sessions.putDoc(session, doc);
-  session.focusDocumentId = documentId;
   return { ok: true, doc, changed, cacheHit, parseMs };
-}
-
-/**
- * §3.1.5 规则 2：带 path 锚定该文档；不带 path 在焦点文档内解析。
- * 焦点文档条目仍在会话内 ⇒ 按其 absPath 走同一装载路径，文件改动/缓存重建对 Agent 透明。
- */
-async function resolveTarget(
-  tool: "smart_read_section" | "smart_read_search",
-  args: { path?: string; session_id?: string },
-  session: Session,
-  sessions: SessionManager,
-): Promise<Loaded> {
-  if (args.path !== undefined) return loadDocByPath(session, sessions, args.path, tool);
-
-  const focusId = session.focusDocumentId;
-  const focus = focusId === undefined ? undefined : session.docs.get(focusId);
-  if (!focus) {
-    return {
-      ok: false,
-      envelope: unresolvedFailure(
-        tool,
-        session,
-        "会话尚无焦点文档，请先调用 smart_read_outline 打开文档，或本次请求带上 path",
-      ),
-    };
-  }
-  const loaded = await loadDocByPath(session, sessions, focus.parsed.absPath, tool);
-  if (loaded.ok) return loaded;
-  // 焦点文档已不可访问（被删/被移）：仍按 §3.1.5 规则 3 回文档清单语义
-  return {
-    ok: false,
-    envelope: unresolvedFailure(tool, session, `焦点文档当前不可访问：${focus.parsed.absPath}`),
-  };
 }
 
 /**
@@ -491,8 +456,10 @@ function outlineEnvelope({
   if (window.truncated && window.next_outline_from_line !== null) {
     hints.push(outlineFromLineHint(p.absPath, window.next_outline_from_line));
   }
-  hints.push(...(window.entries.length > 0 ? outlineHints(window.entries[0].line_range) : [searchHint()]));
-  if (rendered.presentation.folded_below_level !== null) hints.push(unfoldHint());
+  hints.push(
+    ...(window.entries.length > 0 ? outlineHints(p.absPath, window.entries[0].line_range) : [searchHint(p.absPath)]),
+  );
+  if (rendered.presentation.folded_below_level !== null) hints.push(unfoldHint(p.absPath));
 
   const notices: string[] = [];
   if (changed) notices.push("文件已被修改，结构已重新解析");
@@ -797,7 +764,7 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
   sessions.sweep();
   const { session } = sessions.getOrCreate(args.session_id);
   const staleSession = staleSessionNotice(args.session_id, session);
-  const loaded = await resolveTarget("smart_read_section", args, session, sessions);
+  const loaded = await loadDocByPath(session, sessions, args.path, "smart_read_section");
   if (!loaded.ok) return withSessionNotice(loaded.envelope, staleSession);
   const { doc, changed, cacheHit, parseMs } = loaded;
   const p = doc.parsed;
@@ -820,7 +787,7 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
       `第 ${args.line} 行落在首标题前的散行区（frontmatter 名片与无属主行），不属于任何章节——已返回该区域整体（第 1-${preambleEnd} 行）`,
     );
     const firstRoot = p.roots[0]!;
-    doc.lastAccess = Date.now(); // 不动焦点：它不是章节
+    doc.lastAccess = Date.now();
     return withSessionNotice(
       makeEnvelope({
         tool: "smart_read_section",
@@ -830,8 +797,8 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
         modeReason: p.modeReason,
         payload,
         nextActionsHint: payload.truncated
-          ? [sectionOffsetHint(payload.line_range, payload.next_content_offset ?? 0)]
-          : [sectionHint(firstRoot.lineRange), searchHint()],
+          ? [sectionOffsetHint(p.absPath, payload.line_range, payload.next_content_offset ?? 0)]
+          : [sectionHint(p.absPath, firstRoot.lineRange), searchHint(p.absPath)],
         notices: [...(changed ? ["文件已被修改，结构已重新解析"] : []), ...notices],
         truncated: payload.truncated,
         cacheHit,
@@ -850,7 +817,7 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
       unresolvedFailure("smart_read_section", session, located.miss, {
         requested: args.heading ?? String(args.line ?? ""),
         documentId: doc.documentId,
-        focusPath: p.absPath,
+        path: p.absPath,
       }),
       staleSession,
     );
@@ -864,14 +831,14 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
 
   let hints: string[];
   if (payload.truncated && payload.next_content_offset !== null) {
-    hints = [sectionOffsetHint(node.lineRange, payload.next_content_offset), searchHint()];
+    hints = [sectionOffsetHint(p.absPath, node.lineRange, payload.next_content_offset), searchHint(p.absPath)];
   } else if (node.children.length > 0) {
-    hints = [sectionHint(node.children[0].lineRange), searchHint()];
+    hints = [sectionHint(p.absPath, node.children[0].lineRange), searchHint(p.absPath)];
   } else {
     // 裁定 25：读完叶子节的下一步是文档顺序上的下一节（前序扁平序列的下一个节点）；
     // 已是全文最后一节时回退 search——原来一律指 status，而 status 给不出"接下来读哪"
     const nxt = nextInDocOrder(p.roots, node);
-    hints = nxt ? [sectionHint(nxt.lineRange)] : [searchHint()];
+    hints = nxt ? [sectionHint(p.absPath, nxt.lineRange)] : [searchHint(p.absPath)];
   }
 
   // 漂移不拒读（裁定 24）：正文照给，偏移与新坐标写在 notices 里，重不重取大纲由调用方判
@@ -901,7 +868,7 @@ export async function handleSearch(args: SearchArgs, sessions: SessionManager): 
   sessions.sweep();
   const { session } = sessions.getOrCreate(args.session_id);
   const staleSession = staleSessionNotice(args.session_id, session);
-  const loaded = await resolveTarget("smart_read_search", args, session, sessions);
+  const loaded = await loadDocByPath(session, sessions, args.path, "smart_read_search");
   if (!loaded.ok) return withSessionNotice(loaded.envelope, staleSession);
   const { doc, changed, cacheHit, parseMs } = loaded;
   const p = doc.parsed;
@@ -929,8 +896,8 @@ export async function handleSearch(args: SearchArgs, sessions: SessionManager): 
       hints.push(outlineHint(p.absPath));
     } else {
       // hint 恒指首个命中：散行区命中同样可下钻（2026-09-27 裁定①——section 直接返回该区域原文）
-      hints.push(sectionLineHint(hits[0].line));
-      if (formatted.truncated) hints.push(searchHint());
+      hints.push(sectionLineHint(p.absPath, hits[0].line));
+      if (formatted.truncated) hints.push(searchHint(p.absPath));
     }
     const notices: string[] = [];
     if (changed) notices.push("文件已被修改，结构已重新解析");

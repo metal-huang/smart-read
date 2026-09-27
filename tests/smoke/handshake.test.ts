@@ -65,9 +65,9 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     // 裁定 22⑤：续读游标改名换语义——就是源文件行号，从 1 数
     expect(propsOf("smart_read_outline")).toEqual(["path", "outline_from_line", "session_id"]);
 
-    // 裁定 24：入口把手是目录那一行本身，没有任何字段是硬必填的
-    //（"heading 与 line 至少给一个"是跨字段规则，走 refine 而不是 required 列表）
-    expect(requiredOf("smart_read_section")).toEqual([]);
+    // 裁定 24：入口把手是目录那一行本身（"heading 与 line 至少给一个"是跨字段规则，走 refine 而不是
+    // required 列表）；2026-09-28 裁定 28：path 提为必填——焦点机制退役，缺 path 走 -32602 而非信封
+    expect(requiredOf("smart_read_section")).toEqual(["path"]);
     expect(propsOf("smart_read_section")).toEqual(
       expect.arrayContaining([
         "heading",
@@ -82,7 +82,8 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     );
     expect(propsOf("smart_read_section")).not.toContain("section_id");
 
-    expect(requiredOf("smart_read_search")).toEqual(["query"]);
+    // 裁定 28：search 的 path 同样必填（搜索范围就是 path 指定的这一份文档）
+    expect(requiredOf("smart_read_search")).toEqual(["query", "path"]);
     // 批 B 裁定 1/2：limit 控制条数闸（默认/上限 100），context 给 grep 式前后文（默认 0）
     expect(propsOf("smart_read_search")).toEqual(["query", "path", "limit", "context", "session_id"]);
   });
@@ -125,12 +126,27 @@ describe("S4 用法错误 → -32602（各工具按动作必填）", () => {
 
   it("section 既不给标题也不给行号 → -32602（裁定 24：两者至少给一个）", async () => {
     const { client } = await setup();
-    const none = await expectProtocolError(client, "smart_read_section", { depth: 1 }, -32602);
+    const none = await expectProtocolError(client, "smart_read_section", { path: STRUCTURED, depth: 1 }, -32602);
     expect(none.message).toContain("heading");
     expect(none.message).toContain("line");
     // 只剩可选字段的两种单把手调用都不该再被拒（旧契约下缺 document_id 一律 -32602）
-    await expect(client.callTool({ name: "smart_read_section", arguments: { line: 3 } })).resolves.toBeTruthy();
-    await expect(client.callTool({ name: "smart_read_section", arguments: { heading: "任何" } })).resolves.toBeTruthy();
+    await expect(
+      client.callTool({ name: "smart_read_section", arguments: { line: 3, path: STRUCTURED } }),
+    ).resolves.toBeTruthy();
+    await expect(
+      client.callTool({ name: "smart_read_section", arguments: { heading: "任何", path: STRUCTURED } }),
+    ).resolves.toBeTruthy();
+  });
+
+  it("section/search 缺 path → -32602 用法错误，不是信封（2026-09-28 裁定 28：path 必填、焦点机制退役）", async () => {
+    const { client } = await setup();
+    const sec = await expectProtocolError(client, "smart_read_section", { line: 3 }, -32602);
+    expect(sec.message).toContain("path");
+    const sea = await expectProtocolError(client, "smart_read_search", { query: "架构" }, -32602);
+    expect(sea.message).toContain("path");
+    // 带上 path 的同一调用立即恢复为正常信封——它死在参数校验层，不死于业务层
+    const ok = await callTool(client, "smart_read_section", { line: 3, path: STRUCTURED });
+    expect(ok.mode).toBe("structured");
   });
 
   it("search 缺 query → -32602", async () => {
@@ -196,10 +212,12 @@ describe("S5/S6 outline 冒烟与会话复用", () => {
     expect(typeof envelope.token_estimate).toBe("number");
     expect(envelope.document_id).toBeTruthy();
     const hints = envelope.next_actions_hint ?? [];
-    // 裁定 24：下钻 hint 只准出现目录那一行上抄得到的值（行号范围），不再夹版本凭证
+    // 裁定 24：下钻 hint 只准出现目录那一行上抄得到的值（行号范围），不再夹版本凭证；
+    // 裁定 28：path 必填，hint 里带写实的 path
     const drill = hints.find((h) => h.startsWith("smart_read_section(line="));
     expect(drill).toBeTruthy();
-    expect(drill!).toMatch(/^smart_read_section\(line=\d+, upto=\d+, depth=0\)$/);
+    expect(drill!).toMatch(/^smart_read_section\(line=\d+, upto=\d+, depth=0, path=".+"\)$/);
+    expect(drill!).toContain(`path=${JSON.stringify(STRUCTURED)}`);
     expect(drill!).not.toContain("document_id");
     // PRD §3.2：hint 必须是可被 Agent 直接调用的真工具名，不得残留旧 action 名
     expect(hints.some((h) => /\bread_section\(/.test(h))).toBe(false);

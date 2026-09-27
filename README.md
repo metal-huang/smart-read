@@ -72,8 +72,8 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
       "metrics": { "heading_density": 1.24, "avg_paragraph_tokens": 867, "lexical_cohesion": 0.111, "top_term_dispersion": 0.53 } }
   },
   "next_actions_hint": [
-    "smart_read_section(line=1, upto=410, depth=0)",   // 两个数都来自目录第一行的尾注，照抄即用
-    "smart_read_search(query='<关键词或问题>')"   // 在文档内定位关键词，见第 3 步
+    "smart_read_section(line=1, upto=410, depth=0, path=\"<repo>/docs/....md\")",   // 行号来自目录第一行的尾注，path 必填（裁定 28），照抄即用
+    "smart_read_search(query='<关键词或问题>', path=\"<repo>/docs/....md\")"   // 在文档内定位关键词，见第 3 步
   ]
 }
 ```
@@ -92,7 +92,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 - 标题**不美化**：闭合井号 `## 标题 ##`、多余空格、行内标记一律原样保留，setext 标题（下面压 `====` 那种）就没有井号——因为"这一行逐字等于源文件那一行"比好看值钱。唯一的例外是**超长标题**：超过 2000 字符只留前 2000，并加 `...(超 2000 字符已截)`。
 - 层级看井号，我们**不按深度补写**；`{}` 从**行尾往前**剥，所以标题里自己写成一串 `{5-24 4 2.6k}` 也能完整还原。
 
-**2）取那一节的正文：**`smart_read_section({ line: 11, upto: 22 })`——或者只把标题抄回来 `smart_read_section({ heading: "### 1.1 要解决的问题" })`，标题与行号至少给一个，两个都给时以标题定位、行号当核对。**唯一要从这里学一句的是**：目录那一行里不含文档坐标，所以同一会话内照抄就行，**换了文档或新起会话得补 `path`**。
+**2）取那一节的正文：**`smart_read_section({ path: "docs/prd/....md", line: 11, upto: 22 })`——或者只把标题抄回来 `smart_read_section({ path: "docs/prd/....md", heading: "### 1.1 要解决的问题" })`，标题与行号至少给一个，两个都给时以标题定位、行号当核对。**唯一要从这里学一句的是**：目录那一行里不含文档坐标，所以 **`path` 必填**（2026-09-28 裁定 28）——它就是这次读哪份文档的锚。
 
 返回 `content`（含标题行原文）、`section_id`、`line_range`、`breadcrumb`（父/前/后 + 同级总数）、`children`。正文超过 3000 token 就切在段落边界并给 `next_content_offset`，回传即续读——**绝不会截了就算**。
 
@@ -104,7 +104,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 
 要不要重取整份大纲由你判断——多数时候不必，因为你要读的那一节已经到手了。同名节有两处且你只给了标题，则不猜，回候选清单让你补行号。
 
-**3）在文档里定位一个词：**`smart_read_search({ query: "反向 RAG", limit: 3 })`——search 的职责是**定位**不是阅读：返回 grep 式命中清单，一行一条 `行号 方式: 原文`、按相关度降序，所属节变化处印一行锚点（`## 标题 {起-止}`）。真实响应（2026-09-26 同一份 PRD 现跑）：
+**3）在文档里定位一个词：**`smart_read_search({ path: "docs/prd/....md", query: "反向 RAG", limit: 3 })`——search 的职责是**定位**不是阅读：返回 grep 式命中清单，一行一条 `行号 方式: 原文`、按相关度降序，所属节变化处印一行锚点（`## 标题 {起-止}`）。真实响应（2026-09-26 同一份 PRD 现跑）：
 
 ```jsonc
 {
@@ -115,12 +115,12 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
     "total_hits": 8, "shown_hits": 3, "truncated": true,   // limit=3 之外的 5 条不印，总数如实报
     "results": "### 1.2 产品定位：反向 RAG {23-41}\n23 bm25: ### 1.2 产品定位：反向 RAG\n25 bm25: RAG 与 SmartRead 是同一问题的两种相反时序——...\n27 bm25: - **RAG 在写入时切**：..."
   },
-  "next_actions_hint": ["smart_read_section(line=23)", "smart_read_search(query='<关键词或问题>')"],
+  "next_actions_hint": ["smart_read_section(line=23, path=\"<repo>/docs/....md\")", "smart_read_search(query='<关键词或问题>', path=\"<repo>/docs/....md\")"],
   "notices": ["Refine query for more specific results"]
 }
 ```
 
-词法三层：先 BM25（中文按 bigram 切），全文档零命中再用编辑距离兜底（**仅英文拼写变体**——中文的编辑距离邻域是"另一个词"不是变体，CJK 词零命中就如实给空），命中行的 `方式` 列标 `bm25`/`fuzzy`、两层不混合。命中行号本身就是把手——`smart_read_section(line=23)` 一次调用拿回那节正文与全局位置（面包屑、行区间）。默认只给命中行，要看前后文传 `context=N`（每条前后各 N 行，上限 50）；`limit` 上限 100、只往下调，与整次响应 40 KB 双闸先到先停。查无命中给空清单加换词建议，不报错；首标题前的散行（含 frontmatter 名片）不印锚点，但命中行号照样能下钻——section 直接返回该区域整体原文（它不是章节，`section_id` 为 null）。
+词法三层：先 BM25（中文按 bigram 切），全文档零命中再用编辑距离兜底（**仅英文拼写变体**——中文的编辑距离邻域是"另一个词"不是变体，CJK 词零命中就如实给空），命中行的 `方式` 列标 `bm25`/`fuzzy`、两层不混合。命中行号本身就是把手——`smart_read_section(path, line=23)` 一次调用拿回那节正文与全局位置（面包屑、行区间）。默认只给命中行，要看前后文传 `context=N`（每条前后各 N 行，上限 50）；`limit` 上限 100、只往下调，与整次响应 40 KB 双闸先到先停。查无命中给空清单加换词建议，不报错；首标题前的散行（含 frontmatter 名片）不印锚点，但命中行号照样能下钻——section 直接返回该区域整体原文（它不是章节，`section_id` 为 null）。
 
 **4）没有结构的文档也照样给地图**（`mode` 换成 `degraded_summary`，原因写在 `mode_reason`）：
 
@@ -143,8 +143,8 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 | 工具 | 必填 | 可选 | 干什么 |
 | :--- | :--- | :--- | :--- |
 | `smart_read_outline` | `path` | `session_id`、`outline_from_line` | 打开/刷新文档，给目录、元信息、结构质量建议。**任何文件的第一次调用都走它。** |
-| `smart_read_section` | `heading` 与 `line` 至少一个 | `session_id`、`path`、`upto`、`document_id`、`depth`、`content_offset` | 取那一节；`depth=1/2` 连子节一起给（受 8000 token 总预算约束）。坐标漂移时照读并在 `notices` 报新坐标 |
-| `smart_read_search` | `query`（≤1000 码位） | `session_id`、`path`、`limit`、`context` | 文档内定位关键词：BM25 + CJK bigram + 编辑距离兜底（仅英文拼写变体），grep 式命中清单按相关度降序、带章节锚点；命中行号可直接 `section(line=...)` 下钻。默认搜当前焦点文档 |
+| `smart_read_section` | `path`；`heading` 与 `line` 至少一个 | `session_id`、`upto`、`document_id`、`depth`、`content_offset` | 取那一节；`depth=1/2` 连子节一起给（受 8000 token 总预算约束）。坐标漂移时照读并在 `notices` 报新坐标 |
+| `smart_read_search` | `path`、`query`（≤1000 码位） | `session_id`、`limit`、`context` | 文档内定位关键词：BM25 + CJK bigram + 编辑距离兜底（仅英文拼写变体），grep 式命中清单按相关度降序、带章节锚点；命中行号可直接 `section(path, line=...)` 下钻。搜索范围就是 `path` 指定的这一份 |
 
 三条一定要记住的语义：
 

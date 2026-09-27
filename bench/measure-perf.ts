@@ -6,8 +6,8 @@
  * 语料缺失时先跑：npm run bench:gen
  *
  * 入口经裁定 9 迁到四个语义化 handler（原单入口 handleSmartRead 已删除）。走 handler 层而非
- * MCP 协议层：度量的是产品自身的解析/编码/装配成本，与消息传输无关。section 读取一律不带 path，
- * 以复现 §3.1.5 规则 2 的真实 Agent 流程（outline 置焦点 → section 在焦点文档内解析）。
+ * MCP 协议层：度量的是产品自身的解析/编码/装配成本，与消息传输无关。section 读取带 path
+ * （2026-09-28 裁定 28 起必填，恒为 path 锚定）。
  *
  * 每个语料在**独立子进程**中度量：分词编码是纯 CPU 热循环，V8 的 JIT 分层会被前序
  * 编码预热，同一份文档的耗时可差 2 倍以上。共用进程会让基线随执行顺序漂移，故禁止。
@@ -178,7 +178,7 @@ async function measureOne(key: Key): Promise<void> {
     )!;
     const giantLine = giantNode.line_range[0];
     const [h1, h1Ms] = await timed(() =>
-      handleSection({ line: giantLine, document_id: ov.document_id!, session_id: ov.session_id }, sessions),
+      handleSection({ line: giantLine, document_id: ov.document_id!, path, session_id: ov.session_id }, sessions),
     );
     const p1 = h1.payload as SectionPayload;
     const [h2, h2Ms] = await timed(() =>
@@ -187,6 +187,7 @@ async function measureOne(key: Key): Promise<void> {
           line: giantLine,
           document_id: h1.document_id!,
           content_offset: p1.next_content_offset!,
+          path,
           session_id: ov.session_id,
         },
         sessions,
@@ -257,7 +258,10 @@ async function measureOne(key: Key): Promise<void> {
     );
     if (!target) throw new Error(`未找到目标节「节5」，slug 规则可能已变更`);
     const [rs] = await timed(() =>
-      handleSection({ line: target.line_range[0], document_id: ov.document_id!, session_id: ov.session_id }, sessions),
+      handleSection(
+        { line: target.line_range[0], document_id: ov.document_id!, path, session_id: ov.session_id },
+        sessions,
+      ),
     );
     const rp = rs.payload as SectionPayload;
     const wideBody = bodyTokens(rs.payload);
