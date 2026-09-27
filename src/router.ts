@@ -614,6 +614,41 @@ const copyableRanges = (nodes: IndexedNode[], limit: number): string =>
 
 type Located = { node: IndexedNode; notices: string[] } | { miss: string };
 
+/**
+ * 尾注内芯的印刷格式（裁定 27）：`起-止 子节数 规模` 三段，规模有 `2.6k` 这种缩写形。
+ * 判定对象是我们自己印在目录行尾的提示（非 Markdown 结构），不在 §2.3 红线内；正则里也没有门禁盯的结构片段。
+ */
+const PRINTED_NOTE_INNER = /^\d+-\d+ \d+ \d+(?:\.\d+)?k?$/;
+
+/**
+ * 剥掉目录行尾我们自印的两段提示（裁定 27 第四级的剥子）：` {起-止 子节数 规模}` 尾注与可选的 ` [tags]`。
+ * 剥法以印刷源头为准——outlineRender.outlineLine 按"标题 → 尾注 → tags"拼装，这里倒过来从字符串末尾
+ * 先剥 tags 再剥尾注；尾注内芯必须严格符合印刷格式（全数字三段），tags 段内不得再有方括号，对不上就一个
+ * 字符都不动：真标题自带的 `{experimental}` 这类结尾不是我们的产品，剥了就是改写调用方的输入。
+ * 返回 null = 没带我们印的尾巴（或剥完只剩空白），调用方据此跳过重对。
+ */
+function stripPrintedTail(raw: string): string | null {
+  let t = raw.trim();
+  let stripped = false;
+  if (t.endsWith("]")) {
+    const open = t.lastIndexOf("[");
+    // tags 段印作 ` [词, 词]`（词表出自 tokenizer，不含方括号）；段内再出现 `]` 就不是我们的产品
+    if (open > 0 && t[open - 1] === " " && !t.slice(open + 1, -1).includes("]")) {
+      t = t.slice(0, open - 1);
+      stripped = true;
+    }
+  }
+  if (t.endsWith("}")) {
+    const open = t.lastIndexOf("{");
+    if (open > 0 && t[open - 1] === " " && PRINTED_NOTE_INNER.test(t.slice(open + 1, -1))) {
+      t = t.slice(0, open - 1);
+      stripped = true;
+    }
+  }
+  const bare = t.trim();
+  return stripped && bare !== "" ? bare : null;
+}
+
 /** 标题比对：三级判定（整行照抄 → 只要标题文字 → 前缀），加上"只当候选"的反向一级 */
 function matchByHeading(nodes: IndexedNode[], want: { text: string; stripped: string }): IndexedNode[] {
   const forms = (n: IndexedNode): string[] => {
@@ -653,7 +688,7 @@ function disambiguate(picked: IndexedNode[], line: number | undefined): IndexedN
 
 const byLineAsc = (nodes: IndexedNode[]): IndexedNode[] => [...nodes].sort((a, b) => a.lineRange[0] - b.lineRange[0]);
 
-/** 按标题定位（裁定 24 的主路径） */
+/** 按标题定位（裁定 24 的主路径；裁定 27 加第四级——三级全落空后剥自印尾注再完整跑一遍） */
 function resolveByHeading(
   p: ParsedDoc,
   nodes: IndexedNode[],
@@ -662,7 +697,23 @@ function resolveByHeading(
   const want = headingForms(args.heading!);
   if (want.stripped === "")
     return { miss: "heading 是空串：抄目录那一行的标题文本（不带井号也行），或改用 line=<起始行>" };
-  const picked = disambiguate(matchByHeading(nodes, want), args.line);
+  let effective = want;
+  let picked = disambiguate(matchByHeading(nodes, effective), args.line);
+  if (picked.length === 0) {
+    // 裁定 27 第四级：先原样对、全落空才剥了重对——真标题恰好撞尾注格式（如 `配置 {5-20 2 332}`）时
+    // 原样优先命中它自己，不会被误剥。剥尾只剥我们自印的格式，普通超长文字不受影响（"只进候选"底线不动）
+    const bare = stripPrintedTail(args.heading!);
+    if (bare !== null) {
+      const reWant = headingForms(bare);
+      if (reWant.stripped !== "") {
+        const rePicked = disambiguate(matchByHeading(nodes, reWant), args.line);
+        if (rePicked.length > 0) {
+          effective = reWant;
+          picked = rePicked;
+        }
+      }
+    }
+  }
   if (picked.length === 0) {
     const near = headingCandidates(nodes, want);
     return {
@@ -675,7 +726,7 @@ function resolveByHeading(
     // 候选按行号升序：`p.index` 是自底向上装配的，不排会输出"第 5 行、第 1 行"这种倒挂清单
     const listed = byLineAsc(picked);
     return {
-      miss: `《${want.stripped}》在 ${p.absPath} 里命中 ${listed.length} 个候选节：${listed
+      miss: `《${effective.stripped}》在 ${p.absPath} 里命中 ${listed.length} 个候选节：${listed
         .slice(0, CONFIG.headingCandidateMax)
         .map(headingLabel)
         .join("、")}。把目录那一行的起始行号一起带上（line=…）来消歧，不替调用方猜一节出来`,

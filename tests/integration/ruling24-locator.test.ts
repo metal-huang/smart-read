@@ -26,6 +26,12 @@ const FLAT_DOC = `${TMP}no-heading.md`;
 const SIB_DOC = `${TMP}siblings.md`;
 /** 裁定 25 钉子载体：足够长的无标题散文，保证分出 ≥2 个段落组 */
 const CHUNKS_DOC = `${TMP}multi-chunks.md`;
+/** 裁定 27 钉子载体：一节高频词足够多，目录行印出 {…} 尾注与 [tags] 两段（对齐"服务划分"真实现场） */
+const WHOLE_DOC = `${TMP}whole-line.md`;
+/** 裁定 27 钉子载体：单节 token 估算破千，尾注规模段印成 k 缩写形（2.6k 那类） */
+const KSCALE_DOC = `${TMP}k-scale.md`;
+/** 裁定 27 对抗载体：真标题自带尾巴——非数字 {…}、逐字撞尾注数字格式，外加《2 参考》短标题 */
+const ADV_DOC = `${TMP}adversarial-tail.md`;
 
 /** 首标题前有散文、末尾有无标题散文、中间有一对同名节 */
 const BODY = [
@@ -52,6 +58,54 @@ const BODY = [
 /** 标题长过大纲截断闸：钉「照抄目录那一行」的字面承诺（抄回来的就是被截断的样子） */
 const LONG_TITLE = `超长标题${"字".repeat(CONFIG.outlineLineMaxChars + 50)}结尾`;
 const FLAT_BODY = Array.from({ length: 14 }, (_, i) => `这是第 ${i + 1} 句散文，没有标题结构。`).join("\n\n");
+
+/** 裁定 27：服务划分那类现场——一节正文反复出现同一批业务词，目录行尾注后必印 [tags] */
+const WHOLE_BODY = [
+  "# 服务治理手册",
+  "服务治理覆盖划分与部署两条主线。",
+  "",
+  "## 服务划分",
+  "服务划分负责按业务边界切分系统。划分要贴着业务走，业务边界就是服务边界。划分错了，业务会反复跨服务调用。",
+  "",
+  "### 划分原则",
+  "业务优先，边界清晰，负责到底。",
+  "",
+  "### 常见错误",
+  "按技术分层划分是常见错误，业务被切散。",
+  "",
+  "## 部署",
+  "部署正文。",
+].join("\n");
+
+/** 裁定 27：单节正文顶到 token 估算破千，尾注规模段印 k 缩写形 */
+const KSCALE_BODY = [
+  "# 长节文档",
+  "引子。",
+  "",
+  "## 业务连续性设计",
+  "业务连续性要求系统在故障时仍能服务，预案要覆盖机房级中断。".repeat(80),
+  "",
+  "## 附录",
+  "附录正文。",
+].join("\n");
+
+/** 裁定 27 对抗：真标题自带 {…} 尾巴（非数字 / 逐字撞尾注数字格式）与《2 参考》短标题同处一档 */
+const ADV_BODY = [
+  "# 对抗样本",
+  "引子。",
+  "",
+  "## 配置项 {experimental}",
+  "实验配置的正文，标题自带花括号尾巴。",
+  "",
+  "## 配置 {5-20 2 332}",
+  "这个标题逐字撞了尾注的数字格式。",
+  "",
+  "## 配置",
+  "普通配置的正文。",
+  "",
+  "## 2 参考",
+  "参考正文。",
+].join("\n");
 
 async function setup() {
   const server = createSmartReadServer(new SessionManager({ configPath: join(TMP, "absent-config.json") }));
@@ -98,6 +152,9 @@ beforeAll(() => {
     Array.from({ length: 120 }, (_, i) => `这是第 ${i + 1} 句散文，没有标题结构。`).join("\n\n"),
     "utf8",
   );
+  writeFileSync(WHOLE_DOC, WHOLE_BODY, "utf8");
+  writeFileSync(KSCALE_DOC, KSCALE_BODY, "utf8");
+  writeFileSync(ADV_DOC, ADV_BODY, "utf8");
 });
 afterAll(() => rmSync(TMP, { recursive: true, force: true }));
 
@@ -431,5 +488,121 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
       session_id: env.session_id,
     });
     expect(last.next_actions_hint).toEqual(["smart_read_search(query='<关键词或问题>')"]);
+  });
+});
+
+/** 裁定 27（2026-09-27）：heading 整行照抄——前三级落空后剥掉目录行自印的 `{…}` 尾注与 `[tags]` 再比（第四级） */
+describe("裁定 27：整行照抄（含自印尾巴）走第四级", () => {
+  it("整行照抄（{…} 尾注 + [tags]）+ 正确 line：与干净抄法读到同一节、内容逐字一致", async () => {
+    const { client } = await setup();
+    const { env, entries, wire } = await toc(client, WHOLE_DOC);
+    const target = byTitle(entries, "服务划分");
+    const line = wire.split("\n").find((l) => l.startsWith("## 服务划分 {"))!;
+    expect(line).toContain(" ["); // 前提：该行印的正是现场形态——尾注后跟着 [tags]
+    const clean = await call(client, "smart_read_section", {
+      heading: "## 服务划分",
+      line: target.line_range[0],
+      upto: target.line_range[1],
+      session_id: env.session_id,
+    });
+    const whole = await call(client, "smart_read_section", {
+      heading: line,
+      line: target.line_range[0],
+      upto: target.line_range[1],
+      session_id: env.session_id,
+    });
+    expect(whole.mode).toBe("structured");
+    expect(contentOf(whole)).toBe(contentOf(clean));
+    expect(rangeOf(whole)).toEqual(target.line_range);
+    expect(whole.notices ?? []).toEqual([]); // 剥尾命中后 line/upto 的核对角色照旧：坐标一致就一句废话没有
+  });
+
+  it("只抄一半也行：标题 + {…} 尾注、标题 + [tags] 两种变体各自直达", async () => {
+    const { client } = await setup();
+    const { env, entries, wire } = await toc(client, WHOLE_DOC);
+    const target = byTitle(entries, "服务划分");
+    const line = wire.split("\n").find((l) => l.startsWith("## 服务划分 {"))!;
+    expect(line).toContain(" [");
+    const noteOnly = line.slice(0, line.indexOf("}") + 1); // `## 服务划分 {起-止 子节数 规模}`
+    const tagsOnly = line.replace(/ \{[^}]*\}/, ""); // `## 服务划分 [tags]`
+    for (const heading of [noteOnly, tagsOnly]) {
+      const rs = await call(client, "smart_read_section", { heading, session_id: env.session_id });
+      expect(rs.mode).toBe("structured");
+      expect(rangeOf(rs)).toEqual(target.line_range);
+      expect(contentOf(rs)).toContain("服务划分负责按业务边界切分系统");
+    }
+  });
+
+  it("规模段是 k 缩写形（2.6k 那类）：整行照抄同样直达", async () => {
+    const { client } = await setup();
+    const { env, entries, wire } = await toc(client, KSCALE_DOC);
+    const target = byTitle(entries, "业务连续性设计");
+    const line = wire.split("\n").find((l) => l.startsWith("## 业务连续性设计 {"))!;
+    expect(line).toMatch(/\{\d+-\d+ \d+ [\d.]+k\}/); // 前提：规模段印的真是 k 缩写形
+    const clean = await call(client, "smart_read_section", {
+      heading: "## 业务连续性设计",
+      session_id: env.session_id,
+    });
+    const whole = await call(client, "smart_read_section", {
+      heading: line,
+      line: target.line_range[0],
+      upto: target.line_range[1],
+      session_id: env.session_id,
+    });
+    expect(whole.mode).toBe("structured");
+    expect(contentOf(whole)).toBe(contentOf(clean));
+    expect(rangeOf(whole)).toEqual(target.line_range);
+    expect(whole.notices ?? []).toEqual([]);
+  });
+
+  it("对抗：真标题以非数字 {…} 结尾——原样命中不误剥；整行照抄时剥的仍只是数字尾注", async () => {
+    const { client } = await setup();
+    const { env, entries, wire } = await toc(client, ADV_DOC);
+    const target = entries.find((e) => e.title === "## 配置项 {experimental}")!;
+    // 原样抄标题：第一遍三级就该命中，根本轮不到第四级；剥子也拒剥非印刷格式（{experimental} 对不上三段数字）
+    const bare = await call(client, "smart_read_section", {
+      heading: "配置项 {experimental}",
+      session_id: env.session_id,
+    });
+    expect(contentOf(bare)).toContain("实验配置的正文");
+    expect(rangeOf(bare)).toEqual(target.line_range);
+    // 整行照抄它的目录行：第四级剥数字尾注后，非数字的 {experimental} 留在原地照样参与比对
+    const line = wire.split("\n").find((l) => l.startsWith("## 配置项 {experimental} {"))!;
+    const whole = await call(client, "smart_read_section", { heading: line, session_id: env.session_id });
+    expect(contentOf(whole)).toContain("实验配置的正文");
+    expect(rangeOf(whole)).toEqual(target.line_range);
+  });
+
+  it("对抗：真标题逐字撞尾注数字格式——原样优先命中它自己，不被剥成《配置》", async () => {
+    const { client } = await setup();
+    const { env, entries, wire } = await toc(client, ADV_DOC);
+    const literal = entries.find((e) => e.title === "## 配置 {5-20 2 332}")!;
+    // 先原样后剥尾的顺序在这里定生死：剥先的话 `配置 {5-20 2 332}` 会被剥成《配置》、静默读错节
+    const bare = await call(client, "smart_read_section", {
+      heading: "配置 {5-20 2 332}",
+      session_id: env.session_id,
+    });
+    expect(contentOf(bare)).toContain("逐字撞了尾注");
+    expect(rangeOf(bare)).toEqual(literal.line_range);
+    // 整行照抄它的目录行（尾巴叠尾巴）：第四级只剥我们印的那段，留下的真标题照常比对
+    const line = wire.split("\n").find((l) => l.startsWith("## 配置 {5-20 2 332} {"))!;
+    const whole = await call(client, "smart_read_section", { heading: line, session_id: env.session_id });
+    expect(contentOf(whole)).toContain("逐字撞了尾注");
+    expect(rangeOf(whole)).toEqual(literal.line_range);
+  });
+
+  it("底线不动：《2 参考资料》对《2 参考》仍只回候选不直读——带上尾注外形也一样", async () => {
+    const { client } = await setup();
+    const { env } = await toc(client, ADV_DOC);
+    const plain = await call(client, "smart_read_section", { heading: "2 参考资料", session_id: env.session_id });
+    expect(plain.mode).toBe("plain_text");
+    expect(contentOf(plain)).toBe("");
+    // 第四级只剥我们自印的格式，普通超长文字不受影响：剥完《2 参考资料》仍比印出的《2 参考》长 ⇒ 候选，不直读
+    const withTail = await call(client, "smart_read_section", {
+      heading: "2 参考资料 {1-2 0 9} [参考]",
+      session_id: env.session_id,
+    });
+    expect(withTail.mode).toBe("plain_text");
+    expect(contentOf(withTail)).toBe("");
   });
 });
