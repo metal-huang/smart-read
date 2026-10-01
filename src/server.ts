@@ -9,6 +9,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { handleOutline, handleSearch, handleSection } from "./router.js";
+import { RootsAnchor } from "./roots.js";
 import { SessionManager } from "./session/sessionManager.js";
 import { setMetricsSink } from "./metrics.js";
 import { createFileSink } from "./telemetry.js";
@@ -30,14 +31,18 @@ const TOOLS: Array<{
   properties: Record<string, unknown>;
   required: string[];
   argsSchema: z.ZodTypeAny;
-  handle: (args: unknown, sessions: SessionManager) => Promise<unknown>;
+  handle: (args: unknown, sessions: SessionManager, anchor: RootsAnchor) => Promise<unknown>;
 }> = [
   {
     name: "smart_read_outline",
     description:
       "返回目标 Markdown 文档的大纲目录与元信息。目录是 Markdown 本身：一行一条，标题原文逐字等于源文件那一行（层级由自带的井号表达），行尾附 {起-止 子节数 规模} 尾注与该节高频词 [tags]——把这一行的标题或尾注行号抄给 smart_read_section 就能读那一节。大目录默认只铺开前两层；每窗受「整次响应 ≤ 40 KB / 目录 ≤ 2000 行」双闸封顶，超限回带续读游标。对任何文件的首次调用必先经过本工具；对无结构文档自动降级并说明原因。",
     properties: {
-      path: { type: "string", description: "目标 Markdown 文件的绝对路径或相对路径（.md/.markdown）" },
+      path: {
+        type: "string",
+        description:
+          "目标 Markdown 文件路径（.md/.markdown）。绝对路径直接用；相对路径优先按客户端声明的项目根（roots）解析——恰好一个根下存在即读那份，多个根下都存在会回失败信封请你改用绝对路径；客户端不支持 roots 时按服务端工作目录解析，并在 notices 里声明解析结果",
+      },
       outline_from_line: {
         type: "integer",
         description:
@@ -53,7 +58,7 @@ const TOOLS: Array<{
         session_id: z.string().optional(),
       })
       .strict(),
-    handle: (args, sessions) => handleOutline(args as OutlineArgs, sessions),
+    handle: (args, sessions, anchor) => handleOutline(args as OutlineArgs, sessions, anchor),
   },
   {
     name: "smart_read_section",
@@ -92,7 +97,8 @@ const TOOLS: Array<{
       },
       path: {
         type: "string",
-        description: "必填。目标 Markdown 文件路径：目录那一行不含文档坐标，读的哪份文档由它锚定",
+        description:
+          "必填。目标 Markdown 文件路径：目录那一行不含文档坐标，读的哪份文档由它锚定。绝对路径直接用；相对路径优先按客户端声明的项目根（roots）解析，客户端不支持时按服务端工作目录解析并在 notices 里声明",
       },
       ...sessionIdProp,
     },
@@ -112,7 +118,7 @@ const TOOLS: Array<{
       .refine((a) => a.heading !== undefined || a.line !== undefined, {
         message: "heading 与 line 至少要给一个：抄目录那一行的标题文本，或尾注 {起-止} 里的起始行",
       }),
-    handle: (args, sessions) => handleSection(args as SectionArgs, sessions),
+    handle: (args, sessions, anchor) => handleSection(args as SectionArgs, sessions, anchor),
   },
   {
     name: "smart_read_search",
@@ -122,7 +128,8 @@ const TOOLS: Array<{
       query: { type: "string", maxLength: 1000, description: "关键词或自然语言问题（最长 1000 字符）" },
       path: {
         type: "string",
-        description: "必填。目标 Markdown 文件路径，搜索在该文档内进行",
+        description:
+          "必填。目标 Markdown 文件路径，搜索在该文档内进行。绝对路径直接用；相对路径优先按客户端声明的项目根（roots）解析，客户端不支持时按服务端工作目录解析并在 notices 里声明",
       },
       limit: {
         type: "integer",
@@ -145,7 +152,7 @@ const TOOLS: Array<{
         session_id: z.string().optional(),
       })
       .strict(),
-    handle: (args, sessions) => handleSearch(args as SearchArgs, sessions),
+    handle: (args, sessions, anchor) => handleSearch(args as SearchArgs, sessions, anchor),
   },
 ];
 
@@ -155,6 +162,8 @@ export function createSmartReadServer(sessions: SessionManager = new SessionMana
     setMetricsSink(createFileSink());
   }
   const server = new Server(SERVER_INFO, { capabilities: { tools: {} } });
+  // 裁定 29（2026-10-01）：相对路径锚定客户端 roots 项目根；懒加载，首次相对路径才发 roots/list
+  const anchor = new RootsAnchor(server);
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: TOOLS.map((t) => ({
@@ -180,7 +189,7 @@ export function createSmartReadServer(sessions: SessionManager = new SessionMana
         .join("; ");
       throw new McpError(ErrorCode.InvalidParams, `参数校验失败 → ${detail}`);
     }
-    const envelope = await tool.handle(parsed.data, sessions);
+    const envelope = await tool.handle(parsed.data, sessions, anchor);
     return { content: [{ type: "text", text: JSON.stringify(envelope) }] };
   });
 

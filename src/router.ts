@@ -24,6 +24,7 @@ import {
   unfoldHint,
   type EnvelopeInput,
 } from "./envelope.js";
+import { cwdAnchor, type PathAnchor } from "./roots.js";
 import { makeDocumentId, type Session, SessionManager } from "./session/sessionManager.js";
 import { parseCacheKey, parsedWeight } from "./session/parseCache.js";
 import { parseStructure } from "./pipeline/structureParser.js";
@@ -205,6 +206,52 @@ function buildParsedDoc(
 }
 
 /**
+ * 裁定 29（2026-10-01）入口锚定：相对路径优先锚到客户端 roots 声明的项目根——唯一命中直读；
+ * 多根命中 / 零命中在这里就回 in-band 失败信封；客户端不支持 roots 时退回服务端 cwd 解析，
+ * 由调用方把 notice 旁路追加进响应 notices。绝对路径照旧，不查 roots。
+ * roots 只是便利锚点：白名单 checkPath 照旧在 loadDocByPath 里作用于解析后的最终路径，两者不合并。
+ */
+async function resolveInputPath(
+  anchor: PathAnchor,
+  rawPath: string,
+  tool: ToolName,
+  session: Session,
+): Promise<{ absPath: string; notice?: string; envelope?: never } | { envelope: Envelope; absPath?: never }> {
+  const resolved = await anchor.resolvePath(rawPath);
+  if (!resolved.ok) {
+    return { envelope: businessFailure(tool, session, resolved.reason, [outlineHint("<绝对路径>")]) };
+  }
+  return { absPath: resolved.absPath, notice: resolved.notice };
+}
+
+/** 三 handler 共用的开场：清扫 → 会话 → 锚定（裁定 29）；锚定失败直接给可回的失败信封 */
+async function openTarget(
+  args: { session_id?: string; path: string },
+  sessions: SessionManager,
+  anchor: PathAnchor,
+  tool: ToolName,
+): Promise<
+  | { ok: true; session: Session; staleSession?: string; absPath: string; notice?: string }
+  | { ok: false; envelope: Envelope }
+> {
+  sessions.sweep();
+  const { session } = sessions.getOrCreate(args.session_id);
+  const staleSession = staleSessionNotice(args.session_id, session);
+  const target = await resolveInputPath(anchor, args.path, tool, session);
+  if (target.envelope) return { ok: false, envelope: withSessionNotice(target.envelope, staleSession) };
+  return { ok: true, session, staleSession, absPath: target.absPath, notice: target.notice };
+}
+
+/** 出口统一收尾：锚定 notice（裁定 29 的 cwd 回退声明）与"会话未复用"notice 都是信封组装后的旁路追加 */
+function finalizeEnvelope(
+  envelope: Envelope,
+  anchorNotice: string | undefined,
+  staleSession: string | undefined,
+): Envelope {
+  return withSessionNotice(withSessionNotice(envelope, anchorNotice), staleSession);
+}
+
+/**
  * 装载文档（PRD §4.2 + 裁定 2）：`stat` 定版本 → 进程级解析缓存 → 会话轨迹。
  * 命中解析缓存时**连文件都不读**（documentId 只依赖 mtime/size）；文件被改则键变，
  * 旧版本条目由缓存清退（记一次 rebuild），会话侧旧轨迹同批清退（F2）。
@@ -344,11 +391,15 @@ function frontmatterField(
   };
 }
 
-export async function handleOutline(args: OutlineArgs, sessions: SessionManager): Promise<Envelope> {
-  sessions.sweep();
-  const { session } = sessions.getOrCreate(args.session_id);
-  const staleSession = staleSessionNotice(args.session_id, session);
-  const loaded = await loadDocByPath(session, sessions, args.path, "smart_read_outline");
+export async function handleOutline(
+  args: OutlineArgs,
+  sessions: SessionManager,
+  anchor: PathAnchor = cwdAnchor,
+): Promise<Envelope> {
+  const opened = await openTarget(args, sessions, anchor, "smart_read_outline");
+  if (!opened.ok) return opened.envelope;
+  const { session, staleSession } = opened;
+  const loaded = await loadDocByPath(session, sessions, opened.absPath, "smart_read_outline");
   if (!loaded.ok) return withSessionNotice(loaded.envelope, staleSession);
   const { doc, changed, cacheHit, parseMs } = loaded;
 
@@ -385,7 +436,7 @@ export async function handleOutline(args: OutlineArgs, sessions: SessionManager)
     built = build(window);
   }
   recordEnvelopeMetric(built.input, built.envelope);
-  return withSessionNotice(built.envelope, staleSession);
+  return finalizeEnvelope(built.envelope, opened.notice, staleSession);
 }
 
 /** 大纲响应的组装。撞过字节闸的响应会走多轮（handleOutline 的迭代回校），所以它必须是无副作用的纯构造 */
@@ -760,11 +811,48 @@ function locateSection(p: ParsedDoc, args: SectionArgs, documentId: string, vers
   return { node, notices };
 }
 
-export async function handleSection(args: SectionArgs, sessions: SessionManager): Promise<Envelope> {
-  sessions.sweep();
-  const { session } = sessions.getOrCreate(args.session_id);
-  const staleSession = staleSessionNotice(args.session_id, session);
-  const loaded = await loadDocByPath(session, sessions, args.path, "smart_read_section");
+/** section 两个出口（散行区 / 正常节）共用的信封骨架：两路的差异只在 payload/hints/notices/continueOffset */
+function sectionEnvelope(
+  p: ParsedDoc,
+  opts: {
+    sessionId: string;
+    documentId: string;
+    payload: unknown;
+    hints: string[];
+    notices: string[];
+    truncated: boolean;
+    cacheHit: boolean;
+    continueOffset?: number;
+    parseMs?: number;
+  },
+): Envelope {
+  return makeEnvelope({
+    tool: "smart_read_section",
+    sessionId: opts.sessionId,
+    documentId: opts.documentId,
+    mode: p.mode,
+    modeReason: p.modeReason,
+    payload: opts.payload,
+    nextActionsHint: opts.hints,
+    notices: opts.notices.length > 0 ? opts.notices : undefined,
+    truncated: opts.truncated,
+    cacheHit: opts.cacheHit,
+    path: p.absPath,
+    sizeBytes: p.sizeBytes,
+    continueOffset: opts.continueOffset,
+    parseMs: opts.parseMs,
+  });
+}
+
+export async function handleSection(
+  args: SectionArgs,
+  sessions: SessionManager,
+  anchor: PathAnchor = cwdAnchor,
+): Promise<Envelope> {
+  const opened = await openTarget(args, sessions, anchor, "smart_read_section");
+  if (!opened.ok) return opened.envelope;
+  const { session, staleSession } = opened;
+  const loaded = await loadDocByPath(session, sessions, opened.absPath, "smart_read_section");
   if (!loaded.ok) return withSessionNotice(loaded.envelope, staleSession);
   const { doc, changed, cacheHit, parseMs } = loaded;
   const p = doc.parsed;
@@ -788,25 +876,21 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
     );
     const firstRoot = p.roots[0]!;
     doc.lastAccess = Date.now();
-    return withSessionNotice(
-      makeEnvelope({
-        tool: "smart_read_section",
+    return finalizeEnvelope(
+      sectionEnvelope(p, {
         sessionId: session.id,
         documentId: doc.documentId,
-        mode: p.mode,
-        modeReason: p.modeReason,
         payload,
-        nextActionsHint: payload.truncated
+        hints: payload.truncated
           ? [sectionOffsetHint(p.absPath, payload.line_range, payload.next_content_offset ?? 0)]
           : [sectionHint(p.absPath, firstRoot.lineRange), searchHint(p.absPath)],
         notices: [...(changed ? ["文件已被修改，结构已重新解析"] : []), ...notices],
         truncated: payload.truncated,
         cacheHit,
-        path: p.absPath,
-        sizeBytes: p.sizeBytes,
         continueOffset: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
         parseMs,
       }),
+      opened.notice,
       staleSession,
     );
   }
@@ -843,32 +927,32 @@ export async function handleSection(args: SectionArgs, sessions: SessionManager)
 
   // 漂移不拒读（裁定 24）：正文照给，偏移与新坐标写在 notices 里，重不重取大纲由调用方判
   const allNotices = [...(changed ? ["文件已被修改，结构已重新解析"] : []), ...locateNotices, ...notices];
-  return withSessionNotice(
-    makeEnvelope({
-      tool: "smart_read_section",
+  return finalizeEnvelope(
+    sectionEnvelope(p, {
       sessionId: session.id,
       documentId: doc.documentId,
-      mode: p.mode,
-      modeReason: p.modeReason,
       payload,
-      nextActionsHint: hints,
-      notices: allNotices.length > 0 ? allNotices : undefined,
+      hints,
+      notices: allNotices,
       truncated: payload.truncated,
       cacheHit,
-      path: p.absPath,
-      sizeBytes: p.sizeBytes,
       continueOffset: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
       parseMs,
     }),
+    opened.notice,
     staleSession,
   );
 }
 
-export async function handleSearch(args: SearchArgs, sessions: SessionManager): Promise<Envelope> {
-  sessions.sweep();
-  const { session } = sessions.getOrCreate(args.session_id);
-  const staleSession = staleSessionNotice(args.session_id, session);
-  const loaded = await loadDocByPath(session, sessions, args.path, "smart_read_search");
+export async function handleSearch(
+  args: SearchArgs,
+  sessions: SessionManager,
+  anchor: PathAnchor = cwdAnchor,
+): Promise<Envelope> {
+  const opened = await openTarget(args, sessions, anchor, "smart_read_search");
+  if (!opened.ok) return opened.envelope;
+  const { session, staleSession } = opened;
+  const loaded = await loadDocByPath(session, sessions, opened.absPath, "smart_read_search");
   if (!loaded.ok) return withSessionNotice(loaded.envelope, staleSession);
   const { doc, changed, cacheHit, parseMs } = loaded;
   const p = doc.parsed;
@@ -949,5 +1033,5 @@ export async function handleSearch(args: SearchArgs, sessions: SessionManager): 
     built = build(formatted);
   }
   recordEnvelopeMetric(built.input, built.envelope);
-  return withSessionNotice(built.envelope, staleSession);
+  return finalizeEnvelope(built.envelope, opened.notice, staleSession);
 }

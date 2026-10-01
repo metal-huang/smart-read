@@ -44,7 +44,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 
 **只在本仓里试**：`npm run dev` 起 stdio 进程，或直接用 `npx tsx` 调 handler（见 `bench/measure-perf.ts` 的用法）。
 
-⚠ 两个容易踩的：路径**必须绝对**（客户端的工作目录不是你项目的目录）；改过 `src/` 之后**必须 `npm run build`**——它跑的是 `dist/index.js`，提交前钩子不会替你构建。
+⚠ 两个容易踩的：路径**优先绝对**——相对路径会锚到客户端声明的项目根（roots），客户端不支持 roots 时按服务端工作目录解析并在 notices 里声明（2026-10-01 裁定 29）；改过 `src/` 之后**必须 `npm run build`**——它跑的是 `dist/index.js`，提交前钩子不会替你构建。
 
 ---
 
