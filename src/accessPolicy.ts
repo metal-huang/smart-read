@@ -9,9 +9,10 @@
  * 此时一律拒绝读取并说明原因——白名单是用户显式划下的安全边界，静默失效比报错危险；
  * 便利字段（telemetry 等）解读失败只回退默认，不牵连读取。
  */
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
+import { canonicalize, matchKey } from "./pathIdentity.js";
 import { CONFIG } from "./config.js";
 
 export interface UserConfig {
@@ -31,31 +32,9 @@ export function defaultConfigPath(): string {
 }
 
 /**
- * 目标路径的"真实身份"：逐段回退到最近的已存在祖先做 realpath，再把尾段接回。
- * 待读文件可能尚未创建（写场景 v1 没有，但路径解析不能因此崩），符号链接逃逸也在这一步被拆掉。
+ * 目标路径的"真实身份"与大小写归一已挪到 ./pathIdentity.js（2026-10-02：文档身份与白名单共用同一把尺子），
+ * 本文件的 checkPath 语义不变。
  */
-function canonicalize(input: string): string {
-  const abs = resolve(input);
-  const missing: string[] = [];
-  let cur = abs;
-  for (;;) {
-    try {
-      const real = realpathSync(cur);
-      return missing.length > 0 ? resolve(real, ...missing.reverse()) : real;
-    } catch {
-      const parent = dirname(cur);
-      if (parent === cur) return abs; // 一路向上都解析不了（盘根/不存在卷），按原样判
-      missing.push(basename(cur));
-      cur = parent;
-    }
-  }
-}
-
-/** Windows 大小写不敏感且正反斜杠混用，比对前统一小写；POSIX 只统一分隔符由 path.relative 负责 */
-function matchKey(p: string): string {
-  return process.platform === "win32" ? p.toLowerCase() : p;
-}
-
 function isWithin(dir: string, target: string): boolean {
   const rel = relative(matchKey(dir), matchKey(target));
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));

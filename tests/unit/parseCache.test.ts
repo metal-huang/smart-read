@@ -19,6 +19,8 @@ function fakeParsed(absPath: string, mtimeMs: number, weightBytes = 1024): Parse
   return {
     documentId,
     absPath,
+    // 单测里的假路径不进 realpath：docKey 直接取入参，同路径同键的语义不变
+    docKey: absPath,
     mtimeMs,
     sizeBytes: 10,
     title: absPath,

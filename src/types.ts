@@ -167,6 +167,12 @@ export interface StructureScore {
 export interface ParsedDoc {
   documentId: string;
   absPath: string;
+  /**
+   * 文档身份键（2026-10-02 裁定：同一物理文件身份只有一个）= identityKey(absPath)：
+   * 符号链接拆掉 + Windows 小写归一。document_id、解析缓存键、漂移/改动比对一律用它；
+   * absPath 保留调用方给的形态，只服务展示（file_meta.path、hint、清单）。
+   */
+  docKey: string;
   mtimeMs: number;
   /** 磁盘字节数（来自 stat，与 source.length 的字符数不同源）：file_meta.size_bytes 用它 */
   sizeBytes: number;

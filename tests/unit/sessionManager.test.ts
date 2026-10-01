@@ -22,6 +22,7 @@ function fakeDoc(i: number): DocState {
     parsed: {
       documentId,
       absPath: `/abs/path/doc${i}.md`,
+      docKey: `/abs/path/doc${i}.md`,
       mtimeMs: i,
       sizeBytes: 10,
       title: `doc${i}`,

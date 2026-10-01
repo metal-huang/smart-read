@@ -1,5 +1,6 @@
 /**
- * 进程级解析缓存（设计 §10 裁定 2）：解析产物按 `absPath + mtime + size` 跨会话共享，
+ * 进程级解析缓存（设计 §10 裁定 2）：解析产物按 `docKey + mtime + size` 跨会话共享，
+ * docKey 是规范化路径键（2026-10-02 裁定：同一物理文件身份只有一个，路径字符串变体不算两份），
  * 会话只保留阅读轨迹。两道闸**并用**——
  * - TTL：自最后一次访问起算的空闲时长，显著短于会话 TTL（产品判断：文档读完几分钟后很少再读）；
  * - 字节预算：管并发体量（单个巨型文档的解析产物可达数十 MB，TTL 管不住同时打开的文档数）。
@@ -8,8 +9,9 @@
 import { CONFIG } from "../config.js";
 import type { CacheStats, ParsedDoc } from "../types.js";
 
-export function parseCacheKey(absPath: string, mtimeMs: number, size: number): string {
-  return `${absPath}\n${mtimeMs}\n${size}`;
+/** 缓存键以 docKey（规范化路径键）为身份：同一物理文件的变体拼法共享同一份解析产物 */
+export function parseCacheKey(docKey: string, mtimeMs: number, size: number): string {
+  return `${docKey}\n${mtimeMs}\n${size}`;
 }
 
 /**
@@ -58,7 +60,7 @@ export class ParseCache {
     doc.lastAccess = now;
     this.entries.set(key, doc);
     this.bytes += doc.weightBytes;
-    this.dropOtherVersions(doc.absPath, key);
+    this.dropOtherVersions(doc.docKey, key);
     // 队首即最久未访问者；单条就超预算时队首正是刚放入的自己 ⇒ 淘汰自己、不缓存。
     // 刻意如此：字节闸的职责是管住并发体量，不让一条击穿它——巨型文档该在入口按
     // CONFIG.maxFileSizeBytes 拒，代价是这类文档每次读都重解析。
@@ -78,10 +80,10 @@ export class ParseCache {
     this.stats.misses++;
   }
 
-  /** 同一路径的其他版本立即清退（文件改了就别再为旧结构占内存），每清一条记一次重建 */
-  private dropOtherVersions(absPath: string, keepKey: string): void {
+  /** 同一文档的其他版本立即清退（文件改了就别再为旧结构占内存），每清一条记一次重建；身份按 docKey 比，路径字符串变体不算两份 */
+  private dropOtherVersions(docKey: string, keepKey: string): void {
     for (const [key, doc] of [...this.entries]) {
-      if (key !== keepKey && doc.absPath === absPath) {
+      if (key !== keepKey && doc.docKey === docKey) {
         this.drop(key);
         this.stats.rebuilds++;
       }

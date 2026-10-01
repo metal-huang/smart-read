@@ -65,9 +65,9 @@ export function newSessionId(): string {
   return `sess-${randomBytes(6).toString("hex")}`;
 }
 
-/** document_id = sha256(absPath + mtimeMs + size) 前 12 位（PRD §4.2） */
-export function makeDocumentId(absPath: string, mtimeMs: number, size: number): string {
-  return createHash("sha256").update(`${absPath}\n${mtimeMs}\n${size}`).digest("hex").slice(0, 12);
+/** document_id = sha256(docKey + mtimeMs + size) 前 12 位（PRD §4.2）。docKey 是规范化路径键（pathIdentity.identityKey），同一物理文件的变体拼法算出同一编号 */
+export function makeDocumentId(docKey: string, mtimeMs: number, size: number): string {
+  return createHash("sha256").update(`${docKey}\n${mtimeMs}\n${size}`).digest("hex").slice(0, 12);
 }
 
 export class SessionManager {

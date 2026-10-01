@@ -25,6 +25,7 @@ import {
   type EnvelopeInput,
 } from "./envelope.js";
 import { cwdAnchor, type PathAnchor } from "./roots.js";
+import { identityKey } from "./pathIdentity.js";
 import { makeDocumentId, type Session, SessionManager } from "./session/sessionManager.js";
 import { parseCacheKey, parsedWeight } from "./session/parseCache.js";
 import { parseStructure } from "./pipeline/structureParser.js";
@@ -149,6 +150,7 @@ type Loaded =
 /** 解析一份文档 → 进程级共享的解析产物（设计 §3.2-2：全文 BPE 只在这里付一次） */
 function buildParsedDoc(
   absPath: string,
+  docKey: string,
   documentId: string,
   mtimeMs: number,
   sizeBytes: number,
@@ -169,6 +171,7 @@ function buildParsedDoc(
   const doc: ParsedDoc = {
     documentId,
     absPath,
+    docKey,
     mtimeMs,
     sizeBytes,
     title: deriveTitle(indexed.roots, absPath, mode),
@@ -297,8 +300,11 @@ async function loadDocByPath(
     };
   }
 
-  const documentId = makeDocumentId(absPath, statResult.mtimeMs, statResult.size);
-  const cacheKey = parseCacheKey(absPath, statResult.mtimeMs, statResult.size);
+  // 2026-10-02 裁定：文档身份一律走规范化路径键（符号链接拆掉 + Windows 小写归一）——
+  // 同一物理文件的变体拼法共享同一 document_id、同一缓存条目、同一漂移比对基准
+  const docKey = identityKey(absPath);
+  const documentId = makeDocumentId(docKey, statResult.mtimeMs, statResult.size);
+  const cacheKey = parseCacheKey(docKey, statResult.mtimeMs, statResult.size);
   let parsed: ParsedDoc;
   let cacheHit: boolean;
   let parseMs = 0;
@@ -329,6 +335,7 @@ async function loadDocByPath(
     }
     const built = buildParsedDoc(
       absPath,
+      docKey,
       documentId,
       statResult.mtimeMs,
       statResult.size,
@@ -340,13 +347,13 @@ async function loadDocByPath(
     sessions.parseCache.put(cacheKey, parsed);
   }
 
-  // 同路径不同版本 = 文件被外部修改（notices 提示 Agent 刷新，PRD §4.2）
+  // 同文档不同版本 = 文件被外部修改（notices 提示 Agent 刷新，PRD §4.2）；同文档按 docKey 认（路径变体不算两份）
   let changed = false;
   const staleKeys: string[] = [];
   const keys = Array.from(session.docs.keys());
   for (const key of keys) {
     const existing = session.docs.get(key);
-    if (existing && existing.parsed.absPath === absPath && existing.documentId !== documentId) {
+    if (existing && existing.parsed.docKey === docKey && existing.documentId !== documentId) {
       changed = true;
       staleKeys.push(key);
     }
