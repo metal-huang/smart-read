@@ -6,7 +6,8 @@
  * 后者内部 z.object() 默认静默剥离未知参数，无法实现严格拒绝（设计 §5.6）。
  */
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { Protocol } from "@modelcontextprotocol/sdk/shared/protocol.js";
+import { ErrorCode, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { handleOutline, handleSearch, handleSection } from "./router.js";
 import { RootsAnchor } from "./roots.js";
@@ -157,6 +158,29 @@ const TOOLS: Array<{
   },
 ];
 
+/**
+ * SDK 的 `Server.setRequestHandler` 对 tools/call 会先拿严格的 `CallToolRequestSchema` parse 一遍请求：
+ * `arguments` 整个不是对象（null/数组/字符串——LLM 高发形态）时裸 ZodError 冒到协议层被映射成 -32603
+ * （假「内部错误」，backlog F 条）。绕开它：直接调基类 Protocol 的 setRequestHandler 注册一把宽松 schema，
+ * arguments 的形态校验收进我们自己的 handler，形态错误由我们抛 -32602 说人话。
+ * 代价：SDK 顺带做的 CallToolResult 出站校验一并跳过——出参是我们自己构造的信封，本来就可信。
+ */
+const LooseCallToolRequestSchema = z
+  .object({
+    method: z.literal("tools/call"),
+    params: z.object({ name: z.string(), arguments: z.unknown().optional() }).passthrough(),
+  })
+  .passthrough();
+
+/**
+ * 协议错误：带 `code` 属性的普通 Error，而不是 McpError——McpError 构造时会把「MCP error <code>: 」前缀
+ * 烙进 message，客户端收到响应后再烙一次（backlog H 条双前缀）；普通 Error + code 让前缀只在客户端出现一次。
+ * 协议层取码逻辑只看 `error.code`（protocol.js 的 errorResponse 分支），不查 instanceof。
+ */
+function protocolError(code: number, message: string): Error {
+  return Object.assign(new Error(message), { code });
+}
+
 export function createSmartReadServer(rt: Runtime = new Runtime()): Server {
   // 裁定 13：遥测默认关，用户配置文件显式开启；写失败静默，绝不影响读取
   if (rt.policy.convenience.telemetryEnabled) {
@@ -174,25 +198,33 @@ export function createSmartReadServer(rt: Runtime = new Runtime()): Server {
     })),
   }));
 
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const { name, arguments: rawArgs } = request.params;
-    const tool = TOOLS.find((t) => t.name === name);
-    if (!tool) {
-      throw new McpError(
-        ErrorCode.InvalidRequest,
-        `未知工具: ${name}（本 Server 仅暴露 ${TOOLS.map((t) => t.name).join(" / ")}）`,
-      );
-    }
-    const parsed = tool.argsSchema.safeParse(rawArgs ?? {});
-    if (!parsed.success) {
-      const detail = parsed.error.issues
-        .map((issue) => `${issue.path.join(".") || "<root>"}: ${issue.message}`)
-        .join("; ");
-      throw new McpError(ErrorCode.InvalidParams, `参数校验失败 → ${detail}`);
-    }
-    const envelope = await tool.handle(parsed.data, rt, anchor);
-    return { content: [{ type: "text", text: JSON.stringify(envelope) }] };
-  });
+  Protocol.prototype.setRequestHandler.call(
+    server,
+    LooseCallToolRequestSchema,
+    async (request: { params: { name: string; arguments?: unknown } }) => {
+      const { name, arguments: rawArgs } = request.params;
+      const tool = TOOLS.find((t) => t.name === name);
+      if (!tool) {
+        throw protocolError(
+          ErrorCode.InvalidRequest,
+          `未知工具: ${name}（本 Server 仅暴露 ${TOOLS.map((t) => t.name).join(" / ")}）`,
+        );
+      }
+      if (rawArgs !== undefined && (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs))) {
+        const kind = rawArgs === null ? "null" : Array.isArray(rawArgs) ? "数组" : `原始类型 ${typeof rawArgs}`;
+        throw protocolError(ErrorCode.InvalidParams, `arguments 必须是对象（键值对），这次收到的是 ${kind}`);
+      }
+      const parsed = tool.argsSchema.safeParse(rawArgs ?? {});
+      if (!parsed.success) {
+        const detail = parsed.error.issues
+          .map((issue) => `${issue.path.join(".") || "<root>"}: ${issue.message}`)
+          .join("; ");
+        throw protocolError(ErrorCode.InvalidParams, `参数校验失败 → ${detail}`);
+      }
+      const envelope = await tool.handle(parsed.data, rt, anchor);
+      return { content: [{ type: "text" as const, text: JSON.stringify(envelope) }] };
+    },
+  );
 
   return server;
 }

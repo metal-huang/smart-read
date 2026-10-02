@@ -195,6 +195,19 @@ describe("S4 用法错误 → -32602（各工具按动作必填）", () => {
     expect(err.message).toContain("outline_from_line");
   });
 
+  it("arguments 整个不是对象（null/数组/字符串）→ -32602 说人话，不是 -32603 假内部错误（backlog F 条，2026-10-02）", async () => {
+    const { client } = await setup();
+    for (const args of [null, [1, 2], "x"]) {
+      const err = await client
+        .callTool({ name: "smart_read_outline", arguments: args as never })
+        .catch((e: unknown) => e);
+      expect((err as { code?: number }).code).toBe(-32602);
+      expect((err as Error).message).toContain("arguments 必须是对象");
+      // H 条同治：「MCP error <code>: 」前缀只在客户端出现一次，不再叠双
+      expect((err as Error).message.match(/MCP error/g)).toHaveLength(1);
+    }
+  });
+
   it("热态：进程已读过 A、B 两份文档后，三工具缺 path 照样全拒，错误体不泄漏任何文档内容（裁定 28 复核 E 条，2026-10-02）", async () => {
     // 防什么：上面几条钉子全是冷启动前提（每次 setup() 起全新 server）。若将来有人在 handler 层
     // 给「缺 path」加回兜底（比如"读最近读过的文档"），schema 层的精确 toEqual 钉子可能察觉不到
