@@ -1,6 +1,6 @@
 /**
  * 文档身份统一（2026-10-02 产品主人裁定：同一物理文件身份只有一个）集成测试。
- * 修复对象是 backlog B 条：document_id/缓存键/漂移比对曾按路径字符串算，Windows 大小写变体
+ * 修复对象是 backlog B 条：doc_version/缓存键/漂移比对曾按路径字符串算，Windows 大小写变体
  * 让同一文件得两个编号——假漂移（没改报"被改过"，§2.4 明禁的谎话）与真漂移漏报（改了零提示）。
  */
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
@@ -63,13 +63,13 @@ afterAll(() => rmSync(TMP, { recursive: true, force: true }));
 
 /** 大小写变体只在大小写不敏感的文件系统上成立（Windows 主战场）；POSIX 上另一个拼法根本不存在 */
 describe.runIf(process.platform === "win32")("大小写变体（win32）", () => {
-  it("同一文件两个拼法 ⇒ 同一 document_id、同一缓存条目", async () => {
+  it("同一文件两个拼法 ⇒ 同一 doc_version、同一缓存条目", async () => {
     const manager = new SessionManager({ configPath: join(TMP, "absent-config.json") });
     const client = await setup(manager);
     const e1 = await outline(client, DOC_LOWER);
     const missesAfterFirst = manager.parseCache.snapshot().misses;
     const e2 = await outline(client, DOC_UPPER, { session_id: e1.session_id });
-    expect(e2.document_id).toBe(e1.document_id);
+    expect(e2.doc_version).toBe(e1.doc_version);
     const stats = manager.parseCache.snapshot();
     expect(stats.misses).toBe(missesAfterFirst); // 第二跳直接命中缓存，没有为变体重解析
     expect(stats.hits).toBeGreaterThan(0);
@@ -79,8 +79,8 @@ describe.runIf(process.platform === "win32")("大小写变体（win32）", () =>
     const client = await setup(new SessionManager({ configPath: join(TMP, "absent-config.json") }));
     const e1 = await outline(client, DOC_LOWER);
     // 拿上一跳的编号 + 变体拼法调 section：identity 统一后编号相同，不许报漂移
-    const e2 = await section(client, DOC_UPPER, { session_id: e1.session_id, document_id: e1.document_id });
-    expect(e2.document_id).toBe(e1.document_id);
+    const e2 = await section(client, DOC_UPPER, { session_id: e1.session_id, doc_version: e1.doc_version });
+    expect(e2.doc_version).toBe(e1.doc_version);
     const lies = (e2.notices ?? []).filter((n) => n.includes("被改过") || n.includes("与当前版本"));
     expect(lies).toEqual([]);
   });
@@ -90,7 +90,7 @@ describe.runIf(process.platform === "win32")("大小写变体（win32）", () =>
     const e1 = await outline(client, DOC_LOWER);
     writeFileSync(DOC_LOWER, DOC_V2, "utf8"); // size 变 ⇒ 版本键必变（mtime 同刻度也兜得住）
     const e2 = await outline(client, DOC_UPPER, { session_id: e1.session_id });
-    expect(e2.document_id).not.toBe(e1.document_id);
+    expect(e2.doc_version).not.toBe(e1.doc_version);
     expect(e2.notices ?? []).toContain("文件已被修改，结构已重新解析");
     // 恢复 V1，别影响同 describe 的其它用例
     writeFileSync(DOC_LOWER, DOC_V1, "utf8");
@@ -103,6 +103,7 @@ describe.runIf(process.platform === "win32")("大小写变体（win32）", () =>
     const miss = await call(client, "smart_read_section", {
       path: DOC_LOWER,
       heading: "目录里不存在的一节",
+      doc_version: e1.doc_version!,
       session_id: e1.session_id,
     });
     expect(miss.payload).not.toBeNull();
@@ -112,11 +113,11 @@ describe.runIf(process.platform === "win32")("大小写变体（win32）", () =>
 });
 
 describe.runIf(SYMLINK_OK)("符号链接别名（环境支持才跑，否则整条 skip）", () => {
-  it("realpath 别名 ⇒ 同一 document_id", async () => {
+  it("realpath 别名 ⇒ 同一 doc_version", async () => {
     const client = await setup(new SessionManager({ configPath: join(TMP, "absent-config.json") }));
     const e1 = await outline(client, TARGET);
     const e2 = await outline(client, LINK, { session_id: e1.session_id });
-    expect(e2.document_id).toBe(e1.document_id);
+    expect(e2.doc_version).toBe(e1.doc_version);
     expect((e2.notices ?? []).filter((n) => n.includes("被改过"))).toEqual([]);
   });
 });

@@ -15,9 +15,9 @@ const EMPTY_OUTLINE: RenderedOutline = {
 };
 
 function fakeParsed(absPath: string, mtimeMs: number, weightBytes = 1024): ParsedDoc {
-  const documentId = `${absPath}@${mtimeMs}`;
+  const docVersion = `${absPath}@${mtimeMs}`;
   return {
-    documentId,
+    docVersion,
     absPath,
     // 单测里的假路径不进 realpath：docKey 直接取入参，同路径同键的语义不变
     docKey: absPath,
@@ -41,14 +41,14 @@ describe("ParseCache：命中与空闲 TTL", () => {
   it("同 key 取回同一份产物（跨会话共享的就是这个引用）", () => {
     const cache = new ParseCache();
     const doc = fakeParsed("/a.md", 1);
-    cache.put(parseCacheKey("/a.md", 1, 10), doc);
-    expect(cache.get(parseCacheKey("/a.md", 1, 10))).toBe(doc);
-    expect(cache.get(parseCacheKey("/a.md", 2, 10))).toBeUndefined(); // mtime 变 ⇒ 键变，无需失效通道
+    cache.put(parseCacheKey("/a.md", "mtime:1\n10"), doc);
+    expect(cache.get(parseCacheKey("/a.md", "mtime:1\n10"))).toBe(doc);
+    expect(cache.get(parseCacheKey("/a.md", "mtime:2\n10"))).toBeUndefined(); // mtime 变 ⇒ 键变，无需失效通道
   });
 
   it("空闲超过 parseCacheTtlMs ⇒ 当次取不到并计入 evictions", () => {
     const cache = new ParseCache();
-    const key = parseCacheKey("/a.md", 1, 10);
+    const key = parseCacheKey("/a.md", "mtime:1\n10");
     cache.put(key, fakeParsed("/a.md", 1), 1_000);
     const ttl = CONFIG.parseCacheTtlMs;
     expect(cache.get(key, 1_000 + ttl)).toBeDefined(); // 恰好到期未超时
@@ -59,7 +59,7 @@ describe("ParseCache：命中与空闲 TTL", () => {
 
   it("命中会刷新空闲时钟（活跃文档不会被 TTL 掐掉）", () => {
     const cache = new ParseCache();
-    const key = parseCacheKey("/a.md", 1, 10);
+    const key = parseCacheKey("/a.md", "mtime:1\n10");
     cache.put(key, fakeParsed("/a.md", 1), 0);
     cache.get(key, CONFIG.parseCacheTtlMs); // 触碰
     expect(cache.get(key, CONFIG.parseCacheTtlMs * 2 - 1)).toBeDefined();
@@ -67,9 +67,9 @@ describe("ParseCache：命中与空闲 TTL", () => {
 
   it("sweepIdle 一次回收全部空闲条目", () => {
     const cache = new ParseCache();
-    cache.put(parseCacheKey("/a.md", 1, 1), fakeParsed("/a.md", 1), 0);
-    cache.put(parseCacheKey("/b.md", 1, 1), fakeParsed("/b.md", 1), 0);
-    cache.put(parseCacheKey("/c.md", 1, 1), fakeParsed("/c.md", 1), CONFIG.parseCacheTtlMs);
+    cache.put(parseCacheKey("/a.md", "mtime:1\n1"), fakeParsed("/a.md", 1), 0);
+    cache.put(parseCacheKey("/b.md", "mtime:1\n1"), fakeParsed("/b.md", 1), 0);
+    cache.put(parseCacheKey("/c.md", "mtime:1\n1"), fakeParsed("/c.md", 1), CONFIG.parseCacheTtlMs);
     expect(cache.sweepIdle(CONFIG.parseCacheTtlMs * 2)).toBe(2);
     expect(cache.size).toBe(1);
     expect(cache.weightBytes).toBe(fakeParsed("/c.md", 1).weightBytes);
@@ -119,9 +119,9 @@ describe("ParseCache：字节预算闸（与 TTL 并用）", () => {
 describe("ParseCache：版本更替与记账", () => {
   it("同一路径写入新版本 ⇒ 旧版本立即清退并记 rebuild（不再为旧结构占内存）", () => {
     const cache = new ParseCache();
-    cache.put(parseCacheKey("/a.md", 1, 10), fakeParsed("/a.md", 1, 500));
+    cache.put(parseCacheKey("/a.md", "mtime:1\n10"), fakeParsed("/a.md", 1, 500));
     expect(cache.size).toBe(1);
-    cache.put(parseCacheKey("/a.md", 2, 20), fakeParsed("/a.md", 2, 500));
+    cache.put(parseCacheKey("/a.md", "mtime:2\n20"), fakeParsed("/a.md", 2, 500));
     expect(cache.size).toBe(1);
     const stats = cache.snapshot();
     expect(stats.rebuilds).toBe(1);

@@ -6,7 +6,7 @@ import type { Envelope, Mode, ToolName } from "./types.js";
 export interface EnvelopeInput {
   tool: ToolName;
   sessionId: string;
-  documentId?: string;
+  docVersion?: string;
   mode: Mode;
   modeReason?: string;
   payload: unknown;
@@ -35,7 +35,7 @@ export function buildEnvelope(input: EnvelopeInput): Envelope {
     token_estimate: estimateTokens(text),
     payload: input.payload,
   };
-  if (input.documentId !== undefined) envelope.document_id = input.documentId;
+  if (input.docVersion !== undefined) envelope.doc_version = input.docVersion;
   if (input.modeReason !== undefined) envelope.mode_reason = input.modeReason;
   if (input.nextActionsHint !== undefined) envelope.next_actions_hint = input.nextActionsHint;
   if (input.notices !== undefined) envelope.notices = input.notices;
@@ -47,7 +47,7 @@ export function recordEnvelopeMetric(input: EnvelopeInput, envelope: Envelope): 
   recordMetric({
     tool: input.tool,
     session_id: envelope.session_id,
-    document_id: envelope.document_id,
+    doc_version: envelope.doc_version,
     mode: envelope.mode,
     response_tokens: envelope.token_estimate,
     truncated: input.truncated ?? false,
@@ -70,6 +70,14 @@ export function makeEnvelope(input: EnvelopeInput): Envelope {
 /** hint 串会被 Agent 当工具名直接调用（PRD §3.2），故一律用真名 + JSON 转义的值 */
 const q = (v: string): string => JSON.stringify(v);
 
+/**
+ * CAS 版本戳（2026-10-02 裁定 30）：凡指向具体文档的 section 建议调用一律印上 doc_version——
+ * 回传它 = 并发校验，对不上说明文件变了或戳拿错了。旧口径"hint 不带版本戳"作废
+ * （那口径让跟着引导语走的 Agent 永远学不会带戳，漂移校验形同虚设）。
+ */
+const stamp = (docVersion: string | undefined): string =>
+  docVersion === undefined ? "" : `, doc_version=${q(docVersion)}`;
+
 export function outlineHint(path: string): string {
   return `smart_read_outline(path=${q(path)})`;
 }
@@ -78,13 +86,13 @@ export function outlineHint(path: string): string {
  * 入口把手是目录那一行（裁定 24），path 必填（2026-09-28 裁定 28）：hint 里的每个值都必须让
  * 调用能直接成功——行号范围照抄该行尾注，path 就是正在读的这份文档（路径经 q() JSON 转义）。
  */
-export function sectionHint(path: string, range: [number, number], depth = 0): string {
-  return `smart_read_section(line=${range[0]}, upto=${range[1]}, depth=${depth}, path=${q(path)})`;
+export function sectionHint(path: string, range: [number, number], depth = 0, docVersion?: string): string {
+  return `smart_read_section(line=${range[0]}, upto=${range[1]}, depth=${depth}, path=${q(path)}${stamp(docVersion)})`;
 }
 
 /** truncated 时的续读示例（PRD §3.2：截断必须含 content_offset 续读示例） */
-export function sectionOffsetHint(path: string, range: [number, number], offset: number): string {
-  return `smart_read_section(line=${range[0]}, upto=${range[1]}, content_offset=${offset}, path=${q(path)})`;
+export function sectionOffsetHint(path: string, range: [number, number], offset: number, docVersion?: string): string {
+  return `smart_read_section(line=${range[0]}, upto=${range[1]}, content_offset=${offset}, path=${q(path)}${stamp(docVersion)})`;
 }
 
 /**
@@ -96,8 +104,8 @@ export function outlineFromLineHint(path: string, fromLine: number): string {
 }
 
 /** 折叠可逆是裁定 3 接受误折叠风险的前提，必须把展开路径显式告诉 Agent（path 必填后一并写实） */
-export function unfoldHint(path: string): string {
-  return `深层已折叠：取目录里该行尾注 {起-止 …} 的两个行号，用 smart_read_section(line=<起始行>, upto=<结束行>, depth=1, path=${q(path)}) 展开一层，或带 outline_from_line=<下一窗首行的起始行> 续读大纲`;
+export function unfoldHint(path: string, docVersion?: string): string {
+  return `深层已折叠：取目录里该行尾注 {起-止 …} 的两个行号，用 smart_read_section(line=<起始行>, upto=<结束行>, depth=1, path=${q(path)}${stamp(docVersion)}) 展开一层，或带 outline_from_line=<下一窗首行的起始行> 续读大纲`;
 }
 
 export function searchHint(path: string): string {
@@ -105,19 +113,19 @@ export function searchHint(path: string): string {
 }
 
 /** 查无信封里的重试示例：坐标在 mode_reason 里给好了（`line=N, upto=M`），path 一并写实 */
-export function sectionRetryHint(path: string): string {
-  return `smart_read_section(line=<mode_reason 里的可抄坐标>, path=${q(path)})`;
+export function sectionRetryHint(path: string, docVersion?: string): string {
+  return `smart_read_section(line=<mode_reason 里的可抄坐标>, path=${q(path)}${stamp(docVersion)})`;
 }
 
 /**
  * search 命中后的下钻示例（批 B 裁定 2：命中行号本身就是合法把手）。
  * 行号落在哪一节就被哪一节吸收（裁定 24 证据 A），一次调用同时拿回正文与全局位置。
  */
-export function sectionLineHint(path: string, line: number): string {
-  return `smart_read_section(line=${line}, path=${q(path)})`;
+export function sectionLineHint(path: string, line: number, docVersion?: string): string {
+  return `smart_read_section(line=${line}, path=${q(path)}${stamp(docVersion)})`;
 }
 
 /** outline 首次响应的 hint 必须包含"如何下钻"的示例（PRD §3.2） */
-export function outlineHints(path: string, sampleRange: [number, number]): string[] {
-  return [sectionHint(path, sampleRange), searchHint(path)];
+export function outlineHints(path: string, sampleRange: [number, number], docVersion?: string): string[] {
+  return [sectionHint(path, sampleRange, 0, docVersion), searchHint(path)];
 }

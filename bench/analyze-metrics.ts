@@ -12,7 +12,7 @@ interface MetricRow {
   ts: number;
   tool: string;
   session_id: string;
-  document_id?: string;
+  doc_version?: string;
   mode: string;
   response_tokens: number;
   truncated: boolean;

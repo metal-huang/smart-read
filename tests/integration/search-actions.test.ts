@@ -280,9 +280,13 @@ describe("smart_read_search 端到端（AC-4）", () => {
     const p = searchPayload(envelope);
     const firstHitLine = Number(hitRows(p.results)[0]![1]);
     expect(envelope.next_actions_hint).toContain(
-      `smart_read_section(line=${firstHitLine}, path=${JSON.stringify(SEARCH_DOC)})`,
+      `smart_read_section(line=${firstHitLine}, path=${JSON.stringify(SEARCH_DOC)}, doc_version=${JSON.stringify(envelope.doc_version)})`,
     );
-    const rs = await call(client, "smart_read_section", { line: firstHitLine, path: SEARCH_DOC });
+    const rs = await call(client, "smart_read_section", {
+      line: firstHitLine,
+      path: SEARCH_DOC,
+      doc_version: envelope.doc_version,
+    });
     expect(rs.mode).toBe("structured");
     expect((rs.payload as { content: string }).content).toContain("令牌桶");
   });
@@ -320,8 +324,10 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
     // frontmatter 行经 PREAMBLE 桶可搜（无锚点）；裁定①后 line 把手对散行区同样有效
     expect(p.results.split("\n")[0]).toBe("3 bm25: zqxy: 甲乙丙");
     expect(p.results).toContain("# 正文 {6-8}");
-    expect(envelope.next_actions_hint).toContain(`smart_read_section(line=3, path=${JSON.stringify(FM_DOC)})`);
-    const rs = await call(client, "smart_read_section", { line: 3, path: FM_DOC });
+    expect(envelope.next_actions_hint).toContain(
+      `smart_read_section(line=3, path=${JSON.stringify(FM_DOC)}, doc_version=${JSON.stringify(envelope.doc_version)})`,
+    );
+    const rs = await call(client, "smart_read_section", { line: 3, path: FM_DOC, doc_version: envelope.doc_version });
     expect(rs.mode).toBe("structured");
     const rp = rs.payload as { content: string; section_id: string | null; line_range: [number, number] };
     expect(rp.content).toContain("甲乙丙");
@@ -333,9 +339,15 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
     const { client } = await setup();
     const envelope = await search(client, "独有词", { path: FM_ONLY_DOC });
     expect(searchPayload(envelope).total_hits).toBe(1);
-    expect(envelope.next_actions_hint).toContain(`smart_read_section(line=2, path=${JSON.stringify(FM_ONLY_DOC)})`);
+    expect(envelope.next_actions_hint).toContain(
+      `smart_read_section(line=2, path=${JSON.stringify(FM_ONLY_DOC)}, doc_version=${JSON.stringify(envelope.doc_version)})`,
+    );
     expect(envelope.next_actions_hint?.some((h) => h.startsWith("smart_read_outline("))).toBe(false);
-    const rs = await call(client, "smart_read_section", { line: 2, path: FM_ONLY_DOC });
+    const rs = await call(client, "smart_read_section", {
+      line: 2,
+      path: FM_ONLY_DOC,
+      doc_version: envelope.doc_version,
+    });
     expect((rs.payload as { content: string }).content).toContain("独有词");
   });
 

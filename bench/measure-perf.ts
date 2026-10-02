@@ -178,14 +178,14 @@ async function measureOne(key: Key): Promise<void> {
     )!;
     const giantLine = giantNode.line_range[0];
     const [h1, h1Ms] = await timed(() =>
-      handleSection({ line: giantLine, document_id: ov.document_id!, path, session_id: ov.session_id }, sessions),
+      handleSection({ line: giantLine, doc_version: ov.doc_version!, path, session_id: ov.session_id }, sessions),
     );
     const p1 = h1.payload as SectionPayload;
     const [h2, h2Ms] = await timed(() =>
       handleSection(
         {
           line: giantLine,
-          document_id: h1.document_id!,
+          doc_version: h1.doc_version!,
           content_offset: p1.next_content_offset!,
           path,
           session_id: ov.session_id,
@@ -259,7 +259,7 @@ async function measureOne(key: Key): Promise<void> {
     if (!target) throw new Error(`未找到目标节「节5」，slug 规则可能已变更`);
     const [rs] = await timed(() =>
       handleSection(
-        { line: target.line_range[0], document_id: ov.document_id!, path, session_id: ov.session_id },
+        { line: target.line_range[0], doc_version: ov.doc_version!, path, session_id: ov.session_id },
         sessions,
       ),
     );

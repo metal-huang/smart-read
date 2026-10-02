@@ -65,9 +65,13 @@ export function newSessionId(): string {
   return `sess-${randomBytes(6).toString("hex")}`;
 }
 
-/** document_id = sha256(docKey + mtimeMs + size) 前 12 位（PRD §4.2）。docKey 是规范化路径键（pathIdentity.identityKey），同一物理文件的变体拼法算出同一编号 */
-export function makeDocumentId(docKey: string, mtimeMs: number, size: number): string {
-  return createHash("sha256").update(`${docKey}\n${mtimeMs}\n${size}`).digest("hex").slice(0, 12);
+/**
+ * doc_version = sha256(docKey + 版本材料) 前 12 位（PRD §4.2，2026-10-02 裁定 30 升级为 CAS 版本戳）。
+ * docKey 是规范化路径键（pathIdentity.identityKey），同一物理文件的变体拼法算出同一戳；
+ * 版本材料分层（同日裁定）：mtimeNs 恰整秒 ⇒ 精度不可信 ⇒ 材料用全文内容哈希，否则用 mtimeNs+size。
+ */
+export function makeDocVersion(docKey: string, material: string): string {
+  return createHash("sha256").update(`${docKey}\n${material}`).digest("hex").slice(0, 12);
 }
 
 export class SessionManager {
@@ -111,17 +115,17 @@ export class SessionManager {
     return session;
   }
 
-  getDoc(session: Session, documentId: string): DocState | undefined {
-    return session.docs.get(documentId);
+  getDoc(session: Session, docVersion: string): DocState | undefined {
+    return session.docs.get(docVersion);
   }
 
   putDoc(session: Session, state: DocState): void {
-    session.docs.set(state.documentId, state);
+    session.docs.set(state.docVersion, state);
   }
 
   /** F2：文件改动后清退旧版本条目（否则白占 LRU 槽，且文档清单出现同路径两条） */
-  deleteDoc(session: Session, documentId: string): void {
-    session.docs.delete(documentId);
+  deleteDoc(session: Session, docVersion: string): void {
+    session.docs.delete(docVersion);
   }
 
   /** TTL 惰性清扫：每次请求入口调用，删除超时会话并顺带回收空闲的解析条目 */

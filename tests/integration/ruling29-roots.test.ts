@@ -156,10 +156,10 @@ describe("裁定 29：客户端不支持 roots", () => {
 
   it("section/search 同样走 cwd 回退并声明", async () => {
     const client = await setupWithoutRoots();
-    const sec = await call(client, "smart_read_section", { path: CWD_REL, line: 1 });
-    expect(sec.notices?.some((n) => n.includes("相对路径已按服务端工作目录解析为"))).toBe(true);
     const sea = await call(client, "smart_read_search", { path: CWD_REL, query: "正文" });
     expect(sea.notices?.some((n) => n.includes("相对路径已按服务端工作目录解析为"))).toBe(true);
+    const sec = await call(client, "smart_read_section", { path: CWD_REL, line: 1, doc_version: sea.doc_version });
+    expect(sec.notices?.some((n) => n.includes("相对路径已按服务端工作目录解析为"))).toBe(true);
   });
 
   it("绝对路径照旧，无 cwd 声明", async () => {

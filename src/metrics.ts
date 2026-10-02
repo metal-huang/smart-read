@@ -9,7 +9,7 @@ import type { Mode, ToolName } from "./types.js";
 export interface RequestMetric {
   tool: ToolName;
   session_id: string;
-  document_id?: string;
+  doc_version?: string;
   mode: Mode;
   /** 响应体 token 估算值——即"预算账本"的出口 */
   response_tokens: number;

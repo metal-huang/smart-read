@@ -62,18 +62,19 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     const requiredOf = (name: string) => byName[name]!.inputSchema.required as string[];
 
     expect(requiredOf("smart_read_outline")).toEqual(["path"]);
-    // 裁定 22⑤：续读游标改名换语义——就是源文件行号，从 1 数
-    expect(propsOf("smart_read_outline")).toEqual(["path", "outline_from_line", "session_id"]);
+    // 裁定 22⑤：续读游标改名换语义——就是源文件行号，从 1 数；裁定 30：续读时 doc_version 必填（首页发戳不收戳）
+    expect(propsOf("smart_read_outline")).toEqual(["path", "outline_from_line", "doc_version", "session_id"]);
 
     // 裁定 24：入口把手是目录那一行本身（"heading 与 line 至少给一个"是跨字段规则，走 refine 而不是
-    // required 列表）；2026-09-28 裁定 28：path 提为必填——焦点机制退役，缺 path 走 -32602 而非信封
-    expect(requiredOf("smart_read_section")).toEqual(["path"]);
+    // required 列表）；2026-09-28 裁定 28：path 提为必填——焦点机制退役，缺 path 走 -32602 而非信封；
+    // 2026-10-02 裁定 30：doc_version 提为必填（CAS 版本戳，不是定位凭证）
+    expect(requiredOf("smart_read_section")).toEqual(["path", "doc_version"]);
     expect(propsOf("smart_read_section")).toEqual(
       expect.arrayContaining([
         "heading",
         "line",
         "upto",
-        "document_id",
+        "doc_version",
         "depth",
         "content_offset",
         "path",
@@ -126,15 +127,33 @@ describe("S4 用法错误 → -32602（各工具按动作必填）", () => {
 
   it("section 既不给标题也不给行号 → -32602（裁定 24：两者至少给一个）", async () => {
     const { client } = await setup();
-    const none = await expectProtocolError(client, "smart_read_section", { path: STRUCTURED, depth: 1 }, -32602);
+    // 版本戳带上（否则 zod 对象层先报缺戳，refine 的 heading/line 规则轮不到跑）
+    const stamp = (await outline(client)).doc_version!;
+    const none = await expectProtocolError(
+      client,
+      "smart_read_section",
+      { path: STRUCTURED, depth: 1, doc_version: stamp },
+      -32602,
+    );
     expect(none.message).toContain("heading");
     expect(none.message).toContain("line");
-    // 只剩可选字段的两种单把手调用都不该再被拒（旧契约下缺 document_id 一律 -32602）
+    // 裁定 30：缺 doc_version 同样是 -32602 用法错误，消息带教学（先调 outline/search 取戳）
+    const noStamp = await expectProtocolError(client, "smart_read_section", { line: 3, path: STRUCTURED }, -32602);
+    expect(noStamp.message).toContain("doc_version");
+    expect(noStamp.message).toContain("版本戳");
+    // 把手 + 版本戳齐全的两种单把手调用都不该再被拒
+    const ov = await outline(client);
     await expect(
-      client.callTool({ name: "smart_read_section", arguments: { line: 3, path: STRUCTURED } }),
+      client.callTool({
+        name: "smart_read_section",
+        arguments: { line: 3, path: STRUCTURED, doc_version: ov.doc_version },
+      }),
     ).resolves.toBeTruthy();
     await expect(
-      client.callTool({ name: "smart_read_section", arguments: { heading: "任何", path: STRUCTURED } }),
+      client.callTool({
+        name: "smart_read_section",
+        arguments: { heading: "任何", path: STRUCTURED, doc_version: ov.doc_version },
+      }),
     ).resolves.toBeTruthy();
   });
 
@@ -144,8 +163,13 @@ describe("S4 用法错误 → -32602（各工具按动作必填）", () => {
     expect(sec.message).toContain("path");
     const sea = await expectProtocolError(client, "smart_read_search", { query: "架构" }, -32602);
     expect(sea.message).toContain("path");
-    // 带上 path 的同一调用立即恢复为正常信封——它死在参数校验层，不死于业务层
-    const ok = await callTool(client, "smart_read_section", { line: 3, path: STRUCTURED });
+    // 带上 path 的同一调用立即恢复为正常信封——它死在参数校验层，不死于业务层（裁定 30：版本戳也带上）
+    const ov = await outline(client);
+    const ok = await callTool(client, "smart_read_section", {
+      line: 3,
+      path: STRUCTURED,
+      doc_version: ov.doc_version!,
+    });
     expect(ok.mode).toBe("structured");
   });
 
@@ -210,15 +234,16 @@ describe("S5/S6 outline 冒烟与会话复用", () => {
     expect(envelope.session_id).toMatch(/^sess-[0-9a-f]{12}$/);
     expect(envelope.mode).toBe("structured");
     expect(typeof envelope.token_estimate).toBe("number");
-    expect(envelope.document_id).toBeTruthy();
+    expect(envelope.doc_version).toBeTruthy();
     const hints = envelope.next_actions_hint ?? [];
-    // 裁定 24：下钻 hint 只准出现目录那一行上抄得到的值（行号范围），不再夹版本凭证；
-    // 裁定 28：path 必填，hint 里带写实的 path
+    // 裁定 24：下钻 hint 只准出现目录那一行上抄得到的值（行号范围）；
+    // 裁定 28：path 必填，hint 里带写实的 path；
+    // 裁定 30（2026-10-02）：hint 一律印上 doc_version 版本戳——回传它=并发校验
     const drill = hints.find((h) => h.startsWith("smart_read_section(line="));
     expect(drill).toBeTruthy();
-    expect(drill!).toMatch(/^smart_read_section\(line=\d+, upto=\d+, depth=0, path=".+"\)$/);
+    expect(drill!).toMatch(/^smart_read_section\(line=\d+, upto=\d+, depth=0, path=".+", doc_version=".+"\)$/);
     expect(drill!).toContain(`path=${JSON.stringify(STRUCTURED)}`);
-    expect(drill!).not.toContain("document_id");
+    expect(drill!).toContain(`doc_version=${JSON.stringify(envelope.doc_version!)}`);
     // PRD §3.2：hint 必须是可被 Agent 直接调用的真工具名，不得残留旧 action 名
     expect(hints.some((h) => /\bread_section\(/.test(h))).toBe(false);
     const structure = (
@@ -254,7 +279,7 @@ describe("其余两工具冒烟（不抛异常、走 in-band 信封）", () => {
     const first = outlineEntries((ov.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure)[0]!;
     const rs = await callTool(client, "smart_read_section", {
       line: first.line_range[0],
-      document_id: ov.document_id!,
+      doc_version: ov.doc_version!,
       path: STRUCTURED,
     });
     expect(rs.mode).toBe("structured");

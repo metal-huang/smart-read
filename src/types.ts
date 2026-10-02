@@ -13,6 +13,11 @@ export interface OutlineArgs {
    * 取消"序位"这个概念后，下钻入口与翻页游标是同一个坐标系，调用方不必在两数之间换算。
    */
   outline_from_line?: number;
+  /**
+   * 版本戳（2026-10-02 裁定 30）：带 outline_from_line 续读时**必填**——目录跨页撕裂与正文同族，
+   * 戳不符则游标作废、in-band 信封让它从第一页重取。首页不需要（outline 是发戳方）。
+   */
+  doc_version?: string;
   session_id?: string;
 }
 
@@ -32,10 +37,10 @@ export interface SectionArgs {
   /** 可选自证：同一行尾注里的结束行号，与当前版本不符即按漂移处理 */
   upto?: number;
   /**
-   * 不再是入口凭证（裁定 24）：所有响应仍回带它作交叉引用；显式带上时服务端照旧比对，
-   * 对不上按漂移报新坐标（不判失败）。
+   * CAS 版本戳（2026-10-02 裁定 30，**必填**）：outline/search 响应回带它，回传它 = 并发校验——
+   * 对不上说明文件变了或戳拿错了。它**不是定位凭证**：定位仍是 path + 标题/行号，它是必回的校验戳。
    */
-  document_id?: string;
+  doc_version: string;
   depth?: number;
   content_offset?: number;
   /** 必填（裁定 28）：目录那一行不含文档坐标，读的哪份文档由它锚定 */
@@ -58,7 +63,8 @@ export interface SearchArgs {
 /** 公共响应信封（PRD §3.2） */
 export interface Envelope {
   session_id: string;
-  document_id?: string;
+  /** 版本戳回带（裁定 30）：下次 section/目录续读调用必须原样回传，服务端据此做并发校验 */
+  doc_version?: string;
   mode: Mode;
   mode_reason?: string;
   token_estimate: number;
@@ -161,15 +167,16 @@ export interface StructureScore {
 }
 
 /**
- * 解析产物（进程级共享，设计 §10 裁定 2）：按 absPath + mtime + size 键控，跨会话复用。
+ * 解析产物（进程级共享，设计 §10 裁定 2）：按 docKey + 版本材料键控，跨会话复用。
  * 会话只持有阅读轨迹，不复制这些数据。
  */
 export interface ParsedDoc {
-  documentId: string;
+  /** CAS 版本戳（裁定 30）：sha256(docKey + 版本材料)；版本材料分层——mtimeNs 带亚秒小数用 mtime+size，恰整秒（精度不可信）升级全文内容哈希 */
+  docVersion: string;
   absPath: string;
   /**
    * 文档身份键（2026-10-02 裁定：同一物理文件身份只有一个）= identityKey(absPath)：
-   * 符号链接拆掉 + Windows 小写归一。document_id、解析缓存键、漂移/改动比对一律用它；
+   * 符号链接拆掉 + Windows 小写归一。doc_version、解析缓存键、漂移/改动比对一律用它；
    * absPath 保留调用方给的形态，只服务展示（file_meta.path、hint、清单）。
    */
   docKey: string;
@@ -224,7 +231,7 @@ export interface SectionHandle {
 
 /** 会话内的文档条目：登记本会话打开的文档（查无信封的文档清单要用），解析产物指向共享 ParsedDoc（裁定 2） */
 export interface DocState {
-  documentId: string;
+  docVersion: string;
   parsed: ParsedDoc;
   lastAccess: number;
 }
@@ -241,5 +248,5 @@ export interface CacheStats {
 export interface DocListing {
   path: string;
   title: string;
-  document_id: string;
+  doc_version: string;
 }

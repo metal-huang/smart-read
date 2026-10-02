@@ -6,6 +6,7 @@
  * 解析失败回 in-band 信封 + 会话内文档清单。
  * 错误策略：业务失败走 in-band 信封，不向协议层抛业务异常。
  */
+import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { CONFIG } from "./config.js";
@@ -26,7 +27,7 @@ import {
 } from "./envelope.js";
 import { cwdAnchor, type PathAnchor } from "./roots.js";
 import { identityKey } from "./pathIdentity.js";
-import { makeDocumentId, type Session, SessionManager } from "./session/sessionManager.js";
+import { makeDocVersion, type Session, SessionManager } from "./session/sessionManager.js";
 import { parseCacheKey, parsedWeight } from "./session/parseCache.js";
 import { parseStructure } from "./pipeline/structureParser.js";
 import { detect } from "./pipeline/formatDetector.js";
@@ -85,6 +86,10 @@ function deriveTitle(roots: IndexedNode[], absPath: string, mode: Mode): string 
   return text.length > 0 ? text : basename(absPath);
 }
 
+/** CAS 戳不符的统一措辞（裁定 30）：不归因——"文件改了"与"戳来自别份文档"服务端分不出来，两种可能都摆给调用方 */
+const STALE_STAMP_NOTICE =
+  "你带的版本戳与当前版本不符（文件在你取戳后很可能被改过，也不排除戳来自别份文档）。已按当前版本照读；你手里的目录和已读内容可能过期，建议重取目录";
+
 function businessFailure(tool: ToolName, session: Session, reason: string, hints: string[]): Envelope {
   return makeEnvelope({
     tool,
@@ -120,23 +125,26 @@ function unresolvedFailure(
   tool: "smart_read_section" | "smart_read_search",
   session: Session,
   reason: string,
-  opts: { requested?: string; documentId?: string; path?: string } = {},
+  opts: { requested?: string; docVersion?: string; path?: string } = {},
 ): Envelope {
   const documents: DocListing[] = [];
   const keys = Array.from(session.docs.keys());
   for (const key of keys) {
     const doc = session.docs.get(key);
-    if (doc) documents.push({ path: doc.parsed.absPath, title: doc.parsed.title, document_id: doc.documentId });
+    if (doc) documents.push({ path: doc.parsed.absPath, title: doc.parsed.title, doc_version: doc.docVersion });
   }
   const hintPath = opts.path ?? documents[0]?.path ?? "<markdown 文件路径>";
   const hints =
     documents.length > 0
-      ? [outlineHint(hintPath), tool === "smart_read_search" ? searchHint(hintPath) : sectionRetryHint(hintPath)]
+      ? [
+          outlineHint(hintPath),
+          tool === "smart_read_search" ? searchHint(hintPath) : sectionRetryHint(hintPath, opts.docVersion),
+        ]
       : [outlineHint(hintPath)];
   return makeEnvelope({
     tool,
     sessionId: session.id,
-    documentId: opts.documentId,
+    docVersion: opts.docVersion,
     mode: "plain_text",
     modeReason: reason,
     payload: { requested: opts.requested, documents },
@@ -151,7 +159,7 @@ type Loaded =
 function buildParsedDoc(
   absPath: string,
   docKey: string,
-  documentId: string,
+  docVersion: string,
   mtimeMs: number,
   sizeBytes: number,
   source: string,
@@ -169,7 +177,7 @@ function buildParsedDoc(
   const search = buildSearchIndex(indexed.roots, source, lineStarts);
   const tags = buildAllTags(search, { maxTags: CONFIG.searchTagsMax, maxChars: CONFIG.searchTagChars });
   const doc: ParsedDoc = {
-    documentId,
+    docVersion,
     absPath,
     docKey,
     mtimeMs,
@@ -256,8 +264,9 @@ function finalizeEnvelope(
 
 /**
  * 装载文档（PRD §4.2 + 裁定 2）：`stat` 定版本 → 进程级解析缓存 → 会话轨迹。
- * 命中解析缓存时**连文件都不读**（documentId 只依赖 mtime/size）；文件被改则键变，
- * 旧版本条目由缓存清退（记一次 rebuild），会话侧旧轨迹同批清退（F2）。
+ * 细粒度 mtime 的文档命中缓存时**连文件都不读**；恰整秒 mtime（精度不可信）的文档按分层戳
+ * 每次读全文算内容哈希（裁定 30）。文件被改则键变，旧版本条目由缓存清退（记一次 rebuild），
+ * 会话侧旧轨迹同批清退（F2）。
  */
 async function loadDocByPath(
   session: Session,
@@ -278,7 +287,8 @@ async function loadDocByPath(
   }
   let statResult;
   try {
-    statResult = await stat(absPath);
+    // BigInt 模式取 mtimeNs：分层戳（2026-10-02 裁定 30）按"恰整秒 ⇒ 精度不可信"分流
+    statResult = await stat(absPath, { bigint: true });
   } catch {
     return {
       ok: false,
@@ -288,7 +298,7 @@ async function loadDocByPath(
     };
   }
   // G2 大小上限：用 stat 的字节数判定，超限**不读入内存**
-  if (statResult.size > sessions.policy.maxFileSizeBytes) {
+  if (statResult.size > BigInt(sessions.policy.maxFileSizeBytes)) {
     return {
       ok: false,
       envelope: businessFailure(
@@ -301,10 +311,30 @@ async function loadDocByPath(
   }
 
   // 2026-10-02 裁定：文档身份一律走规范化路径键（符号链接拆掉 + Windows 小写归一）——
-  // 同一物理文件的变体拼法共享同一 document_id、同一缓存条目、同一漂移比对基准
+  // 同一物理文件的变体拼法共享同一 doc_version、同一缓存条目、同一漂移比对基准
   const docKey = identityKey(absPath);
-  const documentId = makeDocumentId(docKey, statResult.mtimeMs, statResult.size);
-  const cacheKey = parseCacheKey(docKey, statResult.mtimeMs, statResult.size);
+  // 分层戳（2026-10-02 裁定 30）：mtime 恰整秒 ⇒ 粗粒度文件系统（FAT32 两秒一跳、1 秒网络盘）
+  // 存不出带小数的时间戳 ⇒ 精度不可信 ⇒ 版本材料升级为全文内容哈希——漏检方向不存在（能存小数的盘
+  // 不会把写入时刻恰好压成整秒），代价是这类文件每次校验都要读全文+哈希（≤2MiB 几毫秒）；
+  // 带亚秒小数 ⇒ 材料用 mtimeNs+size，缓存命中时连文件都不读（旧行为保留）。doc_version 对调用方
+  // 是不透明串，两种材料形态共存无妨；解析缓存键用同一份材料。
+  let material: string;
+  let bytes: Buffer | undefined;
+  if (statResult.mtimeNs % 1_000_000_000n === 0n) {
+    try {
+      bytes = await readFile(absPath);
+    } catch {
+      return {
+        ok: false,
+        envelope: businessFailure(tool, session, `文件读取失败: ${absPath}`, [outlineHint(absPath)]),
+      };
+    }
+    material = `content:${createHash("sha256").update(bytes).digest("hex")}`;
+  } else {
+    material = `mtime:${statResult.mtimeNs}\n${statResult.size}`;
+  }
+  const docVersion = makeDocVersion(docKey, material);
+  const cacheKey = parseCacheKey(docKey, material);
   let parsed: ParsedDoc;
   let cacheHit: boolean;
   let parseMs = 0;
@@ -316,14 +346,15 @@ async function loadDocByPath(
   } else {
     sessions.parseCache.recordMiss();
     cacheHit = false;
-    let bytes: Buffer;
-    try {
-      bytes = await readFile(absPath);
-    } catch {
-      return {
-        ok: false,
-        envelope: businessFailure(tool, session, `文件读取失败: ${absPath}`, [outlineHint(absPath)]),
-      };
+    if (bytes === undefined) {
+      try {
+        bytes = await readFile(absPath);
+      } catch {
+        return {
+          ok: false,
+          envelope: businessFailure(tool, session, `文件读取失败: ${absPath}`, [outlineHint(absPath)]),
+        };
+      }
     }
     // G1 魔数嗅探 + BOM 剥离（BOM 留着会让首行标题变成 "\uFEFF# 标题"，D 组保真与文档头识别一起破）
     const sniffed = detect(absPath, bytes);
@@ -336,9 +367,9 @@ async function loadDocByPath(
     const built = buildParsedDoc(
       absPath,
       docKey,
-      documentId,
-      statResult.mtimeMs,
-      statResult.size,
+      docVersion,
+      Number(statResult.mtimeMs),
+      Number(statResult.size),
       bytes.toString("utf8").replace(/^\uFEFF/, ""),
       sessions.policy.convenience.outlineFirstLineEnabled,
     );
@@ -353,16 +384,16 @@ async function loadDocByPath(
   const keys = Array.from(session.docs.keys());
   for (const key of keys) {
     const existing = session.docs.get(key);
-    if (existing && existing.parsed.docKey === docKey && existing.documentId !== documentId) {
+    if (existing && existing.parsed.docKey === docKey && existing.docVersion !== docVersion) {
       changed = true;
       staleKeys.push(key);
     }
   }
   for (const key of staleKeys) sessions.deleteDoc(session, key);
 
-  const trajectory = sessions.getDoc(session, documentId);
+  const trajectory = sessions.getDoc(session, docVersion);
   const doc: DocState = trajectory ?? {
-    documentId,
+    docVersion,
     parsed,
     lastAccess: Date.now(),
   };
@@ -409,6 +440,20 @@ export async function handleOutline(
   const loaded = await loadDocByPath(session, sessions, opened.absPath, "smart_read_outline");
   if (!loaded.ok) return withSessionNotice(loaded.envelope, staleSession);
   const { doc, changed, cacheHit, parseMs } = loaded;
+
+  // 裁定 30 目录分页带戳：带 outline_from_line 续读时 doc_version 必填（zod 层已挡缺失），
+  // 戳不符 ⇒ 跨页游标建立在旧版本上（目录跨页撕裂与正文同族）⇒ in-band 信封让它从第一页重取
+  if (args.outline_from_line !== undefined && args.doc_version !== doc.docVersion) {
+    return withSessionNotice(
+      businessFailure(
+        "smart_read_outline",
+        session,
+        `目录续读游标作废：你带的版本戳与当前版本不符（文件在你取戳后很可能被改过，也不排除戳来自别份文档），跨页目录可能来自不同版本、拼起来就是撕裂的。已拒绝本页——从第一页重取目录（不带 outline_from_line）`,
+        [outlineHint(doc.parsed.absPath)],
+      ),
+      staleSession,
+    );
+  }
 
   // 管线顺序钉死：先按评分折叠出呈现序列（已随文档缓存），再在序列上截窗（裁定 11）
   const limits: OutlineLimits = { maxBytes: CONFIG.outlineWindowMaxBytes, maxLines: CONFIG.outlineWindowMaxLines };
@@ -515,9 +560,11 @@ function outlineEnvelope({
     hints.push(outlineFromLineHint(p.absPath, window.next_outline_from_line));
   }
   hints.push(
-    ...(window.entries.length > 0 ? outlineHints(p.absPath, window.entries[0].line_range) : [searchHint(p.absPath)]),
+    ...(window.entries.length > 0
+      ? outlineHints(p.absPath, window.entries[0].line_range, doc.docVersion)
+      : [searchHint(p.absPath)]),
   );
-  if (rendered.presentation.folded_below_level !== null) hints.push(unfoldHint(p.absPath));
+  if (rendered.presentation.folded_below_level !== null) hints.push(unfoldHint(p.absPath, doc.docVersion));
 
   const notices: string[] = [];
   if (changed) notices.push("文件已被修改，结构已重新解析");
@@ -529,7 +576,7 @@ function outlineEnvelope({
   const input: EnvelopeInput = {
     tool: "smart_read_outline",
     sessionId: session.id,
-    documentId: doc.documentId,
+    docVersion: doc.docVersion,
     mode: p.mode,
     modeReason: p.modeReason,
     payload,
@@ -780,13 +827,12 @@ function resolveByLine(p: ParsedDoc, nodes: IndexedNode[], line: number): { node
  *
  * @param versionChanged 服务端是否检出"文件在你上次取目录后被改过"（决定 notice 说漂移还是说把手互斥）
  */
-function locateSection(p: ParsedDoc, args: SectionArgs, documentId: string, versionChanged: boolean): Located {
+function locateSection(p: ParsedDoc, args: SectionArgs, docVersion: string, versionChanged: boolean): Located {
   const notices: string[] = [];
-  const staleVersion = args.document_id !== undefined && args.document_id !== documentId;
-  if (staleVersion) {
-    notices.push(
-      `你带的 document_id=${args.document_id} 与当前版本 ${documentId} 不符（文件在取目录后被改过），已按当前版本读取`,
-    );
+  // CAS 版本戳（裁定 30）：戳不符不归因——"文件改了"与"戳来自别份文档"服务端分不出来，两种可能都摆给调用方
+  const staleStamp = args.doc_version !== docVersion;
+  if (staleStamp) {
+    notices.push(STALE_STAMP_NOTICE);
   }
   const nodes = Array.from(p.index.values());
 
@@ -808,11 +854,12 @@ function locateSection(p: ParsedDoc, args: SectionArgs, documentId: string, vers
     wrong.push(`第 ${args.line} 行`);
   if (args.upto !== undefined && args.upto !== end) wrong.push(`结束行 ${args.upto}`);
   if (wrong.length > 0) {
-    // 版本没变过就不要说"与当前版本不符"——那是把 Agent 推向一次毫无收益的重取目录
+    // 措辞三分叉（裁定 30）：有真凭（会话检出改动 / 戳不符）才说"与当前版本不符"；
+    // 戳与当前一致才有资格说"文件版本没变"（此刻它是真话）；其余情形不许下版本断言
     notices.push(
-      versionChanged || staleVersion
+      versionChanged || staleStamp
         ? `你给的坐标（${wrong.join("、")}）与当前版本不符：《${nodeHeading(node)}》现在在 ${start}-${end} 行，已按新坐标返回`
-        : `你给的坐标（${wrong.join("、")}）与这一节当前的坐标不符（文件版本没变）：《${nodeHeading(node)}》的行号范围是 ${start}-${end}，已照读`,
+        : `你给的坐标（${wrong.join("、")}）与这一节当前的坐标不符（文件版本没变——你带的版本戳与当前一致）：《${nodeHeading(node)}》的行号范围是 ${start}-${end}，已照读`,
     );
   }
   return { node, notices };
@@ -823,7 +870,7 @@ function sectionEnvelope(
   p: ParsedDoc,
   opts: {
     sessionId: string;
-    documentId: string;
+    docVersion: string;
     payload: unknown;
     hints: string[];
     notices: string[];
@@ -836,7 +883,7 @@ function sectionEnvelope(
   return makeEnvelope({
     tool: "smart_read_section",
     sessionId: opts.sessionId,
-    documentId: opts.documentId,
+    docVersion: opts.docVersion,
     mode: p.mode,
     modeReason: p.modeReason,
     payload: opts.payload,
@@ -863,6 +910,33 @@ export async function handleSection(
   if (!loaded.ok) return withSessionNotice(loaded.envelope, staleSession);
   const { doc, changed, cacheHit, parseMs } = loaded;
   const p = doc.parsed;
+  // CAS 版本戳（裁定 30）：doc_version 必填，戳不符 = 文件改了或戳拿错了（不归因）
+  const staleStamp = args.doc_version !== doc.docVersion;
+  // CAS 已报过的，会话级漂移 notice（"文件已被修改"）不重复报
+  const changedNotice = changed && !staleStamp ? ["文件已被修改，结构已重新解析"] : [];
+
+  // 裁定 30 游标作废分叉：戳不符 + content_offset 续读 ⇒ 旧 offset 对新版本无意义，绝不能软照读——
+  // in-band 信封拒绝这个 offset，并在当前版本里重新定位那一节，给不带 offset 的可抄把手
+  if (staleStamp && args.content_offset !== undefined) {
+    const relocated = locateSection(p, { ...args, content_offset: undefined }, doc.docVersion, changed);
+    const hints =
+      "miss" in relocated
+        ? [outlineHint(p.absPath)]
+        : [sectionHint(p.absPath, relocated.node.lineRange, 0, doc.docVersion)];
+    return withSessionNotice(
+      businessFailure(
+        "smart_read_section",
+        session,
+        `版本戳与当前版本不符，且你带的 content_offset=${args.content_offset} 是旧版本的续读游标——对当前版本无意义，已作废拒绝（绝不拿旧游标切新版本）。${
+          "miss" in relocated
+            ? "当前版本里定位不到那一节，请重取目录重新定位"
+            : "已在当前版本重新定位到那一节：用 hint 里不带 content_offset 的调用从头读它"
+        }`,
+        hints,
+      ),
+      staleSession,
+    );
+  }
 
   // 散行区读取（2026-09-27 裁定①）：行号落在首标题之前（frontmatter 名片与无属主行）时直接返回
   // 该区域原文——它不是章节（无 id/路径/面包屑），但 search 印出的行号必须是有效把手，不许吃查无信封。
@@ -870,10 +944,8 @@ export async function handleSection(
   const preambleEnd = (p.roots[0]?.lineRange[0] ?? 1) - 1;
   if (args.heading === undefined && args.line !== undefined && args.line >= 1 && args.line <= preambleEnd) {
     const { payload, notices } = readPreamble(p.source, p.lineStarts, preambleEnd, args.content_offset);
-    if (args.document_id !== undefined && args.document_id !== doc.documentId) {
-      notices.unshift(
-        `你带的 document_id=${args.document_id} 与当前版本 ${doc.documentId} 不符（文件在取目录后被改过），已按当前版本读取`,
-      );
+    if (staleStamp) {
+      notices.unshift(STALE_STAMP_NOTICE);
     }
     if (args.upto !== undefined && args.upto !== preambleEnd) {
       notices.push(`你给的坐标（结束行 ${args.upto}）与散行区当前的范围不符：第 1-${preambleEnd} 行，已照读`);
@@ -886,12 +958,12 @@ export async function handleSection(
     return finalizeEnvelope(
       sectionEnvelope(p, {
         sessionId: session.id,
-        documentId: doc.documentId,
+        docVersion: doc.docVersion,
         payload,
         hints: payload.truncated
-          ? [sectionOffsetHint(p.absPath, payload.line_range, payload.next_content_offset ?? 0)]
-          : [sectionHint(p.absPath, firstRoot.lineRange), searchHint(p.absPath)],
-        notices: [...(changed ? ["文件已被修改，结构已重新解析"] : []), ...notices],
+          ? [sectionOffsetHint(p.absPath, payload.line_range, payload.next_content_offset ?? 0, doc.docVersion)]
+          : [sectionHint(p.absPath, firstRoot.lineRange, 0, doc.docVersion), searchHint(p.absPath)],
+        notices: [...changedNotice, ...notices],
         truncated: payload.truncated,
         cacheHit,
         continueOffset: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
@@ -902,12 +974,12 @@ export async function handleSection(
     );
   }
 
-  const located = locateSection(p, args, doc.documentId, changed);
+  const located = locateSection(p, args, doc.docVersion, changed);
   if ("miss" in located) {
     return withSessionNotice(
       unresolvedFailure("smart_read_section", session, located.miss, {
         requested: args.heading ?? String(args.line ?? ""),
-        documentId: doc.documentId,
+        docVersion: doc.docVersion,
         path: p.absPath,
       }),
       staleSession,
@@ -922,22 +994,25 @@ export async function handleSection(
 
   let hints: string[];
   if (payload.truncated && payload.next_content_offset !== null) {
-    hints = [sectionOffsetHint(p.absPath, node.lineRange, payload.next_content_offset), searchHint(p.absPath)];
+    hints = [
+      sectionOffsetHint(p.absPath, node.lineRange, payload.next_content_offset, doc.docVersion),
+      searchHint(p.absPath),
+    ];
   } else if (node.children.length > 0) {
-    hints = [sectionHint(p.absPath, node.children[0].lineRange), searchHint(p.absPath)];
+    hints = [sectionHint(p.absPath, node.children[0].lineRange, 0, doc.docVersion), searchHint(p.absPath)];
   } else {
     // 裁定 25：读完叶子节的下一步是文档顺序上的下一节（前序扁平序列的下一个节点）；
     // 已是全文最后一节时回退 search——原来一律指 status，而 status 给不出"接下来读哪"
     const nxt = nextInDocOrder(p.roots, node);
-    hints = nxt ? [sectionHint(p.absPath, nxt.lineRange)] : [searchHint(p.absPath)];
+    hints = nxt ? [sectionHint(p.absPath, nxt.lineRange, 0, doc.docVersion)] : [searchHint(p.absPath)];
   }
 
   // 漂移不拒读（裁定 24）：正文照给，偏移与新坐标写在 notices 里，重不重取大纲由调用方判
-  const allNotices = [...(changed ? ["文件已被修改，结构已重新解析"] : []), ...locateNotices, ...notices];
+  const allNotices = [...changedNotice, ...locateNotices, ...notices];
   return finalizeEnvelope(
     sectionEnvelope(p, {
       sessionId: session.id,
-      documentId: doc.documentId,
+      docVersion: doc.docVersion,
       payload,
       hints,
       notices: allNotices,
@@ -987,7 +1062,7 @@ export async function handleSearch(
       hints.push(outlineHint(p.absPath));
     } else {
       // hint 恒指首个命中：散行区命中同样可下钻（2026-09-27 裁定①——section 直接返回该区域原文）
-      hints.push(sectionLineHint(p.absPath, hits[0].line));
+      hints.push(sectionLineHint(p.absPath, hits[0].line, doc.docVersion));
       if (formatted.truncated) hints.push(searchHint(p.absPath));
     }
     const notices: string[] = [];
@@ -1009,7 +1084,7 @@ export async function handleSearch(
     const input: EnvelopeInput = {
       tool: "smart_read_search",
       sessionId: session.id,
-      documentId: doc.documentId,
+      docVersion: doc.docVersion,
       mode: p.mode,
       modeReason: p.modeReason,
       payload,

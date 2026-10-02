@@ -13,7 +13,7 @@ const TMP = resolve(fileURLToPath(new URL("../.tmp/telemetry/", import.meta.url)
 const SAMPLE: RequestMetric = {
   tool: "smart_read_outline",
   session_id: "sess-test",
-  document_id: "doc-test",
+  doc_version: "doc-test",
   mode: "structured",
   response_tokens: 350,
   truncated: false,

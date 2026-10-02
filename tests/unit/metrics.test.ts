@@ -25,12 +25,12 @@ describe("metrics 钩子", () => {
     const rows = capture();
     const sessions = new SessionManager();
     const opened = await handleOutline({ path: STRUCTURED }, sessions);
-    // 裁定 24 之后把手是目录那一行；这里仍走行号腿（单把手写法之一），document_id 只是可选对账字段
+    // 裁定 24 之后把手是目录那一行；这里仍走行号腿（单把手写法之一），doc_version 只是可选对账字段
     const entries = outlineEntries((opened.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure);
     const rs = await handleSection(
       {
         line: entries[0].line_range[0],
-        document_id: opened.document_id!,
+        doc_version: opened.doc_version!,
         path: STRUCTURED,
         session_id: opened.session_id,
       },
@@ -39,11 +39,11 @@ describe("metrics 钩子", () => {
 
     expect(rows.map((r) => r.tool)).toEqual(["smart_read_outline", "smart_read_section"]);
     expect(rows[0].session_id).toBe(opened.session_id);
-    expect(rows[0].document_id).toBe(opened.document_id);
+    expect(rows[0].doc_version).toBe(opened.doc_version);
     expect(rows[0].response_tokens).toBe(opened.token_estimate);
     expect(rows[0].truncated).toBe(false);
-    expect(rs.document_id).toBe(opened.document_id);
-    expect(rows[1].document_id).toBe(rs.document_id);
+    expect(rs.doc_version).toBe(opened.doc_version);
+    expect(rows[1].doc_version).toBe(rs.doc_version);
     expect(rows[1].truncated).toBe(false);
     // 第二次装载同版本文件命中解析缓存
     expect(rows[1].cache_hit).toBe(true);

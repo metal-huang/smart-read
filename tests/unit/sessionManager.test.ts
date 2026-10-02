@@ -1,11 +1,11 @@
 /**
  * SessionManager 单测：会话生成/复用（F1 必报 reused）、文档轨迹 LRU(10)、
- * 会话 TTL 惰性清扫、会话数上限（F4）、document_id 生成。
+ * 会话 TTL 惰性清扫、会话数上限（F4）、doc_version 生成。
  *（已读清单 F5 与 cacheStats 观察窗随 status 工具一并删除——2026-09-27 裁定 26）
  */
 import { describe, expect, it } from "vitest";
 import { CONFIG } from "../../src/config.js";
-import { makeDocumentId, type Session, SessionManager } from "../../src/session/sessionManager.js";
+import { makeDocVersion, type Session, SessionManager } from "../../src/session/sessionManager.js";
 import { buildSearchIndex } from "../../src/search/searchIndex.js";
 import type { DocState, RenderedOutline } from "../../src/types.js";
 
@@ -16,11 +16,11 @@ const EMPTY_OUTLINE: RenderedOutline = {
 };
 
 function fakeDoc(i: number): DocState {
-  const documentId = `doc-${String(i).padStart(2, "0")}`;
+  const docVersion = `doc-${String(i).padStart(2, "0")}`;
   return {
-    documentId,
+    docVersion,
     parsed: {
-      documentId,
+      docVersion,
       absPath: `/abs/path/doc${i}.md`,
       docKey: `/abs/path/doc${i}.md`,
       mtimeMs: i,
@@ -141,11 +141,11 @@ describe("F4：进程级会话数上限", () => {
   });
 });
 
-describe("document_id 生成", () => {
+describe("doc_version 生成", () => {
   it("同输入同输出，不同输入不同输出", () => {
-    expect(makeDocumentId("/a.md", 1, 100)).toBe(makeDocumentId("/a.md", 1, 100));
-    expect(makeDocumentId("/a.md", 1, 100)).not.toBe(makeDocumentId("/a.md", 2, 100));
-    expect(makeDocumentId("/a.md", 1, 100)).not.toBe(makeDocumentId("/b.md", 1, 100));
-    expect(makeDocumentId("/a.md", 1, 100)).toMatch(/^[0-9a-f]{12}$/);
+    expect(makeDocVersion("/a.md", "mtime:1\n100")).toBe(makeDocVersion("/a.md", "mtime:1\n100"));
+    expect(makeDocVersion("/a.md", "mtime:1\n100")).not.toBe(makeDocVersion("/a.md", "mtime:2\n100"));
+    expect(makeDocVersion("/a.md", "mtime:1\n100")).not.toBe(makeDocVersion("/b.md", "mtime:1\n100"));
+    expect(makeDocVersion("/a.md", "mtime:1\n100")).toMatch(/^[0-9a-f]{12}$/);
   });
 });

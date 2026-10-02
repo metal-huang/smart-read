@@ -1,0 +1,169 @@
+/**
+ * 裁定 30（2026-10-02）集成测试：CAS 版本戳闭环。
+ * 钉子矩阵：戳一致才说「文件版本没变」；戳不符软照读 + 不归因措辞（不点名戳值、两种可能都摆上）；
+ * 戳不符 + content_offset ⇒ 游标作废 in-band 信封（绝不拿旧游标切新版本）；
+ * 目录续读带戳、戳不符 ⇒ 从第一页重取；分层戳——mtime 恰整秒的粗粒度盘升级全文哈希，
+ * 同尺寸、同 mtime 的内容改写照样被检出。
+ */
+import { beforeAll, afterAll, describe, expect, it } from "vitest";
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { Envelope, ToolName } from "../../src/types.js";
+import { createSmartReadServer } from "../../src/server.js";
+import { SessionManager } from "../../src/session/sessionManager.js";
+
+const TMP = fileURLToPath(new URL("../.tmp/r30/", import.meta.url));
+const SIMPLE_DOC = join(TMP, "simple.md");
+const LONG_SEC_DOC = join(TMP, "long-section.md");
+const BIG_OUTLINE_DOC = join(TMP, "big-outline.md");
+const WHOLE_SEC_DOC = join(TMP, "whole-second.md");
+
+function writeDocs(): void {
+  mkdirSync(TMP, { recursive: true });
+  writeFileSync(SIMPLE_DOC, "# Alpha\n\n正文甲。\n\n# Beta\n\n正文乙。\n", "utf8");
+  // 单节正文超过 sectionTokenBudget（3000）：section 截断出 content_offset 游标
+  writeFileSync(
+    LONG_SEC_DOC,
+    `# 长节\n\n${Array.from({ length: 1200 }, (_, i) => `第 ${i} 行填充文字填充文字填充文字`).join("\n\n")}\n`,
+    "utf8",
+  );
+  // 2100 个二层节：越过 outlineWindowMaxLines（2000），目录分页出 outline_from_line
+  writeFileSync(BIG_OUTLINE_DOC, Array.from({ length: 2100 }, (_, i) => `## S${i}\n\nx\n`).join("\n"), "utf8");
+}
+
+async function setup(): Promise<Client> {
+  const server = createSmartReadServer(new SessionManager({ configPath: join(TMP, "absent-config.json") }));
+  const client = new Client({ name: "r30-client", version: "0.0.1" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  return client;
+}
+
+async function call(client: Client, name: ToolName, args: Record<string, unknown>): Promise<Envelope> {
+  const result = await client.callTool({ name, arguments: args });
+  const text = (result.content as Array<{ type: string; text: string }>).find((c) => c.type === "text")!.text;
+  return JSON.parse(text) as Envelope;
+}
+
+const outline = (client: Client, path: string, extra: Record<string, unknown> = {}) =>
+  call(client, "smart_read_outline", { path, ...extra });
+const section = (client: Client, path: string, args: Record<string, unknown>) =>
+  call(client, "smart_read_section", { path, ...args });
+
+beforeAll(writeDocs);
+afterAll(() => rmSync(TMP, { recursive: true, force: true }));
+
+describe("裁定 30：措辞三分叉", () => {
+  it("戳一致 ⇒ 坐标对不上时明说「文件版本没变——你带的版本戳与当前一致」", async () => {
+    const client = await setup();
+    const opened = await outline(client, SIMPLE_DOC);
+    // Alpha 实际起于第 1 行，故意带 line=3（落在节内但不是起始行）触发坐标校验
+    const rs = await section(client, SIMPLE_DOC, { heading: "Alpha", line: 3, doc_version: opened.doc_version });
+    expect((rs.payload as { content: string }).content).toContain("# Alpha");
+    expect(rs.notices?.join()).toContain("文件版本没变——你带的版本戳与当前一致");
+  });
+
+  it("戳不符 ⇒ 软照读 + 不归因措辞：不点名戳值，「文件改了 / 戳来自别份文档」两种可能都摆上", async () => {
+    const client = await setup();
+    const opened = await outline(client, SIMPLE_DOC);
+    const rs = await section(client, SIMPLE_DOC, { heading: "Alpha", line: 3, doc_version: "bogus-stamp" });
+    expect((rs.payload as { content: string }).content).toContain("# Alpha");
+    expect(rs.notices?.join()).toContain("你带的版本戳与当前版本不符");
+    expect(rs.notices?.join()).toContain("不排除戳来自别份文档");
+    // 戳不符时不许下「文件版本没变」的版本断言（那是只有戳一致才有资格说的真话）
+    expect(rs.notices?.join()).not.toContain("文件版本没变");
+    expect(rs.notices?.join()).not.toContain(opened.doc_version);
+  });
+});
+
+describe("裁定 30：游标作废分叉（戳不符 + content_offset）", () => {
+  it("in-band 信封拒绝旧游标，hint 给不带 content_offset 的可抄把手；戳一致时同一游标照常续读", async () => {
+    const client = await setup();
+    const opened = await outline(client, LONG_SEC_DOC);
+    const first = await section(client, LONG_SEC_DOC, { heading: "长节", doc_version: opened.doc_version });
+    const firstPayload = first.payload as { truncated: boolean; next_content_offset: number | null; content: string };
+    expect(firstPayload.truncated).toBe(true);
+    const offset = firstPayload.next_content_offset;
+    expect(offset).toBeGreaterThan(0);
+
+    // 戳不符 + 旧游标 ⇒ 作废拒绝（绝不拿旧游标切新版本），协议层不抛错
+    const stale = await section(client, LONG_SEC_DOC, {
+      heading: "长节",
+      content_offset: offset,
+      doc_version: "bogus-stamp",
+    });
+    expect(stale.mode).toBe("plain_text");
+    expect(stale.payload).toBeNull();
+    expect(stale.mode_reason).toContain(`content_offset=${offset}`);
+    expect(stale.mode_reason).toContain("作废");
+    expect(
+      (stale.next_actions_hint ?? []).some(
+        (h) => h.includes("smart_read_section(") && !h.includes("content_offset") && h.includes("doc_version="),
+      ),
+    ).toBe(true);
+
+    // 对照：戳一致时同一游标照常续读
+    const cont = await section(client, LONG_SEC_DOC, {
+      heading: "长节",
+      content_offset: offset,
+      doc_version: opened.doc_version,
+    });
+    expect(cont.mode).toBe("structured");
+    expect((cont.payload as { content: string }).content.length).toBeGreaterThan(0);
+  });
+});
+
+describe("裁定 30：目录分页带戳", () => {
+  it("续读戳不符 ⇒ in-band 信让它从第一页重取；戳一致 ⇒ 正常翻页", async () => {
+    const client = await setup();
+    const first = await outline(client, BIG_OUTLINE_DOC);
+    const structure = first.payload as {
+      structure: { truncated: boolean; next_outline_from_line: number | null; remaining_entries: number };
+    };
+    expect(structure.structure.truncated).toBe(true);
+    const fromLine = structure.structure.next_outline_from_line;
+    expect(fromLine).not.toBeNull();
+
+    const stale = await outline(client, BIG_OUTLINE_DOC, {
+      outline_from_line: fromLine,
+      doc_version: "bogus-stamp",
+    });
+    expect(stale.mode).toBe("plain_text");
+    expect(stale.payload).toBeNull();
+    expect(stale.mode_reason).toContain("目录续读游标作废");
+    expect(stale.mode_reason).toContain("从第一页重取");
+
+    const next = await outline(client, BIG_OUTLINE_DOC, {
+      outline_from_line: fromLine,
+      doc_version: first.doc_version,
+    });
+    expect(next.mode).not.toBe("plain_text");
+    const nextStructure = (next.payload as { structure: { remaining_entries: number } }).structure;
+    expect(nextStructure.remaining_entries).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe("裁定 30：分层戳", () => {
+  it("mtime 恰整秒（粗粒度盘）⇒ 同尺寸、同 mtime 的内容改写照样被检出（全文哈希材料）", async () => {
+    const client = await setup();
+    // 恰整秒的 mtime：FAT32 两秒一跳 / 1 秒网络盘存不出小数 ⇒ 精度不可信 ⇒ 戳必须升级内容哈希
+    const wholeSecond = new Date(1700000000000);
+    writeFileSync(WHOLE_SEC_DOC, "# 整秒\n\n甲甲甲甲甲甲甲甲\n", "utf8");
+    utimesSync(WHOLE_SEC_DOC, wholeSecond, wholeSecond);
+    const before = await outline(client, WHOLE_SEC_DOC);
+
+    // 同尺寸改写 + mtime 压回同一整秒：mtime+size 材料必然漏检，内容哈希必须检出
+    writeFileSync(WHOLE_SEC_DOC, "# 整秒\n\n乙乙乙乙乙乙乙乙\n", "utf8");
+    utimesSync(WHOLE_SEC_DOC, wholeSecond, wholeSecond);
+    const after = await outline(client, WHOLE_SEC_DOC);
+    expect(after.doc_version).not.toBe(before.doc_version);
+
+    // 旧戳下钻 ⇒ 戳不符 notice（证明新戳已生效，而不是缓存里躺着的旧版本）
+    const rs = await section(client, WHOLE_SEC_DOC, { heading: "整秒", doc_version: before.doc_version });
+    expect(rs.notices?.join()).toContain("你带的版本戳与当前版本不符");
+    expect((rs.payload as { content: string }).content).toContain("乙乙乙乙");
+  });
+});

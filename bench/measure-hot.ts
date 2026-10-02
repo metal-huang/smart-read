@@ -52,7 +52,10 @@ const bench = new Bench({ time: 500, warmupTime: 100 });
 
 // 标题腿的取点有效性：语料里若这个标题不唯一，命中的会是"回候选"那条路径，量的就不是同一条腿了
 {
-  const probe = await handleSection({ heading: target.title, path: STRUCTURED, session_id: sid }, sessions);
+  const probe = await handleSection(
+    { heading: target.title, path: STRUCTURED, session_id: sid, doc_version: coldOutline.doc_version! },
+    sessions,
+  );
   if (probe.mode === "plain_text")
     throw new Error(`标题腿取点无效：heading="${target.title}" 在 ${STRUCTURED} 里没有唯一命中，稳态守卫无从比对`);
 }
@@ -62,24 +65,30 @@ bench
     await handleOutline({ path: STRUCTURED, session_id: sid }, sessions);
   })
   .add("outline_paged_hot", async () => {
-    await handleOutline({ path: STRUCTURED, session_id: sid, outline_from_line: pagedFromLine }, sessions);
+    await handleOutline(
+      { path: STRUCTURED, session_id: sid, outline_from_line: pagedFromLine, doc_version: coldOutline.doc_version! },
+      sessions,
+    );
   })
   .add("outline_degraded_hot", async () => {
     await handleOutline({ path: PROSE, session_id: proseSid }, sessions);
   })
   .add("section_full_hot", async () => {
     await handleSection(
-      { line: target.line_range[0], document_id: coldOutline.document_id!, path: STRUCTURED, session_id: sid },
+      { line: target.line_range[0], doc_version: coldOutline.doc_version!, path: STRUCTURED, session_id: sid },
       sessions,
     );
   })
   // 裁定 24 的标题腿：`heading` 会把全量节点各归一一次形态（O(节数)），这条腿守的就是它别悄悄退化
   .add("section_heading_hot", async () => {
-    await handleSection({ heading: target.title, path: STRUCTURED, session_id: sid }, sessions);
+    await handleSection(
+      { heading: target.title, path: STRUCTURED, session_id: sid, doc_version: coldOutline.doc_version! },
+      sessions,
+    );
   })
   .add("section_chunk_hot", async () => {
     await handleSection(
-      { line: proseEntry.line_range[0], document_id: coldProse.document_id!, path: PROSE, session_id: proseSid },
+      { line: proseEntry.line_range[0], doc_version: coldProse.doc_version!, path: PROSE, session_id: proseSid },
       sessions,
     );
   });

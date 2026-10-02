@@ -12,7 +12,7 @@ smart_read_outline ──目录（一行一节）──▶ 你挑一行
                                    smart_read_section ──▶ 只有那一节的正文
 ```
 
-> **下钻只需照抄目录那一行**（裁定 24，2026-09-25 落地）：`heading`（那一行的标题文本）+ `line`/`upto`（同一行尾注的 `{起-止}`），**标题与行号至少给一个**，`document_id` 不必带。文件改过导致坐标漂移时不拒读，而是在 `notices` 里告诉你它现在在哪几行。理由与三态细则见 [DESIGN 定位把手改判](docs/design/20260925_DESIGN_章节定位把手改判.md)。
+> **下钻只需照抄目录那一行**（裁定 24，2026-09-25 落地）：`heading`（那一行的标题文本）+ `line`/`upto`（同一行尾注的 `{起-止}`），**标题与行号至少给一个**；再带上响应回带的 `doc_version` 版本戳（2026-10-02 裁定 30 起必填，照抄回传即是并发校验）。文件改过导致坐标漂移时不拒读，而是在 `notices` 里告诉你它现在在哪几行。理由与三态细则见 [DESIGN 定位把手改判](docs/design/20260925_DESIGN_章节定位把手改判.md)。
 
 ---
 
@@ -50,14 +50,14 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 
 ## 二、一次真实调用长什么样
 
-下面 outline 与 search 两段是 2026-09-26 批 B（search 实装 + 大纲 tags）落地后从当前 `src` 现跑捕获的真实响应（只删长了正文与后续条目）；降级与拒读两段仍是 2026-09-24 走编译产物 `dist/index.js` 的 stdio 抓取，那几处契约未被触及，但**数字与 `document_id` 会随文件内容变化**，照抄前请自己跑一遍。
+下面 outline 与 search 两段是 2026-09-26 批 B（search 实装 + 大纲 tags）落地后从当前 `src` 现跑捕获的真实响应（只删长了正文与后续条目）；降级与拒读两段仍是 2026-09-24 走编译产物 `dist/index.js` 的 stdio 抓取，那几处契约未被触及，但**数字与 `doc_version` 会随文件内容变化**，照抄前请自己跑一遍。
 
 **1）第一次调用必先给目录：**`smart_read_outline({ path: "docs/prd/....md" })`
 
 ```jsonc
 {
   "session_id": "sess-6ca891485437",
-  "document_id": "0cf1b7351f09",          // 文档版本号，响应回带供对账与交叉引用（下钻不必带它）
+  "doc_version": "0cf1b7351f09",           // 版本戳，响应回带；下钻时必带（照抄回传即是并发校验，裁定 30）
   "mode": "structured",
   "token_estimate": 1551,                  // 仅"这次响应多大"的估算，不是计费数字
   "payload": {
@@ -72,7 +72,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
       "metrics": { "heading_density": 1.24, "avg_paragraph_tokens": 867, "lexical_cohesion": 0.111, "top_term_dispersion": 0.53 } }
   },
   "next_actions_hint": [
-    "smart_read_section(line=1, upto=410, depth=0, path=\"<repo>/docs/....md\")",   // 行号来自目录第一行的尾注，path 必填（裁定 28），照抄即用
+    "smart_read_section(line=1, upto=410, depth=0, path=\"<repo>/docs/....md\", doc_version=\"0cf1b7351f09\")",   // 行号来自目录第一行的尾注，path 与 doc_version 必填（裁定 28/30），照抄即用
     "smart_read_search(query='<关键词或问题>', path=\"<repo>/docs/....md\")"   // 在文档内定位关键词，见第 3 步
   ]
 }
@@ -92,7 +92,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 - 标题**不美化**：闭合井号 `## 标题 ##`、多余空格、行内标记一律原样保留，setext 标题（下面压 `====` 那种）就没有井号——因为"这一行逐字等于源文件那一行"比好看值钱。唯一的例外是**超长标题**：超过 2000 字符只留前 2000，并加 `...(超 2000 字符已截)`。
 - 层级看井号，我们**不按深度补写**；`{}` 从**行尾往前**剥，所以标题里自己写成一串 `{5-24 4 2.6k}` 也能完整还原。
 
-**2）取那一节的正文：**`smart_read_section({ path: "docs/prd/....md", line: 11, upto: 22 })`——或者只把标题抄回来 `smart_read_section({ path: "docs/prd/....md", heading: "### 1.1 要解决的问题" })`，标题与行号至少给一个，两个都给时以标题定位、行号当核对。**唯一要从这里学一句的是**：目录那一行里不含文档坐标，所以 **`path` 必填**（2026-09-28 裁定 28）——它就是这次读哪份文档的锚。
+**2）取那一节的正文：**`smart_read_section({ path: "docs/prd/....md", line: 11, upto: 22, doc_version: "<第 1 步回带的戳>" })`——或者只把标题抄回来 `smart_read_section({ path: "docs/prd/....md", heading: "### 1.1 要解决的问题", doc_version: "..." })`，标题与行号至少给一个，两个都给时以标题定位、行号当核对。**要从这里学两句**：目录那一行里不含文档坐标，所以 **`path` 必填**（2026-09-28 裁定 28）——它就是这次读哪份文档的锚；**`doc_version` 同必填**（2026-10-02 裁定 30）——它就是"你手里坐标取自哪个版本"的戳，outline/search 响应回带，照抄即可。戳对不上不拒读（正文照给、notices 说破），但带 `content_offset` 续读时戳不符会作废旧游标、请你不带 offset 重读那一节。
 
 返回 `content`（含标题行原文）、`section_id`、`line_range`、`breadcrumb`（父/前/后 + 同级总数）、`children`。正文超过 3000 token 就切在段落边界并给 `next_content_offset`，回传即续读——**绝不会截了就算**。
 
@@ -115,7 +115,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
     "total_hits": 8, "shown_hits": 3, "truncated": true,   // limit=3 之外的 5 条不印，总数如实报
     "results": "### 1.2 产品定位：反向 RAG {23-41}\n23 bm25: ### 1.2 产品定位：反向 RAG\n25 bm25: RAG 与 SmartRead 是同一问题的两种相反时序——...\n27 bm25: - **RAG 在写入时切**：..."
   },
-  "next_actions_hint": ["smart_read_section(line=23, path=\"<repo>/docs/....md\")", "smart_read_search(query='<关键词或问题>', path=\"<repo>/docs/....md\")"],
+  "next_actions_hint": ["smart_read_section(line=23, path=\"<repo>/docs/....md\", doc_version=\"0cf1b7351f09\")", "smart_read_search(query='<关键词或问题>', path=\"<repo>/docs/....md\")"],
   "notices": ["Refine query for more specific results"]
 }
 ```
@@ -142,13 +142,13 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 
 | 工具 | 必填 | 可选 | 干什么 |
 | :--- | :--- | :--- | :--- |
-| `smart_read_outline` | `path` | `session_id`、`outline_from_line` | 打开/刷新文档，给目录、元信息、结构质量建议。**任何文件的第一次调用都走它。** |
-| `smart_read_section` | `path`；`heading` 与 `line` 至少一个 | `session_id`、`upto`、`document_id`、`depth`、`content_offset` | 取那一节；`depth=1/2` 连子节一起给（受 8000 token 总预算约束）。坐标漂移时照读并在 `notices` 报新坐标 |
+| `smart_read_outline` | `path`（续读时 + `doc_version`） | `session_id`、`outline_from_line`、`doc_version` | 打开/刷新文档，给目录、元信息、结构质量建议。**任何文件的第一次调用都走它。** |
+| `smart_read_section` | `path`、`doc_version`；`heading` 与 `line` 至少一个 | `session_id`、`upto`、`depth`、`content_offset` | 取那一节；`depth=1/2` 连子节一起给（受 8000 token 总预算约束）。坐标漂移时照读并在 `notices` 报新坐标 |
 | `smart_read_search` | `path`、`query`（≤1000 码位） | `session_id`、`limit`、`context` | 文档内定位关键词：BM25 + CJK bigram + 编辑距离兜底（仅英文拼写变体），grep 式命中清单按相关度降序、带章节锚点；命中行号可直接 `section(path, line=...)` 下钻。搜索范围就是 `path` 指定的这一份 |
 
 三条一定要记住的语义：
 
-1. **把手是目录那一行，不是版本号。** 抄标题或抄尾注里的行号（至少给一个）就能读；`document_id` 只是响应回带的对账字段，不带也照读。行号是源文件里真实印出来、你也能拿去 Grep 的坐标，不是数组下标。文件被改过时我们照读你要的那一节，同时把新坐标写进 `notices`——**绝不静默给错内容**，但也不逼你重取目录。
+1. **把手是目录那一行，版本靠戳说话。** 抄标题或抄尾注里的行号（至少给一个）就能读；`doc_version` 是响应回带的版本戳，照抄回传即是并发校验（裁定 30 起 section 必填）。行号是源文件里真实印出来、你也能拿去 Grep 的坐标，不是数组下标。文件被改过时我们照读你要的那一节，同时把新坐标写进 `notices`——**绝不静默给错内容**，但也不逼你重取目录。
 2. **`mode` 不是闸门。** structured 还是降级只改变默认呈现，`content_offset` 与行号下钻在任何模式下都能用，不会因为"这文档烂"就把你锁死。
 3. **业务失败全在响应体里**（`mode` + `mode_reason` + `payload: null`），只有用法错误（缺必填、参数非法、传了不认识的参数）才会在协议层被拒。
 

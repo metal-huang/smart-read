@@ -36,7 +36,7 @@ const TOOLS: Array<{
   {
     name: "smart_read_outline",
     description:
-      "返回目标 Markdown 文档的大纲目录与元信息。目录是 Markdown 本身：一行一条，标题原文逐字等于源文件那一行（层级由自带的井号表达），行尾附 {起-止 子节数 规模} 尾注与该节高频词 [tags]——把这一行的标题或尾注行号抄给 smart_read_section 就能读那一节。大目录默认只铺开前两层；每窗受「整次响应 ≤ 40 KB / 目录 ≤ 2000 行」双闸封顶，超限回带续读游标。对任何文件的首次调用必先经过本工具；对无结构文档自动降级并说明原因。",
+      "返回目标 Markdown 文档的大纲目录与元信息。目录是 Markdown 本身：一行一条，标题原文逐字等于源文件那一行（层级由自带的井号表达），行尾附 {起-止 子节数 规模} 尾注与该节高频词 [tags]——把这一行的标题或尾注行号抄给 smart_read_section 就能读那一节。大目录默认只铺开前两层；每窗受「整次响应 ≤ 40 KB / 目录 ≤ 2000 行」双闸封顶，超限回带续读游标。对任何文件的首次调用必先经过本工具；对无结构文档自动降级并说明原因。响应回带 doc_version 版本戳：把它原样回传给 smart_read_section（那里必填）就是并发校验，对不上说明文件变了或戳拿错了。",
     properties: {
       path: {
         type: "string",
@@ -46,7 +46,12 @@ const TOOLS: Array<{
       outline_from_line: {
         type: "integer",
         description:
-          "可选。大纲续读游标，就是源文件行号、从 1 数：上次响应 structure.truncated=true 时，把 structure.next_outline_from_line 原样回传，即从那一行开始接着给目录（与 content_offset 同一套续读契约）",
+          "可选。大纲续读游标，就是源文件行号、从 1 数：上次响应 structure.truncated=true 时，把 structure.next_outline_from_line 原样回传，即从那一行开始接着给目录（与 content_offset 同一套续读契约）。带它续读时 doc_version 必填：戳不符说明目录跨页可能撕裂，会从第一页重取",
+      },
+      doc_version: {
+        type: "string",
+        description:
+          "版本戳（CAS 并发校验）：本工具响应回带它；仅带 outline_from_line 续读时必填——回传它=并发校验，对不上说明文件变了或戳拿错了，此时游标作废、从第一页重取",
       },
       ...sessionIdProp,
     },
@@ -55,9 +60,13 @@ const TOOLS: Array<{
       .object({
         path: z.string().min(1, "path 不能为空"),
         outline_from_line: z.number().int().min(1).optional(),
+        doc_version: z.string().min(1, "doc_version 不能为空").optional(),
         session_id: z.string().optional(),
       })
-      .strict(),
+      .strict()
+      .refine((a) => a.outline_from_line === undefined || a.doc_version !== undefined, {
+        message: "缺少 doc_version：带 outline_from_line 续读目录时它是必填的版本戳——用上一窗响应里回带的 doc_version",
+      }),
     handle: (args, sessions, anchor) => handleOutline(args as OutlineArgs, sessions, anchor),
   },
   {
@@ -80,10 +89,10 @@ const TOOLS: Array<{
         description:
           "可选。同一尾注里**右边那个数**（这一节的结束行号），纯自证用：与当前版本对不上即按漂移处理，在 notices 里报出新范围",
       },
-      document_id: {
+      doc_version: {
         type: "string",
         description:
-          "可选。**不再是入口凭证**：响应仍回带它作交叉引用；显式带上时服务端照旧比对，对不上按漂移报新坐标（不判失败）",
+          "必填。版本戳（CAS 并发校验，不是定位凭证）：smart_read_outline / smart_read_search 的响应回带它，原样回传=并发校验——对不上说明文件变了或戳拿错了，此时按当前版本照读并在 notices 说明（带 content_offset 续读时戳不符则游标作废，需重新定位）",
       },
       depth: {
         type: "integer",
@@ -102,13 +111,18 @@ const TOOLS: Array<{
       },
       ...sessionIdProp,
     },
-    required: ["path"],
+    required: ["path", "doc_version"],
     argsSchema: z
       .object({
         heading: z.string().min(1, "heading 不能为空（抄目录那一行的标题文本，或改用 line）").optional(),
         line: z.number().int().min(1, "line 必须是 1 以上的行号").optional(),
         upto: z.number().int().min(1, "upto 必须是 1 以上的行号").optional(),
-        document_id: z.string().min(1, "document_id 不能为空").optional(),
+        doc_version: z
+          .string({
+            required_error:
+              "缺少 doc_version：它是版本戳，先调 smart_read_outline 或 smart_read_search 获取，响应里回带",
+          })
+          .min(1, "doc_version 不能为空"),
         depth: z.number().int().min(0).max(6).optional(),
         content_offset: z.number().int().min(0).optional(),
         path: z.string().min(1, "path 不能为空"),
@@ -123,7 +137,7 @@ const TOOLS: Array<{
   {
     name: "smart_read_search",
     description:
-      "在文档内做结构感知搜索（对标 Grep 的定位工具）：关键词/自然语言均可，返回 grep 式命中清单——一行一条 `行号 方式: 原文`、按相关度降序，每条命中的所属节以锚点（`## 标题 {起-止}`）在节变化处标出；命中行号本身就是合法把手，配同一 path 抄给 smart_read_section(line=<命中行>) 即可下钻精读（首标题前的散行命中下钻时返回该区域整体原文）。词法三层检索（BM25 + CJK bigram + 英文拼写编辑距离兜底；CJK 词不做模糊扩展，零命中即如实给空），零网络；同义改写召回由 v2 本地语义模型提供。搜索范围就是 path 指定的这一份文档，跨文档搜索 v1 不提供。",
+      "在文档内做结构感知搜索（对标 Grep 的定位工具）：关键词/自然语言均可，返回 grep 式命中清单——一行一条 `行号 方式: 原文`、按相关度降序，每条命中的所属节以锚点（`## 标题 {起-止}`）在节变化处标出；命中行号本身就是合法把手，配同一 path 抄给 smart_read_section(line=<命中行>) 即可下钻精读（首标题前的散行命中下钻时返回该区域整体原文）。词法三层检索（BM25 + CJK bigram + 英文拼写编辑距离兜底；CJK 词不做模糊扩展，零命中即如实给空），零网络；同义改写召回由 v2 本地语义模型提供。搜索范围就是 path 指定的这一份文档，跨文档搜索 v1 不提供。响应回带 doc_version 版本戳：把它原样回传给 smart_read_section（那里必填）就是并发校验，对不上说明文件变了或戳拿错了。",
     properties: {
       query: { type: "string", maxLength: 1000, description: "关键词或自然语言问题（最长 1000 字符）" },
       path: {
