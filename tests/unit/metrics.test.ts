@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { fileURLToPath } from "node:url";
 import { handleOutline, handleSection } from "../../src/router.js";
 import { setMetricsSink, type RequestMetric } from "../../src/metrics.js";
-import { SessionManager } from "../../src/session/sessionManager.js";
+import { Runtime } from "../../src/runtime.js";
 import { outlineEntries } from "../helpers/csv.js";
 
 const STRUCTURED = fileURLToPath(new URL("../fixtures/structured-3-levels.md", import.meta.url));
@@ -23,22 +23,20 @@ afterEach(() => setMetricsSink(NOOP));
 describe("metrics 钩子", () => {
   it("outline / section 各记一条：工具名、响应 token、缓存命中、截断位", async () => {
     const rows = capture();
-    const sessions = new SessionManager();
-    const opened = await handleOutline({ path: STRUCTURED }, sessions);
-    // 裁定 24 之后把手是目录那一行；这里仍走行号腿（单把手写法之一），doc_version 只是可选对账字段
+    const rt = new Runtime();
+    const opened = await handleOutline({ path: STRUCTURED }, rt);
+    // 裁定 24 之后把手是目录那一行；这里仍走行号腿（单把手写法之一），doc_version 是必填的版本戳
     const entries = outlineEntries((opened.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure);
     const rs = await handleSection(
       {
         line: entries[0].line_range[0],
         doc_version: opened.doc_version!,
         path: STRUCTURED,
-        session_id: opened.session_id,
       },
-      sessions,
+      rt,
     );
 
     expect(rows.map((r) => r.tool)).toEqual(["smart_read_outline", "smart_read_section"]);
-    expect(rows[0].session_id).toBe(opened.session_id);
     expect(rows[0].doc_version).toBe(opened.doc_version);
     expect(rows[0].response_tokens).toBe(opened.token_estimate);
     expect(rows[0].truncated).toBe(false);
@@ -50,9 +48,9 @@ describe("metrics 钩子", () => {
   });
 
   it("默认 sink 为空操作：未接入遥测时读取行为不变", async () => {
-    const sessions = new SessionManager();
-    const before = await handleOutline({ path: STRUCTURED }, sessions);
-    const after = await handleOutline({ path: STRUCTURED, session_id: before.session_id }, sessions);
+    const rt = new Runtime();
+    const before = await handleOutline({ path: STRUCTURED }, rt);
+    const after = await handleOutline({ path: STRUCTURED }, rt);
     expect(after.mode).toBe(before.mode);
   });
 
@@ -62,8 +60,8 @@ describe("metrics 钩子", () => {
         throw new Error("磁盘写失败");
       },
     });
-    const sessions = new SessionManager();
-    const opened = await handleOutline({ path: STRUCTURED }, sessions);
+    const rt = new Runtime();
+    const opened = await handleOutline({ path: STRUCTURED }, rt);
     expect(opened.mode).toBe("structured");
   });
 });

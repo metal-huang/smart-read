@@ -62,31 +62,29 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     const requiredOf = (name: string) => byName[name]!.inputSchema.required as string[];
 
     expect(requiredOf("smart_read_outline")).toEqual(["path"]);
-    // 裁定 22⑤：续读游标改名换语义——就是源文件行号，从 1 数；裁定 30：续读时 doc_version 必填（首页发戳不收戳）
-    expect(propsOf("smart_read_outline")).toEqual(["path", "outline_from_line", "doc_version", "session_id"]);
+    // 裁定 22⑤：续读游标改名换语义——就是源文件行号，从 1 数；裁定 30：续读时 doc_version 必填（首页发戳不收戳）；
+    // 裁定 31：session_id 从 wire 删除（全面无状态化）
+    expect(propsOf("smart_read_outline")).toEqual(["path", "outline_from_line", "doc_version"]);
 
     // 裁定 24：入口把手是目录那一行本身（"heading 与 line 至少给一个"是跨字段规则，走 refine 而不是
     // required 列表）；2026-09-28 裁定 28：path 提为必填——焦点机制退役，缺 path 走 -32602 而非信封；
     // 2026-10-02 裁定 30：doc_version 提为必填（CAS 版本戳，不是定位凭证）
     expect(requiredOf("smart_read_section")).toEqual(["path", "doc_version"]);
-    expect(propsOf("smart_read_section")).toEqual(
-      expect.arrayContaining([
-        "heading",
-        "line",
-        "upto",
-        "doc_version",
-        "depth",
-        "content_offset",
-        "path",
-        "session_id",
-      ]),
-    );
+    expect(propsOf("smart_read_section")).toEqual([
+      "heading",
+      "line",
+      "upto",
+      "doc_version",
+      "depth",
+      "content_offset",
+      "path",
+    ]);
     expect(propsOf("smart_read_section")).not.toContain("section_id");
 
     // 裁定 28：search 的 path 同样必填（搜索范围就是 path 指定的这一份文档）
     expect(requiredOf("smart_read_search")).toEqual(["query", "path"]);
     // 批 B 裁定 1/2：limit 控制条数闸（默认/上限 100），context 给 grep 式前后文（默认 0）
-    expect(propsOf("smart_read_search")).toEqual(["query", "path", "limit", "context", "session_id"]);
+    expect(propsOf("smart_read_search")).toEqual(["query", "path", "limit", "context"]);
   });
 
   it("每个工具都有非空 description 供 Agent 选工具", async () => {
@@ -227,11 +225,11 @@ describe("未知工具名", () => {
   });
 });
 
-describe("S5/S6 outline 冒烟与会话复用", () => {
-  it("outline 返回合法信封：session_id 生成、mode 字段存在、hint 指向真工具名", async () => {
+describe("S5/S6 outline 冒烟（裁定 31：无状态化，信封不再回带 session_id）", () => {
+  it("outline 返回合法信封：mode 字段存在、版本戳回带、hint 指向真工具名", async () => {
     const { client } = await setup();
     const envelope = await outline(client);
-    expect(envelope.session_id).toMatch(/^sess-[0-9a-f]{12}$/);
+    expect("session_id" in envelope).toBe(false);
     expect(envelope.mode).toBe("structured");
     expect(typeof envelope.token_estimate).toBe("number");
     expect(envelope.doc_version).toBeTruthy();
@@ -257,18 +255,11 @@ describe("S5/S6 outline 冒烟与会话复用", () => {
     expect(structure.outline).toMatch(/^# 架构总览 \{\d+-\d+ \d+ [\d.]+k?\}( \[[^\]]*\])?$/m);
   });
 
-  it("携带 session_id 复用同一会话", async () => {
+  it("带 session_id 调用 ⇒ 用法错误 -32602（字段已从 wire 删除，strict 校验拒绝未知参数）", async () => {
     const { client } = await setup();
-    const first = await outline(client);
-    const second = await outline(client, { session_id: first.session_id });
-    expect(second.session_id).toBe(first.session_id);
-  });
-
-  it("传入未知 session_id → 生成新 id 回传", async () => {
-    const { client } = await setup();
-    const envelope = await outline(client, { session_id: "sess-deadbeefdead" });
-    expect(envelope.session_id).not.toBe("sess-deadbeefdead");
-    expect(envelope.session_id).toMatch(/^sess-[0-9a-f]{12}$/);
+    const err = await outline(client, { session_id: "sess-deadbeefdead" }).catch((e: unknown) => e);
+    expect(String((err as Error).message)).toContain("-32602");
+    expect(String((err as Error).message)).toContain("session_id");
   });
 });
 

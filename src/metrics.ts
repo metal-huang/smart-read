@@ -8,7 +8,7 @@ import type { Mode, ToolName } from "./types.js";
 
 export interface RequestMetric {
   tool: ToolName;
-  session_id: string;
+  /** 版本戳（2026-10-02 裁定 31 无状态口径：不再记 session_id，版本对账只看戳） */
   doc_version?: string;
   mode: Mode;
   /** 响应体 token 估算值——即"预算账本"的出口 */

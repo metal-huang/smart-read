@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Bench } from "tinybench";
 import { handleOutline, handleSection } from "../src/router.js";
-import { SessionManager } from "../src/session/sessionManager.js";
+import { Runtime } from "../src/runtime.js";
 import { outlineEntries } from "../tests/helpers/csv.js";
 import type { Envelope } from "../src/types.js";
 
@@ -26,13 +26,11 @@ if (manifest.scale !== 1) throw new Error(`基准腿只认 scale=1 的语料，�
 const STRUCTURED = `${CORPUS}/structured-chapters.md`;
 const PROSE = `${CORPUS}/flat-prose.md`;
 
-const sessions = new SessionManager({ configPath: resolve("bench/.absent-config.json") });
+const rt = new Runtime({ configPath: resolve("bench/.absent-config.json") });
 const structureOf = (env: Envelope) => (env.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure;
 
-const coldOutline = await handleOutline({ path: STRUCTURED }, sessions);
-const coldProse = await handleOutline({ path: PROSE }, sessions);
-const sid = coldOutline.session_id;
-const proseSid = coldProse.session_id;
+const coldOutline = await handleOutline({ path: STRUCTURED }, rt);
+const coldProse = await handleOutline({ path: PROSE }, rt);
 /**
  * 中等规模节的取点：**在"有子节"的候选里按 token_estimate 取中位数**，不写死区间。
  * 写死数字是口径绑定的：裁定 23 换成折算后，原区间 300~3000 一条都选不中（实测候选最小值已是 3000），
@@ -53,8 +51,8 @@ const bench = new Bench({ time: 500, warmupTime: 100 });
 // 标题腿的取点有效性：语料里若这个标题不唯一，命中的会是"回候选"那条路径，量的就不是同一条腿了
 {
   const probe = await handleSection(
-    { heading: target.title, path: STRUCTURED, session_id: sid, doc_version: coldOutline.doc_version! },
-    sessions,
+    { heading: target.title, path: STRUCTURED, doc_version: coldOutline.doc_version! },
+    rt,
   );
   if (probe.mode === "plain_text")
     throw new Error(`标题腿取点无效：heading="${target.title}" 在 ${STRUCTURED} 里没有唯一命中，稳态守卫无从比对`);
@@ -62,35 +60,26 @@ const bench = new Bench({ time: 500, warmupTime: 100 });
 
 bench
   .add("outline_structured_hot", async () => {
-    await handleOutline({ path: STRUCTURED, session_id: sid }, sessions);
+    await handleOutline({ path: STRUCTURED }, rt);
   })
   .add("outline_paged_hot", async () => {
     await handleOutline(
-      { path: STRUCTURED, session_id: sid, outline_from_line: pagedFromLine, doc_version: coldOutline.doc_version! },
-      sessions,
+      { path: STRUCTURED, outline_from_line: pagedFromLine, doc_version: coldOutline.doc_version! },
+      rt,
     );
   })
   .add("outline_degraded_hot", async () => {
-    await handleOutline({ path: PROSE, session_id: proseSid }, sessions);
+    await handleOutline({ path: PROSE }, rt);
   })
   .add("section_full_hot", async () => {
-    await handleSection(
-      { line: target.line_range[0], doc_version: coldOutline.doc_version!, path: STRUCTURED, session_id: sid },
-      sessions,
-    );
+    await handleSection({ line: target.line_range[0], doc_version: coldOutline.doc_version!, path: STRUCTURED }, rt);
   })
   // 裁定 24 的标题腿：`heading` 会把全量节点各归一一次形态（O(节数)），这条腿守的就是它别悄悄退化
   .add("section_heading_hot", async () => {
-    await handleSection(
-      { heading: target.title, path: STRUCTURED, session_id: sid, doc_version: coldOutline.doc_version! },
-      sessions,
-    );
+    await handleSection({ heading: target.title, path: STRUCTURED, doc_version: coldOutline.doc_version! }, rt);
   })
   .add("section_chunk_hot", async () => {
-    await handleSection(
-      { line: proseEntry.line_range[0], doc_version: coldProse.doc_version!, path: PROSE, session_id: proseSid },
-      sessions,
-    );
+    await handleSection({ line: proseEntry.line_range[0], doc_version: coldProse.doc_version!, path: PROSE }, rt);
   });
 
 await bench.run();

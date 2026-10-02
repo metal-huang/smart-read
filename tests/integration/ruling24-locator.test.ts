@@ -13,7 +13,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Envelope, OutlineEntry, ToolName } from "../../src/types.js";
 import { createSmartReadServer } from "../../src/server.js";
-import { SessionManager } from "../../src/session/sessionManager.js";
+import { Runtime } from "../../src/runtime.js";
 import { CONFIG } from "../../src/config.js";
 import { outlineEntries } from "../helpers/csv.js";
 
@@ -108,7 +108,7 @@ const ADV_BODY = [
 ].join("\n");
 
 async function setup() {
-  const server = createSmartReadServer(new SessionManager({ configPath: join(TMP, "absent-config.json") }));
+  const server = createSmartReadServer(new Runtime({ configPath: join(TMP, "absent-config.json") }));
   const client = new Client({ name: "test-client", version: "0.0.1" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
@@ -165,7 +165,6 @@ describe("裁定 24：单把手的几种写法", () => {
     const rs = await call(client, "smart_read_section", {
       line: byTitle(entries, "2.1 配置").line_range[0],
       path: DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(rs.mode).toBe("structured");
@@ -179,13 +178,11 @@ describe("裁定 24：单把手的几种写法", () => {
     const byHeading = await call(client, "smart_read_section", {
       heading: "# 安装指南",
       path: DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     const byLine = await call(client, "smart_read_section", {
       line: target.line_range[0],
       path: DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(contentOf(byHeading)).toBe(contentOf(byLine));
@@ -201,7 +198,6 @@ describe("裁定 24：单把手的几种写法", () => {
       line: target.line_range[0],
       upto: target.line_range[1],
       path: DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(rs.notices ?? []).toEqual([]);
@@ -217,7 +213,6 @@ describe("裁定 24：单把手的几种写法", () => {
     const rs = await call(client, "smart_read_section", {
       heading: displayed.split(" {")[0],
       path: LONG_DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(rs.mode).toBe("structured");
@@ -232,13 +227,11 @@ describe("裁定 24：单把手的几种写法", () => {
     const h1 = await call(client, "smart_read_section", {
       heading: "# #define 用法",
       path: HASH_DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     const h2 = await call(client, "smart_read_section", {
       heading: "## #define 用法",
       path: HASH_DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(contentOf(h1)).toContain("甲文");
@@ -246,7 +239,6 @@ describe("裁定 24：单把手的几种写法", () => {
     const bare = await call(client, "smart_read_section", {
       heading: "#define 用法",
       path: HASH_DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(bare.mode).toBe("plain_text"); // 两节都可能，回候选不猜
@@ -267,7 +259,6 @@ describe("裁定 24：三态", () => {
         line: target.line_range[0],
         upto: target.line_range[1],
         path: DOC,
-        session_id: env.session_id,
         doc_version: env.doc_version!,
       });
       expect(rs.mode).toBe("structured");
@@ -290,7 +281,6 @@ describe("裁定 24：三态", () => {
       line: target.line_range[0],
       upto: wrongUpto,
       path: DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(contentOf(rs)).toContain("正文甲");
@@ -307,7 +297,6 @@ describe("裁定 24：三态", () => {
       heading: "# 运行",
       line: byTitle(entries, "安装指南").line_range[0], // 行号指向另一节，文件从未改动
       path: DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(contentOf(rs)).toContain("正文乙");
@@ -323,7 +312,6 @@ describe("裁定 24：三态", () => {
     const rs = await call(client, "smart_read_section", {
       line: 1,
       path: DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(rs.mode).toBe("structured");
@@ -345,7 +333,6 @@ describe("裁定 24：三态", () => {
       line: 2,
       upto: 999,
       path: DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(rs.mode).toBe("structured");
@@ -359,7 +346,6 @@ describe("裁定 24：三态", () => {
     const rs = await call(client, "smart_read_section", {
       line: 999_999,
       path: DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(rs.mode).toBe("plain_text");
@@ -375,7 +361,6 @@ describe("裁定 24：三态", () => {
     const rs = await call(client, "smart_read_section", {
       heading: "运维手册",
       path: DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(rs.mode).toBe("plain_text");
@@ -389,7 +374,6 @@ describe("裁定 24：三态", () => {
     const rs = await call(client, "smart_read_section", {
       heading: "# 安装指南与卸载说明",
       path: DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(rs.mode).toBe("plain_text");
@@ -405,7 +389,6 @@ describe("裁定 24：三态", () => {
     const ambiguous = await call(client, "smart_read_section", {
       heading: "2.1 配置",
       path: DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(ambiguous.mode).toBe("plain_text");
@@ -415,7 +398,6 @@ describe("裁定 24：三态", () => {
         heading: "2.1 配置",
         line: entry.line_range[0],
         path: DOC,
-        session_id: env.session_id,
         doc_version: env.doc_version!,
       });
       expect(rangeOf(resolved)).toEqual(entry.line_range); // 行号没参与消歧就会红
@@ -434,7 +416,6 @@ describe("裁定 24：无结构文档走同一套", () => {
       line: group.line_range[0],
       upto: group.line_range[1],
       path: FLAT_DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(contentOf(rs)).toContain("这是第 1 句散文");
@@ -442,7 +423,6 @@ describe("裁定 24：无结构文档走同一套", () => {
     const beyond = await call(client, "smart_read_section", {
       line: 99_999,
       path: FLAT_DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(textOf(beyond)).toMatch(/line=\d+, upto=\d+/);
@@ -456,7 +436,6 @@ describe("裁定 24/28/30：hint 用目录那一行抄得到的值 + 写实的 p
     const rs = await call(client, "smart_read_section", {
       line: entries[0].line_range[0],
       path: DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     const hints = (rs.next_actions_hint ?? []).filter((x) => x.startsWith("smart_read_section("));
@@ -474,7 +453,6 @@ describe("裁定 24/28/30：hint 用目录那一行抄得到的值 + 写实的 p
     const rs = await call(client, "smart_read_section", {
       line: entries[0].line_range[0],
       path: DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     const hint = (rs.next_actions_hint ?? []).find((h) => h.startsWith("smart_read_section("))!;
@@ -485,7 +463,6 @@ describe("裁定 24/28/30：hint 用目录那一行抄得到的值 + 写实的 p
       upto: Number(m![2]),
       path: JSON.parse(m![3]) as string,
       doc_version: JSON.parse(m![4]) as string,
-      session_id: env.session_id,
     });
     expect(copied.mode).toBe("structured");
     expect(rangeOf(copied)).toEqual([Number(m![1]), Number(m![2])]);
@@ -511,7 +488,6 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
     const rs = await call(client, "smart_read_section", {
       line: mid.line_range[0],
       path: SIB_DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(contentOf(rs)).toContain("乙正文");
@@ -536,7 +512,6 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
         line: handle.line,
         upto: handle.upto,
         path: SIB_DOC,
-        session_id: env.session_id,
         doc_version: env.doc_version!,
       });
       expect(rangeOf(copied)).toEqual([handle.line, handle.upto]);
@@ -554,7 +529,6 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
     const leaf = await call(client, "smart_read_section", {
       line: dup[0]!.line_range[0],
       path: DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(leaf.next_actions_hint).toEqual([
@@ -564,7 +538,6 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
     const last = await call(client, "smart_read_section", {
       line: dup[1]!.line_range[0],
       path: DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(last.next_actions_hint).toEqual([`smart_read_search(query='<关键词或问题>', path=${JSON.stringify(DOC)})`]);
@@ -578,7 +551,6 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
     const first = await call(client, "smart_read_section", {
       line: entries[0]!.line_range[0],
       path: CHUNKS_DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     const bc = breadcrumbOf(first);
@@ -595,7 +567,6 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
       line: bc.next!.line,
       upto: bc.next!.upto,
       path: CHUNKS_DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(rangeOf(copied)).toEqual(entries[1]!.line_range);
@@ -608,7 +579,6 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
     const last = await call(client, "smart_read_section", {
       line: lastEntry.line_range[0],
       path: CHUNKS_DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(last.next_actions_hint).toEqual([
@@ -630,7 +600,6 @@ describe("裁定 27：整行照抄（含自印尾巴）走第四级", () => {
       line: target.line_range[0],
       upto: target.line_range[1],
       path: WHOLE_DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     const whole = await call(client, "smart_read_section", {
@@ -638,7 +607,6 @@ describe("裁定 27：整行照抄（含自印尾巴）走第四级", () => {
       line: target.line_range[0],
       upto: target.line_range[1],
       path: WHOLE_DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(whole.mode).toBe("structured");
@@ -659,7 +627,6 @@ describe("裁定 27：整行照抄（含自印尾巴）走第四级", () => {
       const rs = await call(client, "smart_read_section", {
         heading,
         path: WHOLE_DOC,
-        session_id: env.session_id,
         doc_version: env.doc_version!,
       });
       expect(rs.mode).toBe("structured");
@@ -677,7 +644,6 @@ describe("裁定 27：整行照抄（含自印尾巴）走第四级", () => {
     const clean = await call(client, "smart_read_section", {
       heading: "## 业务连续性设计",
       path: KSCALE_DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     const whole = await call(client, "smart_read_section", {
@@ -685,7 +651,6 @@ describe("裁定 27：整行照抄（含自印尾巴）走第四级", () => {
       line: target.line_range[0],
       upto: target.line_range[1],
       path: KSCALE_DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(whole.mode).toBe("structured");
@@ -702,7 +667,6 @@ describe("裁定 27：整行照抄（含自印尾巴）走第四级", () => {
     const bare = await call(client, "smart_read_section", {
       heading: "配置项 {experimental}",
       path: ADV_DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(contentOf(bare)).toContain("实验配置的正文");
@@ -712,7 +676,6 @@ describe("裁定 27：整行照抄（含自印尾巴）走第四级", () => {
     const whole = await call(client, "smart_read_section", {
       heading: line,
       path: ADV_DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(contentOf(whole)).toContain("实验配置的正文");
@@ -727,7 +690,6 @@ describe("裁定 27：整行照抄（含自印尾巴）走第四级", () => {
     const bare = await call(client, "smart_read_section", {
       heading: "配置 {5-20 2 332}",
       path: ADV_DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(contentOf(bare)).toContain("逐字撞了尾注");
@@ -737,7 +699,6 @@ describe("裁定 27：整行照抄（含自印尾巴）走第四级", () => {
     const whole = await call(client, "smart_read_section", {
       heading: line,
       path: ADV_DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(contentOf(whole)).toContain("逐字撞了尾注");
@@ -750,7 +711,6 @@ describe("裁定 27：整行照抄（含自印尾巴）走第四级", () => {
     const plain = await call(client, "smart_read_section", {
       heading: "2 参考资料",
       path: ADV_DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(plain.mode).toBe("plain_text");
@@ -759,7 +719,6 @@ describe("裁定 27：整行照抄（含自印尾巴）走第四级", () => {
     const withTail = await call(client, "smart_read_section", {
       heading: "2 参考资料 {1-2 0 9} [参考]",
       path: ADV_DOC,
-      session_id: env.session_id,
       doc_version: env.doc_version!,
     });
     expect(withTail.mode).toBe("plain_text");

@@ -2,6 +2,8 @@
  * 文档身份统一（2026-10-02 产品主人裁定：同一物理文件身份只有一个）集成测试。
  * 修复对象是 backlog B 条：doc_version/缓存键/漂移比对曾按路径字符串算，Windows 大小写变体
  * 让同一文件得两个编号——假漂移（没改报"被改过"，§2.4 明禁的谎话）与真漂移漏报（改了零提示）。
+ * 2026-10-02 裁定 31 会话层退役后，漂移信号唯一载体是 doc_version CAS 戳（裁定 30）：
+ * 没改 ⇒ 变体拼法同戳；改了 ⇒ 戳变，旧戳下钻按不归因 notice 说破。
  */
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -11,7 +13,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Envelope, ToolName } from "../../src/types.js";
 import { createSmartReadServer } from "../../src/server.js";
-import { SessionManager } from "../../src/session/sessionManager.js";
+import { Runtime } from "../../src/runtime.js";
 import { identityKey } from "../../src/pathIdentity.js";
 
 const TMP = fileURLToPath(new URL("../.tmp/docid/", import.meta.url));
@@ -36,8 +38,8 @@ function tryMakeSymlink(): boolean {
 }
 const SYMLINK_OK = tryMakeSymlink();
 
-async function setup(manager: SessionManager) {
-  const server = createSmartReadServer(manager);
+async function setup(rt: Runtime) {
+  const server = createSmartReadServer(rt);
   const client = new Client({ name: "docid-client", version: "0.0.1" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
@@ -52,7 +54,7 @@ async function call(client: Client, name: ToolName, args: Record<string, unknown
 
 const outline = (client: Client, path: string, extra: Record<string, unknown> = {}) =>
   call(client, "smart_read_outline", { path, ...extra });
-const section = (client: Client, path: string, extra: Record<string, unknown> = {}) =>
+const section = (client: Client, path: string, extra: Record<string, unknown>) =>
   call(client, "smart_read_section", { path, line: 1, ...extra });
 
 beforeAll(() => {
@@ -64,59 +66,58 @@ afterAll(() => rmSync(TMP, { recursive: true, force: true }));
 /** 大小写变体只在大小写不敏感的文件系统上成立（Windows 主战场）；POSIX 上另一个拼法根本不存在 */
 describe.runIf(process.platform === "win32")("大小写变体（win32）", () => {
   it("同一文件两个拼法 ⇒ 同一 doc_version、同一缓存条目", async () => {
-    const manager = new SessionManager({ configPath: join(TMP, "absent-config.json") });
-    const client = await setup(manager);
+    const rt = new Runtime({ configPath: join(TMP, "absent-config.json") });
+    const client = await setup(rt);
     const e1 = await outline(client, DOC_LOWER);
-    const missesAfterFirst = manager.parseCache.snapshot().misses;
-    const e2 = await outline(client, DOC_UPPER, { session_id: e1.session_id });
+    const missesAfterFirst = rt.parseCache.snapshot().misses;
+    const e2 = await outline(client, DOC_UPPER);
     expect(e2.doc_version).toBe(e1.doc_version);
-    const stats = manager.parseCache.snapshot();
+    const stats = rt.parseCache.snapshot();
     expect(stats.misses).toBe(missesAfterFirst); // 第二跳直接命中缓存，没有为变体重解析
     expect(stats.hits).toBeGreaterThan(0);
   });
 
-  it("镜像钉子①：文件没改 + 变体调用 ⇒ 不得出现「被改过」notice", async () => {
-    const client = await setup(new SessionManager({ configPath: join(TMP, "absent-config.json") }));
+  it("镜像钉子①：文件没改 + 变体调用 ⇒ 戳相同，不得出现「被改过 / 版本不符」notice", async () => {
+    const client = await setup(new Runtime({ configPath: join(TMP, "absent-config.json") }));
     const e1 = await outline(client, DOC_LOWER);
-    // 拿上一跳的编号 + 变体拼法调 section：identity 统一后编号相同，不许报漂移
-    const e2 = await section(client, DOC_UPPER, { session_id: e1.session_id, doc_version: e1.doc_version });
+    // 拿上一跳的戳 + 变体拼法调 section：identity 统一后戳相同，不许报漂移
+    const e2 = await section(client, DOC_UPPER, { doc_version: e1.doc_version });
     expect(e2.doc_version).toBe(e1.doc_version);
     const lies = (e2.notices ?? []).filter((n) => n.includes("被改过") || n.includes("与当前版本"));
     expect(lies).toEqual([]);
   });
 
-  it("镜像钉子②：文件真改 + 变体重开 ⇒ 「文件已被修改」notice 必须在", async () => {
-    const client = await setup(new SessionManager({ configPath: join(TMP, "absent-config.json") }));
+  it("镜像钉子②：文件真改 + 变体重开 ⇒ 戳必须变；旧戳下钻 ⇒ 不归因 notice 说破", async () => {
+    const client = await setup(new Runtime({ configPath: join(TMP, "absent-config.json") }));
     const e1 = await outline(client, DOC_LOWER);
-    writeFileSync(DOC_LOWER, DOC_V2, "utf8"); // size 变 ⇒ 版本键必变（mtime 同刻度也兜得住）
-    const e2 = await outline(client, DOC_UPPER, { session_id: e1.session_id });
+    writeFileSync(DOC_LOWER, DOC_V2, "utf8"); // size 变 ⇒ 版本材料必变（mtime 同刻度也兜得住）
+    const e2 = await outline(client, DOC_UPPER);
     expect(e2.doc_version).not.toBe(e1.doc_version);
-    expect(e2.notices ?? []).toContain("文件已被修改，结构已重新解析");
+    const stale = await section(client, DOC_UPPER, { doc_version: e1.doc_version });
+    expect(stale.notices?.join()).toContain("你带的版本戳与当前版本不符");
     // 恢复 V1，别影响同 describe 的其它用例
     writeFileSync(DOC_LOWER, DOC_V1, "utf8");
   });
 
-  it("查无信封的文档清单：同一文件的变体只列一条", async () => {
-    const client = await setup(new SessionManager({ configPath: join(TMP, "absent-config.json") }));
+  it("查无信封：变体路径同样给可抄坐标（裁定 31 后不再回带文档清单）", async () => {
+    const client = await setup(new Runtime({ configPath: join(TMP, "absent-config.json") }));
     const e1 = await outline(client, DOC_LOWER);
-    await outline(client, DOC_UPPER, { session_id: e1.session_id });
     const miss = await call(client, "smart_read_section", {
-      path: DOC_LOWER,
+      path: DOC_UPPER,
       heading: "目录里不存在的一节",
       doc_version: e1.doc_version!,
-      session_id: e1.session_id,
     });
-    expect(miss.payload).not.toBeNull();
-    const docs = (miss.payload as { documents: Array<{ path: string }> }).documents;
-    expect(docs.filter((d) => identityKey(d.path) === identityKey(DOC_LOWER))).toHaveLength(1);
+    expect(miss.mode).toBe("plain_text");
+    expect(miss.mode_reason).toContain("可抄的坐标");
+    expect(miss.doc_version).toBe(e1.doc_version);
   });
 });
 
 describe.runIf(SYMLINK_OK)("符号链接别名（环境支持才跑，否则整条 skip）", () => {
   it("realpath 别名 ⇒ 同一 doc_version", async () => {
-    const client = await setup(new SessionManager({ configPath: join(TMP, "absent-config.json") }));
+    const client = await setup(new Runtime({ configPath: join(TMP, "absent-config.json") }));
     const e1 = await outline(client, TARGET);
-    const e2 = await outline(client, LINK, { session_id: e1.session_id });
+    const e2 = await outline(client, LINK);
     expect(e2.doc_version).toBe(e1.doc_version);
     expect((e2.notices ?? []).filter((n) => n.includes("被改过"))).toEqual([]);
   });

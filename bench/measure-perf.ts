@@ -22,7 +22,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { estimateTokens } from "../src/tokenEstimator.js";
 import { handleOutline, handleSection } from "../src/router.js";
-import { SessionManager } from "../src/session/sessionManager.js";
+import { Runtime } from "../src/runtime.js";
 import { CONFIG } from "../src/config.js";
 import type { Envelope, OutlineEntry } from "../src/types.js";
 // 度量台与测试共用同一个"消费方视角"读取器：大纲读 Markdown 目录行，行式那套由 rowTable 的单测自证
@@ -95,19 +95,23 @@ async function timed<T>(fn: () => Promise<T>): Promise<[T, number]> {
 }
 
 /** 翻完整个大纲呈现序列（B 组翻页契约），返回条目、窗数与**实际线上载体**的 token 合计 */
-async function pageOutline(sessions: SessionManager, path: string, sessionId: string) {
+async function pageOutline(rt: Runtime, path: string) {
   const entries: OutlineEntry[] = [];
   let fromLine: number | undefined = undefined;
+  let docVersion: string | undefined;
   let windows = 0;
   let form = "";
   let wire = 0;
   for (;;) {
-    const structure = structureOf(
-      await handleOutline(
-        { path, session_id: sessionId, ...(fromLine === undefined ? {} : { outline_from_line: fromLine }) },
-        sessions,
-      ),
+    const envelope = await handleOutline(
+      {
+        path,
+        ...(fromLine === undefined ? {} : { outline_from_line: fromLine, doc_version: docVersion }),
+      },
+      rt,
     );
+    docVersion = envelope.doc_version;
+    const structure = structureOf(envelope);
     entries.push(...outlineEntries(structure));
     wire += wireTokens(outlineWire(structure));
     form = structure.presentation.form;
@@ -125,12 +129,12 @@ async function measureOne(key: Key): Promise<void> {
     console.error(`语料缺失：${path}\n先跑：npm run bench:gen`);
     process.exit(1);
   }
-  const sessions = new SessionManager();
+  const rt = new Runtime();
 
   if (key === "structured") {
-    const [cold, coldMs] = await timed(() => handleOutline({ path }, sessions));
+    const [cold, coldMs] = await timed(() => handleOutline({ path }, rt));
     const cs = structureOf(cold);
-    const [hot, hotMs] = await timed(() => handleOutline({ path, session_id: cold.session_id }, sessions));
+    const [hot, hotMs] = await timed(() => handleOutline({ path }, rt));
     const hs = structureOf(hot);
     const docTokens = (hot.payload as OutlinePayload).file_meta.total_tokens_estimate;
     num("doc_tokens", docTokens);
@@ -153,7 +157,7 @@ async function measureOne(key: Key): Promise<void> {
       `${((firstBody / docTokens) * 100).toFixed(1)}%`,
       `${firstBody} vs ${docTokens}｜大纲载体精确编码｜AC-1 要求 <10%`,
     );
-    const full = await pageOutline(sessions, path, cold.session_id);
+    const full = await pageOutline(rt, path);
     num("full_outline_tokens", full.wire);
     num("full_outline_ratio_pct", +((full.wire / docTokens) * 100).toFixed(2));
     num("full_outline_windows", full.windows);
@@ -172,14 +176,10 @@ async function measureOne(key: Key): Promise<void> {
   }
 
   if (key === "giant") {
-    const [ov] = await timed(() => handleOutline({ path }, sessions));
-    const giantNode = (await pageOutline(sessions, path, ov.session_id)).entries.find((n) =>
-      n.title.includes("巨型节"),
-    )!;
+    const [ov] = await timed(() => handleOutline({ path }, rt));
+    const giantNode = (await pageOutline(rt, path)).entries.find((n) => n.title.includes("巨型节"))!;
     const giantLine = giantNode.line_range[0];
-    const [h1, h1Ms] = await timed(() =>
-      handleSection({ line: giantLine, doc_version: ov.doc_version!, path, session_id: ov.session_id }, sessions),
-    );
+    const [h1, h1Ms] = await timed(() => handleSection({ line: giantLine, doc_version: ov.doc_version!, path }, rt));
     const p1 = h1.payload as SectionPayload;
     const [h2, h2Ms] = await timed(() =>
       handleSection(
@@ -188,9 +188,8 @@ async function measureOne(key: Key): Promise<void> {
           doc_version: h1.doc_version!,
           content_offset: p1.next_content_offset!,
           path,
-          session_id: ov.session_id,
         },
-        sessions,
+        rt,
       ),
     );
     const hops = Math.ceil(p1.remaining_tokens / HOP_BUDGET_TOKENS) + 1;
@@ -217,7 +216,7 @@ async function measureOne(key: Key): Promise<void> {
   }
 
   if (key === "prose") {
-    const [ov, ovMs] = await timed(() => handleOutline({ path }, sessions));
+    const [ov, ovMs] = await timed(() => handleOutline({ path }, rt));
     const os = structureOf(ov);
     const source = readFileSync(path, "utf8");
     const docTokens = estimateTokens(source);
@@ -240,7 +239,7 @@ async function measureOne(key: Key): Promise<void> {
       `${((proseBody / docTokens) * 100).toFixed(0)}%`,
       `${proseBody} vs ${docTokens}｜大纲载体精确编码｜AC-1 要求 <10%`,
     );
-    const full = await pageOutline(sessions, path, ov.session_id);
+    const full = await pageOutline(rt, path);
     num("full_list_ratio_pct", +((full.wire / docTokens) * 100).toFixed(2));
     num("full_list_windows", full.windows);
     metric(
@@ -251,17 +250,12 @@ async function measureOne(key: Key): Promise<void> {
   }
 
   if (key === "wide") {
-    const [ov] = await timed(() => handleOutline({ path }, sessions));
+    const [ov] = await timed(() => handleOutline({ path }, rt));
     // wire 的 title 带层级前缀（D1 落地后为原文行），归一化后再比对
-    const target = (await pageOutline(sessions, path, ov.session_id)).entries.find(
-      (n) => n.title.replace(/^#+\s*/, "") === "节5",
-    );
+    const target = (await pageOutline(rt, path)).entries.find((n) => n.title.replace(/^#+\s*/, "") === "节5");
     if (!target) throw new Error(`未找到目标节「节5」，slug 规则可能已变更`);
     const [rs] = await timed(() =>
-      handleSection(
-        { line: target.line_range[0], doc_version: ov.doc_version!, path, session_id: ov.session_id },
-        sessions,
-      ),
+      handleSection({ line: target.line_range[0], doc_version: ov.doc_version!, path }, rt),
     );
     const rp = rs.payload as SectionPayload;
     const wideBody = bodyTokens(rs.payload);
@@ -272,7 +266,7 @@ async function measureOne(key: Key): Promise<void> {
       `${wideBody} token`,
       `离线精确编码｜正文仅 ${rp.content.length} 字符｜同级 ${rp.breadcrumb.siblings_total} 节而 breadcrumb 只 ${Object.keys(rp.breadcrumb).length} 字段（E 组后恒定）`,
     );
-    const full = await pageOutline(sessions, path, ov.session_id);
+    const full = await pageOutline(rt, path);
     num("outline_windows", full.windows);
     num("outline_entries", full.entries.length);
     metric(

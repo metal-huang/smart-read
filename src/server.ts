@@ -10,19 +10,12 @@ import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } fr
 import { z } from "zod";
 import { handleOutline, handleSearch, handleSection } from "./router.js";
 import { RootsAnchor } from "./roots.js";
-import { SessionManager } from "./session/sessionManager.js";
+import { Runtime } from "./runtime.js";
 import { setMetricsSink } from "./metrics.js";
 import { createFileSink } from "./telemetry.js";
 import type { OutlineArgs, SearchArgs, SectionArgs, ToolName } from "./types.js";
 
 export const SERVER_INFO = { name: "smart-read-mcp", version: "0.1.0" } as const;
-
-const sessionIdProp = {
-  session_id: {
-    type: "string" as const,
-    description: "可选。不传则由 Server 自动生成并在响应中返回，Agent 后续调用应携带",
-  },
-};
 
 /** 与 zod 校验一一对应的对外契约 */
 const TOOLS: Array<{
@@ -31,7 +24,7 @@ const TOOLS: Array<{
   properties: Record<string, unknown>;
   required: string[];
   argsSchema: z.ZodTypeAny;
-  handle: (args: unknown, sessions: SessionManager, anchor: RootsAnchor) => Promise<unknown>;
+  handle: (args: unknown, rt: Runtime, anchor: RootsAnchor) => Promise<unknown>;
 }> = [
   {
     name: "smart_read_outline",
@@ -53,7 +46,6 @@ const TOOLS: Array<{
         description:
           "版本戳（CAS 并发校验）：本工具响应回带它；仅带 outline_from_line 续读时必填——回传它=并发校验，对不上说明文件变了或戳拿错了，此时游标作废、从第一页重取",
       },
-      ...sessionIdProp,
     },
     required: ["path"],
     argsSchema: z
@@ -61,13 +53,12 @@ const TOOLS: Array<{
         path: z.string().min(1, "path 不能为空"),
         outline_from_line: z.number().int().min(1).optional(),
         doc_version: z.string().min(1, "doc_version 不能为空").optional(),
-        session_id: z.string().optional(),
       })
       .strict()
       .refine((a) => a.outline_from_line === undefined || a.doc_version !== undefined, {
         message: "缺少 doc_version：带 outline_from_line 续读目录时它是必填的版本戳——用上一窗响应里回带的 doc_version",
       }),
-    handle: (args, sessions, anchor) => handleOutline(args as OutlineArgs, sessions, anchor),
+    handle: (args, rt, anchor) => handleOutline(args as OutlineArgs, rt, anchor),
   },
   {
     name: "smart_read_section",
@@ -109,7 +100,6 @@ const TOOLS: Array<{
         description:
           "必填。目标 Markdown 文件路径：目录那一行不含文档坐标，读的哪份文档由它锚定。绝对路径直接用；相对路径优先按客户端声明的项目根（roots）解析，客户端不支持时按服务端工作目录解析并在 notices 里声明",
       },
-      ...sessionIdProp,
     },
     required: ["path", "doc_version"],
     argsSchema: z
@@ -126,13 +116,12 @@ const TOOLS: Array<{
         depth: z.number().int().min(0).max(6).optional(),
         content_offset: z.number().int().min(0).optional(),
         path: z.string().min(1, "path 不能为空"),
-        session_id: z.string().optional(),
       })
       .strict()
       .refine((a) => a.heading !== undefined || a.line !== undefined, {
         message: "heading 与 line 至少要给一个：抄目录那一行的标题文本，或尾注 {起-止} 里的起始行",
       }),
-    handle: (args, sessions, anchor) => handleSection(args as SectionArgs, sessions, anchor),
+    handle: (args, rt, anchor) => handleSection(args as SectionArgs, rt, anchor),
   },
   {
     name: "smart_read_search",
@@ -154,7 +143,6 @@ const TOOLS: Array<{
         type: "integer",
         description: "可选。每条命中前后各带 N 行上下文（grep 的 :/- 惯例），默认 0 只给命中行；上限 50，超出按 50 计",
       },
-      session_id: { type: "string", description: "可选，用于延续会话状态" },
     },
     required: ["query", "path"],
     argsSchema: z
@@ -163,16 +151,15 @@ const TOOLS: Array<{
         path: z.string().min(1, "path 不能为空"),
         limit: z.number().int().min(1, "limit 至少是 1").optional(),
         context: z.number().int().min(0, "context 不能为负").optional(),
-        session_id: z.string().optional(),
       })
       .strict(),
-    handle: (args, sessions, anchor) => handleSearch(args as SearchArgs, sessions, anchor),
+    handle: (args, rt, anchor) => handleSearch(args as SearchArgs, rt, anchor),
   },
 ];
 
-export function createSmartReadServer(sessions: SessionManager = new SessionManager()): Server {
+export function createSmartReadServer(rt: Runtime = new Runtime()): Server {
   // 裁定 13：遥测默认关，用户配置文件显式开启；写失败静默，绝不影响读取
-  if (sessions.policy.convenience.telemetryEnabled) {
+  if (rt.policy.convenience.telemetryEnabled) {
     setMetricsSink(createFileSink());
   }
   const server = new Server(SERVER_INFO, { capabilities: { tools: {} } });
@@ -203,7 +190,7 @@ export function createSmartReadServer(sessions: SessionManager = new SessionMana
         .join("; ");
       throw new McpError(ErrorCode.InvalidParams, `参数校验失败 → ${detail}`);
     }
-    const envelope = await tool.handle(parsed.data, sessions, anchor);
+    const envelope = await tool.handle(parsed.data, rt, anchor);
     return { content: [{ type: "text", text: JSON.stringify(envelope) }] };
   });
 

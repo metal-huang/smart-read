@@ -12,7 +12,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Envelope, OutlineEntry, ToolName } from "../../src/types.js";
 import { createSmartReadServer } from "../../src/server.js";
-import { SessionManager } from "../../src/session/sessionManager.js";
+import { Runtime } from "../../src/runtime.js";
 import { setMetricsSink, type RequestMetric } from "../../src/metrics.js";
 import { outlineEntries } from "../helpers/csv.js";
 
@@ -37,7 +37,7 @@ const LONG_LINE = `令牌桶${"填充文字".repeat(60)}`;
 
 async function setup() {
   // 默认给一个不存在的配置文件路径：用例绝不能受开发者本人的 ~/.smartread/config.json 影响
-  const server = createSmartReadServer(new SessionManager({ configPath: join(TMP, "absent-config.json") }));
+  const server = createSmartReadServer(new Runtime({ configPath: join(TMP, "absent-config.json") }));
   const client = new Client({ name: "test-client", version: "0.0.1" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);

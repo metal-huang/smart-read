@@ -13,7 +13,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { Envelope, ToolName } from "../../src/types.js";
 import { createSmartReadServer } from "../../src/server.js";
-import { SessionManager } from "../../src/session/sessionManager.js";
+import { Runtime } from "../../src/runtime.js";
 
 const TMP = fileURLToPath(new URL("../.tmp/r29/", import.meta.url));
 const ROOT_A = join(TMP, "root-a");
@@ -43,7 +43,7 @@ interface RootsClient {
 
 /** 声明 roots 能力的假客户端：handler 应答由 rootsProvider 现给，便于中途换根 */
 async function setupWithRoots(rootsProvider: () => string[]): Promise<RootsClient> {
-  const server = createSmartReadServer(new SessionManager({ configPath: join(TMP, "absent-config.json") }));
+  const server = createSmartReadServer(new Runtime({ configPath: join(TMP, "absent-config.json") }));
   const client = new Client(
     { name: "roots-client", version: "0.0.1" },
     { capabilities: { roots: { listChanged: true } } },
@@ -60,7 +60,7 @@ async function setupWithRoots(rootsProvider: () => string[]): Promise<RootsClien
 
 /** 不声明 roots 能力的普通客户端（现状行为对照组） */
 async function setupWithoutRoots(): Promise<Client> {
-  const server = createSmartReadServer(new SessionManager({ configPath: join(TMP, "absent-config.json") }));
+  const server = createSmartReadServer(new Runtime({ configPath: join(TMP, "absent-config.json") }));
   const client = new Client({ name: "plain-client", version: "0.0.1" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);

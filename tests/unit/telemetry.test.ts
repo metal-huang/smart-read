@@ -12,7 +12,6 @@ const TMP = resolve(fileURLToPath(new URL("../.tmp/telemetry/", import.meta.url)
 
 const SAMPLE: RequestMetric = {
   tool: "smart_read_outline",
-  session_id: "sess-test",
   doc_version: "doc-test",
   mode: "structured",
   response_tokens: 350,
@@ -41,7 +40,7 @@ describe("createFileSink", () => {
     expect(rows).toHaveLength(1);
     const parsed = JSON.parse(rows[0]!) as Record<string, unknown>;
     expect(parsed.tool).toBe("smart_read_outline");
-    expect(parsed.session_id).toBe("sess-test");
+    expect(parsed.doc_version).toBe("doc-test");
     expect(parsed.response_tokens).toBe(350);
     expect(parsed.path).toBe("/tmp/doc.md");
     expect(parsed.size_bytes).toBe(1024);

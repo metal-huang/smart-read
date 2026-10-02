@@ -11,7 +11,8 @@ import { join } from "node:path";
 interface MetricRow {
   ts: number;
   tool: string;
-  session_id: string;
+  /** 2026-10-02 裁定 31 起不再记（无状态化）；旧日志里的行仍可能带它 */
+  session_id?: string;
   doc_version?: string;
   mode: string;
   response_tokens: number;
@@ -56,12 +57,13 @@ if (rows.length === 0) {
   process.exit(0);
 }
 
-// 按会话分组，保持时间序
+// 按会话分组（裁定 31 后新日志没有 session_id，退化为按文档版本戳分组），保持时间序
 const bySession = new Map<string, MetricRow[]>();
 for (const r of rows) {
-  const list = bySession.get(r.session_id) ?? [];
+  const key = r.session_id ?? r.doc_version ?? "<anonymous>";
+  const list = bySession.get(key) ?? [];
   list.push(r);
-  bySession.set(r.session_id, list);
+  bySession.set(key, list);
 }
 
 const totalResponses = rows.length;
@@ -83,7 +85,7 @@ const avgRatio =
 const toolCounts = new Map<string, number>();
 for (const r of rows) toolCounts.set(r.tool, (toolCounts.get(r.tool) ?? 0) + 1);
 
-// 调用序列分布（每个会话的工具序列，取前 20 个会话）
+// 调用序列分布（每组会话/文档版本的工具序列，取前 20 组）
 const sequences: string[] = [];
 for (const [, list] of [...bySession.entries()].slice(0, 20)) {
   sequences.push(list.map((r) => r.tool.replace("smart_read_", "")).join(" → "));
@@ -98,5 +100,5 @@ console.log(`\n工具调用分布：`);
 for (const [tool, count] of [...toolCounts.entries()].sort((a, b) => b[1] - a[1])) {
   console.log(`  ${tool}: ${count}（${((count / totalResponses) * 100).toFixed(1)}%）`);
 }
-console.log(`\n调用序列（前 ${sequences.length} 个会话）：`);
+console.log(`\n调用序列（前 ${sequences.length} 组，按会话/文档版本分组）：`);
 for (const s of sequences) console.log(`  ${s}`);

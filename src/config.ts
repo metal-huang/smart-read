@@ -4,15 +4,11 @@ export const CONFIG = {
   sectionTokenBudget: 3000,
   /** Q2 depth 展开总预算（token） */
   depthTokenBudget: 8000,
-  /** 会话 TTL：30 分钟无访问即失效，惰性清扫 */
-  sessionTtlMs: 30 * 60_000,
   /**
    * 裁定 24：`heading` 歧义或查无时，一条回复里最多列几个候选节。
    * 5 是"人能一次扫完、又不至于把整份目录塞进失败信封"的取值。
    */
   headingCandidateMax: 5,
-  /** F4：进程级会话数上限（反模式 7 要求 TTL 与上限两者皆有），超限淘汰最久未访问 */
-  sessionCountLimit: 50,
   /**
    * 单文件大小上限（G2）：超限走 Level 2 信封且**不把文件读进内存**（大小来自 stat）。
    * 2 MiB 是 2026-09-22 复核期从 20 MiB 收紧来的：这个上限的真实职责是拦住"误把数据转储当文档"，
@@ -25,11 +21,9 @@ export const CONFIG = {
    * 超限只给前段并置 truncated 位（2026-09-22 裁定"原文整段也给"的配套护栏）。
    */
   frontmatterRawCharLimit: 4000,
-  /** Q3 每 session 文档解析缓存上限（LRU 淘汰） */
-  perSessionDocLimit: 10,
   /**
-   * 解析缓存提为进程级共享（裁定 2）：生命周期显著短于会话 TTL——
-   * 产品判断"文档读完三五分钟后很少再读"。终值校准见 IMPL F 组。
+   * 解析缓存进程级共享（裁定 2；2026-10-02 裁定 31 会话层退役后它是进程里唯一的共享态）：
+   * 空闲 TTL 管"读完三五分钟后很少再读"。终值校准见 IMPL F 组。
    */
   parseCacheTtlMs: 5 * 60_000,
   /** 解析缓存独立字节预算（与 TTL 并用：TTL 管生命周期，字节闸管并发体量） */

@@ -13,7 +13,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Envelope, ToolName } from "../../src/types.js";
 import { createSmartReadServer } from "../../src/server.js";
-import { SessionManager } from "../../src/session/sessionManager.js";
+import { Runtime } from "../../src/runtime.js";
 
 const TMP = fileURLToPath(new URL("../.tmp/r30/", import.meta.url));
 const SIMPLE_DOC = join(TMP, "simple.md");
@@ -35,7 +35,7 @@ function writeDocs(): void {
 }
 
 async function setup(): Promise<Client> {
-  const server = createSmartReadServer(new SessionManager({ configPath: join(TMP, "absent-config.json") }));
+  const server = createSmartReadServer(new Runtime({ configPath: join(TMP, "absent-config.json") }));
   const client = new Client({ name: "r30-client", version: "0.0.1" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);

@@ -18,7 +18,6 @@ export interface OutlineArgs {
    * 戳不符则游标作废、in-band 信封让它从第一页重取。首页不需要（outline 是发戳方）。
    */
   doc_version?: string;
-  session_id?: string;
 }
 
 /** smart_read_section 入参（PRD §3.1.2；path 必填——2026-09-28 裁定 28，焦点机制退役） */
@@ -45,7 +44,6 @@ export interface SectionArgs {
   content_offset?: number;
   /** 必填（裁定 28）：目录那一行不含文档坐标，读的哪份文档由它锚定 */
   path: string;
-  session_id?: string;
 }
 
 /** smart_read_search 入参（PRD §3.1.3，M4 交付） */
@@ -57,12 +55,10 @@ export interface SearchArgs {
   limit?: number;
   /** 每条命中前后各带 N 行上下文（裁定 2：grep 的 :/- 惯例，默认 0 只给命中行） */
   context?: number;
-  session_id?: string;
 }
 
-/** 公共响应信封（PRD §3.2） */
+/** 公共响应信封（PRD §3.2；2026-10-02 裁定 31 起无 session_id——全面无状态，版本一致性走 doc_version 戳） */
 export interface Envelope {
-  session_id: string;
   /** 版本戳回带（裁定 30）：下次 section/目录续读调用必须原样回传，服务端据此做并发校验 */
   doc_version?: string;
   mode: Mode;
@@ -167,8 +163,8 @@ export interface StructureScore {
 }
 
 /**
- * 解析产物（进程级共享，设计 §10 裁定 2）：按 docKey + 版本材料键控，跨会话复用。
- * 会话只持有阅读轨迹，不复制这些数据。
+ * 解析产物（进程级共享，设计 §10 裁定 2）：按 docKey + 版本材料键控，跨调用复用
+ *（2026-10-02 裁定 31 会话层退役后，它是进程里唯一的共享态）。
  */
 export interface ParsedDoc {
   /** CAS 版本戳（裁定 30）：sha256(docKey + 版本材料)；版本材料分层——mtimeNs 带亚秒小数用 mtime+size，恰整秒（精度不可信）升级全文内容哈希 */
@@ -183,7 +179,7 @@ export interface ParsedDoc {
   mtimeMs: number;
   /** 磁盘字节数（来自 stat，与 source.length 的字符数不同源）：file_meta.size_bytes 用它 */
   sizeBytes: number;
-  /** 主题线索：首个根标题原文行去井号，无标题时取文件名（§3.1.5 失败信封的文档清单要用） */
+  /** 主题线索：首个根标题原文行去井号，无标题时取文件名 */
   title: string;
   mode: Mode;
   modeReason?: string;
@@ -229,24 +225,10 @@ export interface SectionHandle {
   title: string;
 }
 
-/** 会话内的文档条目：登记本会话打开的文档（查无信封的文档清单要用），解析产物指向共享 ParsedDoc（裁定 2） */
-export interface DocState {
-  docVersion: string;
-  parsed: ParsedDoc;
-  lastAccess: number;
-}
-
-/** 缓存计数（F3）：验证 A/F6 改造效果的现成观测面 */
+/** 缓存计数（F3）：验证解析缓存命中/重建口径的观测面 */
 export interface CacheStats {
   hits: number;
   misses: number;
   rebuilds: number;
   evictions: number;
-}
-
-/** §3.1.5 规则 3：解析失败时回给 Agent 的会话内文档清单（带 path 重试即可恢复） */
-export interface DocListing {
-  path: string;
-  title: string;
-  doc_version: string;
 }

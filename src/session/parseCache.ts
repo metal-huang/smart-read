@@ -1,13 +1,22 @@
 /**
- * 进程级解析缓存（设计 §10 裁定 2）：解析产物按 `docKey + mtime + size` 跨会话共享，
- * docKey 是规范化路径键（2026-10-02 裁定：同一物理文件身份只有一个，路径字符串变体不算两份），
- * 会话只保留阅读轨迹。两道闸**并用**——
- * - TTL：自最后一次访问起算的空闲时长，显著短于会话 TTL（产品判断：文档读完几分钟后很少再读）；
+ * 进程级解析缓存（设计 §10 裁定 2）：解析产物按 `docKey + 版本材料` 键控、跨调用共享（2026-10-02
+ * 裁定 31 后会话层已退役，缓存是进程里唯一的共享态）。两道闸**并用**——
+ * - TTL：自最后一次访问起算的空闲时长（产品判断：文档读完几分钟后很少再读）；
  * - 字节预算：管并发体量（单个巨型文档的解析产物可达数十 MB，TTL 管不住同时打开的文档数）。
  * 文件被改 ⇒ 版本材料变 ⇒ 键变；同一路径的旧版本条目在写入时清退，无需额外失效通道。
  */
+import { createHash } from "node:crypto";
 import { CONFIG } from "../config.js";
 import type { CacheStats, ParsedDoc } from "../types.js";
+
+/**
+ * doc_version = sha256(docKey + 版本材料) 前 12 位（PRD §4.2，2026-10-02 裁定 30 的 CAS 版本戳）。
+ * docKey 是规范化路径键（pathIdentity.identityKey），同一物理文件的变体拼法算出同一戳；
+ * 版本材料分层（同日裁定）：mtimeNs 恰整秒 ⇒ 精度不可信 ⇒ 材料用全文内容哈希，否则用 mtimeNs+size。
+ */
+export function makeDocVersion(docKey: string, material: string): string {
+  return createHash("sha256").update(`${docKey}\n${material}`).digest("hex").slice(0, 12);
+}
 
 /** 缓存键以 docKey（规范化路径键）+ 版本材料为身份：同一物理文件的变体拼法共享同一份解析产物；版本材料分层见 makeDocVersion */
 export function parseCacheKey(docKey: string, material: string): string {
@@ -98,7 +107,7 @@ export class ParseCache {
     this.stats.evictions++;
   }
 
-  /** 会话 sweep 时顺带回收空闲条目（router 每请求入口一次） */
+  /** 每请求入口顺带回收空闲条目（router 每请求一次） */
   sweepIdle(now = Date.now()): number {
     let removed = 0;
     for (const [key, doc] of [...this.entries]) {

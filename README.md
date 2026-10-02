@@ -1,6 +1,6 @@
 # SmartRead MCP
 
-给 Agent 用的**长文档阅读工具**：不一次把整篇 Markdown 塞进上下文，而是先给目录、再按你点的那一节给正文。方向与 RAG 相反——不在写入时切好块存进库，而是**读取时按文档结构现切**，所以没有任何向量库、没有网络调用、没有落盘缓存（会话态只在内存里）。
+给 Agent 用的**长文档阅读工具**：不一次把整篇 Markdown 塞进上下文，而是先给目录、再按你点的那一节给正文。方向与 RAG 相反——不在写入时切好块存进库，而是**读取时按文档结构现切**，所以没有任何向量库、没有网络调用、没有落盘缓存（解析缓存只在内存里）。
 
 值不值，看一个真实对照（2026-09-25 实测，两侧同一把折算尺）：本仓那份 PRD 全文 **53,732 字节 / 约 24,275 token**；第一次调用的整个响应——30 行目录加上元信息与提示——只有 **约 1,029 token**，约 1/24。之后每轮只为你点的那一节正文付费。
 
@@ -56,7 +56,6 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 
 ```jsonc
 {
-  "session_id": "sess-6ca891485437",
   "doc_version": "0cf1b7351f09",           // 版本戳，响应回带；下钻时必带（照抄回传即是并发校验，裁定 30）
   "mode": "structured",
   "token_estimate": 1551,                  // 仅"这次响应多大"的估算，不是计费数字
@@ -142,9 +141,9 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 
 | 工具 | 必填 | 可选 | 干什么 |
 | :--- | :--- | :--- | :--- |
-| `smart_read_outline` | `path`（续读时 + `doc_version`） | `session_id`、`outline_from_line`、`doc_version` | 打开/刷新文档，给目录、元信息、结构质量建议。**任何文件的第一次调用都走它。** |
-| `smart_read_section` | `path`、`doc_version`；`heading` 与 `line` 至少一个 | `session_id`、`upto`、`depth`、`content_offset` | 取那一节；`depth=1/2` 连子节一起给（受 8000 token 总预算约束）。坐标漂移时照读并在 `notices` 报新坐标 |
-| `smart_read_search` | `path`、`query`（≤1000 码位） | `session_id`、`limit`、`context` | 文档内定位关键词：BM25 + CJK bigram + 编辑距离兜底（仅英文拼写变体），grep 式命中清单按相关度降序、带章节锚点；命中行号可直接 `section(path, line=...)` 下钻。搜索范围就是 `path` 指定的这一份 |
+| `smart_read_outline` | `path`（续读时 + `doc_version`） | `outline_from_line`、`doc_version` | 打开/刷新文档，给目录、元信息、结构质量建议。**任何文件的第一次调用都走它。** |
+| `smart_read_section` | `path`、`doc_version`；`heading` 与 `line` 至少一个 | `upto`、`depth`、`content_offset` | 取那一节；`depth=1/2` 连子节一起给（受 8000 token 总预算约束）。坐标漂移时照读并在 `notices` 报新坐标 |
+| `smart_read_search` | `path`、`query`（≤1000 码位） | `limit`、`context` | 文档内定位关键词：BM25 + CJK bigram + 编辑距离兜底（仅英文拼写变体），grep 式命中清单按相关度降序、带章节锚点；命中行号可直接 `section(path, line=...)` 下钻。搜索范围就是 `path` 指定的这一份 |
 
 三条一定要记住的语义：
 
@@ -160,7 +159,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 
 - 只收 `.md` / `.markdown`；二进制、PDF、ZIP 伪装成 `.md` 都会被魔数嗅探拦下。
 - 单文件 ≤ **2 MiB**（判定用 `stat` 的字节数，超限**不把文件读进内存**即拒）。
-- 零网络、零外部存储：会话态与解析缓存都在进程内存，重启即清空。
+- 零网络、零外部存储：解析缓存都在进程内存，重启即清空（2026-10-02 裁定 31 起无会话层，全面无状态）。
 
 **默认行为里几个会被问到的数**（真源在 `src/config.ts`，这里只说职责，取值去读它）
 
@@ -170,7 +169,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 | 多大的目录开始只给骨架 | 条目数越过 80 → 默认只铺开前 2 层（深层以"子节数"表意，用 `depth=1` 展开） |
 | 一节正文多少 token 后截断续读 | 3000；`depth` 展开总预算 8000 |
 | 一次搜索给多少命中 | **≤ 100 条**（`limit` 只往下调）与**整次响应 ≤ 40 KB** 双闸先到先停；前后文 `context` 上限 50 |
-| 会话/缓存活多久 | 会话 30 分钟无访问失效、进程内最多 50 个会话；解析缓存 5 分钟 + 64 MiB 字节闸 |
+| 缓存活多久 | 解析缓存 5 分钟 TTL + 64 MiB 字节闸（2026-10-02 裁定 31 起无会话概念，缓存是进程里唯一的共享态） |
 
 **用户配置文件：`~/.smartread/config.json`**（安全边界 + 便利开关，用文件不用环境变量）
 
@@ -214,7 +213,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 
 设计取舍全在仓内文档（**未随 npm 包发布**——`files` 只发 `dist` 与 README，`LICENSE` 由 npm 无条件带上；请看源码仓）：
 
-- `docs/prd/20260914_PRD_结构感知渐进式文档阅读.md` — 接口契约与验收标准（§3 契约、§4 降级与会话行为、§5 AC）
+- `docs/prd/20260914_PRD_结构感知渐进式文档阅读.md` — 接口契约与验收标准（§3 契约、§4 降级与缓存行为、§5 AC）
 - `docs/design/20260921_DESIGN_token经济与结构保真修订.md` — 当前里程碑 M2.5 的全部裁定（§10 裁定表、§11 任务与待办）
 - `docs/design/20260914_DESIGN_M1骨架.md` — 技术选型与三条高风险点的方案
 - `docs/tech/impl/` — 每批实现裁定、校准值与踩坑（易腐数值只写在这里，且带测量日）
