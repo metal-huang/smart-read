@@ -193,6 +193,35 @@ describe("S4 用法错误 → -32602（各工具按动作必填）", () => {
     const err = await expectProtocolError(client, "smart_read_outline", { path: "a.md", outline_from_line: 0 }, -32602);
     expect(err.message).toContain("outline_from_line");
   });
+
+  it("热态：进程已读过 A、B 两份文档后，三工具缺 path 照样全拒，错误体不泄漏任何文档内容（裁定 28 复核 E 条，2026-10-02）", async () => {
+    // 防什么：上面几条钉子全是冷启动前提（每次 setup() 起全新 server）。若将来有人在 handler 层
+    // 给「缺 path」加回兜底（比如"读最近读过的文档"），schema 层的精确 toEqual 钉子可能察觉不到
+    // 行为已变——本条在进程热态下断言行为层：照拒（-32602）、消息点名 path、且错误体里
+    // 连两份已读文档的一个特征字都不出现（拒绝时绝不泄漏文档内容）。
+    const { client } = await setup();
+    const PROSE = `${FIXTURES}messy-rambling.md`;
+    const [ovA, ovB] = await Promise.all([outline(client), callTool(client, "smart_read_outline", { path: PROSE })]);
+    // 两份都被真实读过（B 是无标题散文会降级，但信封照带回版本戳），进程进入热态
+    expect(ovA.mode).toBe("structured");
+    expect(ovB.doc_version).toBeTruthy();
+
+    // A、B 各自的特征串：标题与正文独有词，任何一个漏进错误体都算泄漏
+    const leaks = ["架构总览", "网关层", "橘猫", "猫爬架"];
+
+    const attempts: Array<[ToolName, Record<string, unknown>]> = [
+      ["smart_read_outline", {}],
+      ["smart_read_section", { line: 3, doc_version: ovA.doc_version! }],
+      ["smart_read_search", { query: "架构" }],
+    ];
+    for (const [tool, args] of attempts) {
+      const err = await expectProtocolError(client, tool, args, -32602);
+      expect(err.message).toContain("path");
+      for (const word of leaks) {
+        expect(err.message).not.toContain(word);
+      }
+    }
+  });
 });
 
 describe("S7 未知参数混入 → -32602（每工具 strict 模式）", () => {

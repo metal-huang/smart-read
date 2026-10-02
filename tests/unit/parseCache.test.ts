@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { CONFIG } from "../../src/config.js";
-import { parseCacheKey, parsedWeight, ParseCache } from "../../src/session/parseCache.js";
+import { makeDocVersion, parseCacheKey, parsedWeight, ParseCache } from "../../src/session/parseCache.js";
 import { buildSearchIndex } from "../../src/search/searchIndex.js";
 import type { ParsedDoc, RenderedOutline } from "../../src/types.js";
 
@@ -153,5 +153,20 @@ describe("parsedWeight：字节闸的输入", () => {
     expect(parsedWeight(100, 0)).toBe(200);
     expect(parsedWeight(100, 2)).toBeGreaterThan(parsedWeight(100, 1));
     expect(parsedWeight(200, 1)).toBeGreaterThan(parsedWeight(100, 1));
+  });
+});
+
+describe("makeDocVersion 生成（裁定 30；2026-10-02 裁定 31 补回——原钉子在 sessionManager.test.ts，随会话层删除时一并消失）", () => {
+  it("同材料同戳、异材料异戳、异路径异戳，12 位 hex", () => {
+    expect(makeDocVersion("/a.md", "mtime:1\n100")).toBe(makeDocVersion("/a.md", "mtime:1\n100"));
+    expect(makeDocVersion("/a.md", "mtime:1\n100")).not.toBe(makeDocVersion("/a.md", "mtime:2\n100"));
+    expect(makeDocVersion("/a.md", "mtime:1\n100")).not.toBe(makeDocVersion("/b.md", "mtime:1\n100"));
+    expect(makeDocVersion("/a.md", "mtime:1\n100")).toMatch(/^[0-9a-f]{12}$/);
+  });
+
+  it("缓存键携带同一份版本材料：材料变 ⇒ 键与戳一起变（裁定 30：两者永不脱节）", () => {
+    const material = "mtime:1\n100";
+    expect(parseCacheKey("/a.md", material)).toContain(material);
+    expect(parseCacheKey("/a.md", "mtime:2\n100")).not.toBe(parseCacheKey("/a.md", material));
   });
 });
