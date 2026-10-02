@@ -14,7 +14,7 @@ import smartRead from "./gate/eslint-rules/index.mjs";
 const ALL_TS = ["src/**/*.ts", "tests/**/*.ts", "bench/**/*.ts"];
 
 export default tseslint.config(
-  { ignores: ["dist/**", "node_modules/**", "bench/corpus/**", ".ref-github/**"] },
+  { ignores: ["dist/**", "node_modules/**", "bench/corpus/**", ".ref-github/**", "tests/.tmp/**"] },
 
   js.configs.recommended,
   // 类型感知档必须**限定 files**：直接展开会把 typed 规则套到 eslint.config.mjs 这类

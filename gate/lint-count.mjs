@@ -36,12 +36,29 @@ function run() {
     process.exit(1);
   }
 
-  const json = execFileSync("npx", ["eslint", ".", "-f", "json"], {
-    cwd: ROOT,
-    encoding: "utf8",
-    maxBuffer: 64 << 20,
-    shell: process.platform === "win32", // npx 在 Windows 上是 .cmd，直调 ENOENT
-  });
+  // ESLint 有 error 时退出码为 1，但 stdout 仍是合法 JSON 报告——那是正常对账路径，不是进程崩溃。
+  // 只有「stdout 不是报告 JSON」（配置坏了、二进制没了、进程被信号杀掉）才算 ESLint 本身失败。
+  let json;
+  try {
+    json = execFileSync("npx", ["eslint", ".", "-f", "json"], {
+      cwd: ROOT,
+      encoding: "utf8",
+      maxBuffer: 64 << 20,
+      shell: process.platform === "win32", // npx 在 Windows 上是 .cmd，直调 ENOENT
+    });
+  } catch (e) {
+    const stdout = typeof e.stdout === "string" ? e.stdout : "";
+    if (stdout.trimStart().startsWith("[")) {
+      json = stdout; // 正常跑完且有 error：交给下面的基线对账说人话
+    } else {
+      const detail = (typeof e.stderr === "string" && e.stderr.trim()) || e.message || "";
+      console.error("lint 检查：ESLint 进程本身失败（不是有告警，是没跑完）——");
+      console.error(`  退出码：${e.status ?? e.code ?? "未知"}`);
+      if (detail) console.error(`  stderr：${detail.trim().split("\n").slice(0, 5).join("\n  ")}`);
+      console.error("  先让 `npx eslint .` 能裸跑通，再谈基线对账。");
+      process.exit(1);
+    }
+  }
   const reports = JSON.parse(json);
   const errors = reports.reduce((s, r) => s + r.errorCount, 0);
   const warnings = reports.reduce((s, r) => s + r.warningCount, 0);
