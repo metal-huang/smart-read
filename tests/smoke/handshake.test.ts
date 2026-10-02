@@ -7,6 +7,7 @@
  * S2 = 各工具独立 schema（必填各不同），S8 = 三工具集精确匹配、无多余工具（status 于 2026-09-27 裁定 26 删除）。
  */
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { fileURLToPath } from "node:url";
@@ -206,8 +207,17 @@ describe("S4 用法错误 → -32602（各工具按动作必填）", () => {
     expect(ovA.mode).toBe("structured");
     expect(ovB.doc_version).toBeTruthy();
 
-    // A、B 各自的特征串：标题与正文独有词，任何一个漏进错误体都算泄漏
-    const leaks = ["架构总览", "网关层", "橘猫", "猫爬架"];
+    // 泄漏探针不是固定特征词（内容敏感：泄漏片段恰好不含那几个词就漏检——对抗审查 M4a 实测绕过），
+    // 而是两份文档**必然存在且彼此不同**的内容，现读现切：各自的文件名 + 各自正文第一行的原文切片。
+    // 任何"把某份已读文档的内容/路径拼进错误体"的兜底都会撞上这两条，与文档写了什么无关。
+    const nameA = "structured-3-levels.md";
+    const nameB = "messy-rambling.md";
+    const firstLineA = readFileSync(STRUCTURED, "utf8").split("\n", 1)[0]!;
+    const firstLineB = readFileSync(PROSE, "utf8").split("\n", 1)[0]!;
+    const leaks = [nameA, nameB, firstLineA.slice(0, 24), firstLineB.slice(0, 24)];
+    //  sanity：探针彼此不同且非空，否则"没探到"不是"没泄漏"
+    expect(new Set(leaks).size).toBe(leaks.length);
+    for (const probe of leaks) expect(probe.length).toBeGreaterThan(0);
 
     const attempts: Array<[ToolName, Record<string, unknown>]> = [
       ["smart_read_outline", {}],
