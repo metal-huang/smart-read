@@ -11,8 +11,12 @@
  *
  * 双闸先到先停：条数（调用方已把 limit 与固定上限取过 min）+ 结果文本字节数
  * （`Buffer.byteLength` 精确算；信封其余开销由调用方预扣后传入）。按"一条命中及其
- * 上下文"为一个交付单元过闸，保证游标单调、锚点不孤悬（首单元无条件交付，与
- * paginateOutline 同一防死锁立场）。文本不印 section_id 与字符偏移（裁定 2 定案）。
+ * 上下文"为一个交付单元过闸，保证游标单调、锚点不孤悬。**首单元同样过闸**（2026-10-04
+ * P4 修复：旧口径"首单元无条件交付"会被 `context=50` + 宽行顶穿 40 KB——最坏 101 行
+ * ×200 码位×3 字节 ≈ 60 KB）：单元内**命中行与锚点必须完整保住**，前/后上下文行在剩余
+ * 预算内按离命中行从近到远装（等价于从外向内对称裁，同距先前后后）；防死锁退化为
+ * "首单元至少保命中行+锚点"——两者合计 ≤ 2×每行码位上限，远小于闸，不会死锁。
+ * 文本不印 section_id 与字符偏移（裁定 2 定案）。
  */
 import { sliceLines } from "../pipeline/sectionIndexer.js";
 import { truncateHeading } from "../pipeline/outlineRender.js";
@@ -59,26 +63,39 @@ function contextRow(s: FormatState, n: number): string | null {
   return `${n}-${lineText(s, n)}`;
 }
 
-/** 一条命中的完整交付单元：锚点（节变化时）+ 前文 + 命中行 + 后文 */
-function unitLines(s: FormatState, hit: SearchHit, lastAnchorDoc: string | null): string[] {
+/** 一条命中的交付单元拆解：锚点（节变化时）+ 前文行 + 命中行 + 后文行（上下文行带行号供裁剪后回填） */
+interface UnitParts {
+  anchor: string | null;
+  before: Array<{ n: number; row: string }>;
+  hitLine: number;
+  hitRow: string;
+  after: Array<{ n: number; row: string }>;
+}
+
+function unitParts(s: FormatState, hit: SearchHit, lastAnchorDoc: string | null): UnitParts {
   const lastLine = s.index.lineStarts.length;
   const from = Math.max(1, hit.line - s.opts.context);
   const to = Math.min(lastLine, hit.line + s.opts.context);
-  const unit: string[] = [];
   const anchor = s.index.anchorable.get(hit.docId);
-  if (anchor !== undefined && hit.docId !== lastAnchorDoc) {
-    unit.push(`${truncateHeading(anchor.title)} {${anchor.lineRange[0]}-${anchor.lineRange[1]}}`);
-  }
+  const parts: UnitParts = {
+    anchor:
+      anchor !== undefined && hit.docId !== lastAnchorDoc
+        ? `${truncateHeading(anchor.title)} {${anchor.lineRange[0]}-${anchor.lineRange[1]}}`
+        : null,
+    before: [],
+    hitLine: hit.line,
+    hitRow: `${hit.line} ${hit.method}: ${lineText(s, hit.line)}`,
+    after: [],
+  };
   for (let n = from; n < hit.line; n++) {
     const row = contextRow(s, n);
-    if (row !== null) unit.push(row);
+    if (row !== null) parts.before.push({ n, row });
   }
-  unit.push(`${hit.line} ${hit.method}: ${lineText(s, hit.line)}`);
   for (let n = hit.line + 1; n <= to; n++) {
     const row = contextRow(s, n);
-    if (row !== null) unit.push(row);
+    if (row !== null) parts.after.push({ n, row });
   }
-  return unit;
+  return parts;
 }
 
 export function formatHits(hits: SearchHit[], index: SearchIndex, opts: HitFormatOptions): FormattedHits {
@@ -91,22 +108,39 @@ export function formatHits(hits: SearchHit[], index: SearchIndex, opts: HitForma
     hitLines: new Set(hits.slice(0, opts.maxHits).map((h) => h.line)),
     printed: new Set(),
   };
+  const rowBytes = (row: string): number => Buffer.byteLength(row, "utf8") + 1;
   const out: string[] = [];
   let bytes = 0;
   let shown = 0;
   let lastAnchorDoc: string | null = null;
 
   for (const hit of hits.slice(0, opts.maxHits)) {
-    const unit = unitLines(s, hit, lastAnchorDoc);
-    const unitBytes = unit.reduce((sum, l) => sum + Buffer.byteLength(l, "utf8") + 1, 0);
-    if (shown > 0 && bytes + unitBytes > opts.maxBytes) break;
-    out.push(...unit);
-    bytes += unitBytes;
-    shown++;
-    const lastLine = index.lineStarts.length;
-    for (let n = Math.max(1, hit.line - opts.context); n <= Math.min(lastLine, hit.line + opts.context); n++) {
-      s.printed.add(n);
+    const parts = unitParts(s, hit, lastAnchorDoc);
+    const mandatory = (parts.anchor !== null ? rowBytes(parts.anchor) : 0) + rowBytes(parts.hitRow);
+    // 命中行 + 锚点必须完整保住，装不下就到此为止（首单元除外——它们合计远小于闸，必然装得下）
+    if (shown > 0 && bytes + mandatory > opts.maxBytes) break;
+    // 上下文在剩余预算内按离命中行从近到远装（同距先前后后），等价于从外向内对称裁
+    let budgetLeft = opts.maxBytes - bytes - mandatory;
+    const candidates = [
+      ...parts.before.map((r) => ({ ...r, side: 0, dist: hit.line - r.n })),
+      ...parts.after.map((r) => ({ ...r, side: 1, dist: r.n - hit.line })),
+    ].sort((a, b) => a.dist - b.dist || a.side - b.side);
+    const keep = new Set<number>();
+    for (const c of candidates) {
+      const b = rowBytes(c.row);
+      if (b > budgetLeft) continue;
+      budgetLeft -= b;
+      keep.add(c.n);
     }
+    if (parts.anchor !== null) out.push(parts.anchor);
+    for (const r of parts.before) if (keep.has(r.n)) out.push(r.row);
+    out.push(parts.hitRow);
+    for (const r of parts.after) if (keep.has(r.n)) out.push(r.row);
+    bytes = opts.maxBytes - budgetLeft;
+    shown++;
+    // printed 只记真实印出的行（含命中行）：被预算裁掉的上下文不算印过，后面的命中还能拿它当上下文
+    s.printed.add(hit.line);
+    for (const n of keep) s.printed.add(n);
     lastAnchorDoc = hit.docId;
   }
   return { text: out.join("\n"), shownHits: shown, totalHits: hits.length, truncated: shown < hits.length };

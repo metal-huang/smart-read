@@ -25,6 +25,8 @@ const PROSE_DOC = `${TMP}prose.md`;
 const LONG_DOC = `${TMP}long-lines.md`;
 /** 3000 行单命中文档：context 钳制上限的载体 */
 const CLAMP_DOC = `${TMP}clamp-doc.md`;
+/** 宽行 + context=50 的顶闸载体：旧口径首单元 ≈59 KB 顶穿 40 KB（P4 修复的复现语料） */
+const WIDE_CTX_DOC = `${TMP}wide-ctx.md`;
 /** frontmatter + 正文都含查询词：PREAMBLE 命中 hint 的载体 */
 const FM_DOC = `${TMP}frontmatter.md`;
 /** 查询词只出现在 frontmatter：全 PREAMBLE 命中的载体 */
@@ -132,6 +134,17 @@ beforeAll(() => {
   writeFileSync(
     CLAMP_DOC,
     Array.from({ length: 3000 }, (_, i) => (i === 1499 ? "第1500行藏着钳制关键词" : `填充行 ${i + 1}`)).join("\n"),
+    "utf8",
+  );
+  // 150 行 ×193 码位宽行、第 75 行唯一命中：context=50 时首单元 101 行 ≈59 KB（旧口径照发且 truncated=false）
+  writeFileSync(
+    WIDE_CTX_DOC,
+    [
+      "# 大节",
+      ...Array.from({ length: 149 }, (_, i) =>
+        i + 2 === 75 ? `第75行藏着独特词${"填".repeat(184)}` : `第${i + 2}行${"填".repeat(188)}`,
+      ),
+    ].join("\n"),
     "utf8",
   );
   writeFileSync(
@@ -278,7 +291,7 @@ describe("smart_read_search 端到端（AC-4）", () => {
     const { client } = await setup();
     const envelope = await search(client, "令牌桶", { path: SEARCH_DOC });
     const p = searchPayload(envelope);
-    const firstHitLine = Number(hitRows(p.results)[0]![1]);
+    const firstHitLine = Number(hitRows(p.results)[0][1]);
     expect(envelope.next_actions_hint).toContain(
       `smart_read_section(line=${firstHitLine}, path=${JSON.stringify(SEARCH_DOC)}, doc_version=${JSON.stringify(envelope.doc_version)})`,
     );
@@ -383,17 +396,61 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
       const env = await search(client, "洪水", { path: LONG_DOC });
       const searchRecords = records.filter((r) => r.tool === "smart_read_search");
       expect(searchRecords).toHaveLength(1); // 修复前回校路径记两条，第一条还带被丢弃信封的值
-      expect(searchRecords[0]!.truncated).toBe(true);
-      expect(searchRecords[0]!.response_tokens).toBe(env.token_estimate);
+      expect(searchRecords[0].truncated).toBe(true);
+      expect(searchRecords[0].response_tokens).toBe(env.token_estimate);
 
       records.length = 0;
       const ov = await outline(client, OUTLINE_BIG);
       expect((ov.payload as { structure: { truncated: boolean } }).structure.truncated).toBe(true);
       const outlineRecords = records.filter((r) => r.tool === "smart_read_outline");
       expect(outlineRecords).toHaveLength(1);
-      expect(outlineRecords[0]!.truncated).toBe(true); // 存量缺口：outline 此前从不传 truncated
+      expect(outlineRecords[0].truncated).toBe(true); // 存量缺口：outline 此前从不传 truncated
     } finally {
       setMetricsSink({ record: () => {} });
     }
+  });
+});
+
+describe("P4：search 40 KB 闸与巨节中点入场（2026-10-04）", () => {
+  it("context=50 + 宽行的首单元不再顶穿 40 KB：上下文被裁但命中行与锚点完整，整次响应 ≤40 KB", async () => {
+    const { client } = await setup();
+    const result = await client.callTool({
+      name: "smart_read_search",
+      arguments: { query: "独特词", path: WIDE_CTX_DOC, context: 50 },
+    });
+    const raw = (result.content as Array<{ type: string; text: string }>)[0].text;
+    // 整次响应（含信封与 hint）必须 ≤ 40 KB 主闸——旧口径这里交付 ≈59 KB
+    expect(Buffer.byteLength(raw, "utf8")).toBeLessThanOrEqual(40960);
+    const p = searchPayload(JSON.parse(raw) as Envelope);
+    expect(p.total_hits).toBe(1);
+    expect(p.shown_hits).toBe(1);
+    const lines = p.results.split("\n");
+    // 命中行与锚点必须完整保住
+    // 锚点行（本 fixture 是一级标题，ANCHOR_ROW 只认二级，故就地匹配）
+    expect(lines[0]).toMatch(/^#+ .+ \{\d+-\d+\}$/);
+    expect(lines[0]).toContain("# 大节 {1-150}");
+    const hits = hitRows(p.results);
+    expect(hits).toHaveLength(1);
+    expect(hits[0][1]).toBe("75");
+    expect(hits[0][3]).toContain("独特词");
+    // 上下文被预算裁过：101 行单元只剩预算装得下的部分，且没裁光
+    const ctxRows = lines.filter((l) => CONTEXT_ROW.test(l));
+    expect(ctxRows.length).toBeGreaterThan(0);
+    expect(ctxRows.length).toBeLessThan(100);
+    // 保住的上下文是离命中行最近的那批（从外向内裁）：紧贴 75 的行必须在
+    expect(p.results).toContain("74-");
+    expect(p.results).toContain("76-");
+  });
+
+  it("search 下钻 hint 条件发射 start_from_line：属主节超一跳预算才带（P4 规矩⑥）", async () => {
+    const { client } = await setup();
+    const giant = await search(client, "独特词", { path: WIDE_CTX_DOC });
+    const drillGiant = (giant.next_actions_hint ?? []).find((h) => h.startsWith("smart_read_section("))!;
+    expect(drillGiant).toContain("line=75");
+    expect(drillGiant).toContain("start_from_line=75");
+    // 小节照旧整节给，不带 start_from_line
+    const small = await search(client, "令牌桶", { path: SEARCH_DOC });
+    const drillSmall = (small.next_actions_hint ?? []).find((h) => h.startsWith("smart_read_section("))!;
+    expect(drillSmall).not.toContain("start_from_line");
   });
 });
