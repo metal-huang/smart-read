@@ -51,9 +51,9 @@ function readFrontmatter(raw: string): Record<string, string> {
   for (const line of raw.split(/\r?\n/)) {
     const m = /^([A-Za-z_][\w.-]*)\s*:\s*(.*?)\s*$/.exec(line);
     if (!m) continue;
-    const value = m[2]!;
+    const value = m[2];
     if (value.length > 0 && value !== "|" && value !== ">") {
-      out[m[1]!] = value.replace(/^['"]|['"]$/g, "");
+      out[m[1]] = value.replace(/^['"]|['"]$/g, "");
     }
     if (Object.keys(out).length >= 20) break;
   }
@@ -119,8 +119,8 @@ export function parseStructure(source: string): ParseResult {
   const stack: HeadingDraft[] = [];
   for (const h of flat) {
     const draft: HeadingDraft = { level: h.level, titleText: h.text, startLine: h.startLine, children: [] };
-    while (stack.length > 0 && stack[stack.length - 1]!.level >= h.level) stack.pop();
-    if (stack.length > 0) stack[stack.length - 1]!.children.push(draft);
+    while (stack.length > 0 && stack[stack.length - 1].level >= h.level) stack.pop();
+    if (stack.length > 0) stack[stack.length - 1].children.push(draft);
     else roots.push(draft);
     stack.push(draft);
   }

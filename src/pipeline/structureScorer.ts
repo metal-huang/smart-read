@@ -52,10 +52,10 @@ function termDispersion(paragraphTexts: string[]): number {
   const freq = new Map<string, number>();
   const df = new Map<string, number>();
   for (let i = 0; i < n; i++) {
-    for (const t of paraTokens[i]!) {
+    for (const t of paraTokens[i]) {
       freq.set(t, (freq.get(t) ?? 0) + 1);
     }
-    for (const t of paraSets[i]!) {
+    for (const t of paraSets[i]) {
       df.set(t, (df.get(t) ?? 0) + 1);
     }
   }
@@ -73,7 +73,7 @@ function termDispersion(paragraphTexts: string[]): number {
     const probs: number[] = [];
     for (let i = 0; i < n; i++) {
       let c = 0;
-      for (const t of paraTokens[i]!) if (t === term) c++;
+      for (const t of paraTokens[i]) if (t === term) c++;
       probs.push(c);
       sum += c;
     }
@@ -115,7 +115,7 @@ export function scoreStructure(parse: ParseResult, totalTokens: number): Structu
   if (paragraphTexts.length >= 2) {
     const sets = paragraphTexts.map(bigramSet);
     let sum = 0;
-    for (let i = 0; i < sets.length - 1; i++) sum += jaccard(sets[i]!, sets[i + 1]!);
+    for (let i = 0; i < sets.length - 1; i++) sum += jaccard(sets[i], sets[i + 1]);
     cohesion = sum / (sets.length - 1);
   }
 
@@ -125,7 +125,9 @@ export function scoreStructure(parse: ParseResult, totalTokens: number): Structu
   // 归一化分量
   const cHeading = clamp01(headingDensity / HEADING_DENSITY_CAP);
   const cParagraph =
-    parse.paragraphs.length === 0 ? 1 : clamp01(1 - (avgParagraphTokens - PARAGRAPH_IDEAL_TOKENS) / (PARAGRAPH_BAD_TOKENS - PARAGRAPH_IDEAL_TOKENS));
+    parse.paragraphs.length === 0
+      ? 1
+      : clamp01(1 - (avgParagraphTokens - PARAGRAPH_IDEAL_TOKENS) / (PARAGRAPH_BAD_TOKENS - PARAGRAPH_IDEAL_TOKENS));
   const cCohesion = clamp01(cohesion / COHESION_CAP);
   // 段落 <4 时离散度样本不足（top 词多为单段词 → 熵趋 0 → 虚假满分），取中性 0.5
   const cDispersion = paragraphTexts.length < 4 ? 0.5 : clamp01(1 - dispersion);
