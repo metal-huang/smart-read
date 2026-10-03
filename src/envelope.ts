@@ -122,6 +122,11 @@ export function sectionLineHint(path: string, line: number, docVersion?: string)
   return `smart_read_section(line=${line}, path=${q(path)}${stamp(docVersion)})`;
 }
 
+/** 巨节中点入场（2026-10-04 P4）：search 命中的属主节超一跳预算时，hint 直接教 start_from_line */
+export function sectionStartHint(path: string, line: number, docVersion?: string): string {
+  return `smart_read_section(line=${line}, start_from_line=${line}, path=${q(path)}${stamp(docVersion)})`;
+}
+
 /** outline 首次响应的 hint 必须包含"如何下钻"的示例（PRD §3.2） */
 export function outlineHints(path: string, sampleRange: [number, number], docVersion?: string): string[] {
   return [sectionHint(path, sampleRange, 0, docVersion), searchHint(path)];

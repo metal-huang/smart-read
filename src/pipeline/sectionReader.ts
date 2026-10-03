@@ -92,8 +92,8 @@ function assemblePieces(
   let cursor = 0;
   const texts = spans.map((s) => sliceLines(source, lineStarts, s.startLine, s.endLine));
   for (let i = 0; i < spans.length; i++) {
-    const text = texts[i]!;
-    pieces.push({ node: spans[i]!.node, text, startOffset: cursor, endOffset: cursor + text.length });
+    const text = texts[i];
+    pieces.push({ node: spans[i].node, text, startOffset: cursor, endOffset: cursor + text.length });
     cursor += text.length + 1; // +1 为拼接用的 "\n"
   }
   return { full: texts.join("\n"), pieces };
@@ -240,12 +240,17 @@ export function readSection(
     if (truncated) nextContentOffset = deliveredGlobalEnd;
   }
 
-  // children 标注：depth 未覆盖 → omitted；被截断切掉（含部分交付）→ omitted
+  // children 标注：depth 未覆盖 → omitted；被截断切掉（含部分交付）→ omitted；
+  // 头侧截断（start_from_line 中点入场，2026-10-04 P4）→ 起点在片段之后的子节同样 omitted（它的头部未交付）
+  const startGlobal = contentOffset ?? 0;
   const pieceByNode = new Map(pieces.map((p) => [p.node, p]));
   const childrenWire = node.children.map((child) => {
     const piece = pieceByNode.get(child);
     const included = piece !== undefined && depth >= 1;
-    const omitted = !included || (truncated && piece !== undefined && piece.endOffset > deliveredGlobalEnd);
+    const omitted =
+      !included ||
+      (piece !== undefined &&
+        ((truncated && piece.endOffset > deliveredGlobalEnd) || (!atEnd && piece.startOffset < startGlobal)));
     return {
       section_id: child.id,
       line: child.lineRange[0],

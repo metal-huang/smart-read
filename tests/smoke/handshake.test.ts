@@ -59,8 +59,8 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     const { tools } = await client.listTools();
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
 
-    const propsOf = (name: string) => Object.keys(byName[name]!.inputSchema.properties as object);
-    const requiredOf = (name: string) => byName[name]!.inputSchema.required as string[];
+    const propsOf = (name: string) => Object.keys(byName[name].inputSchema.properties as object);
+    const requiredOf = (name: string) => byName[name].inputSchema.required as string[];
 
     expect(requiredOf("smart_read_outline")).toEqual(["path"]);
     // 裁定 22⑤：续读游标改名换语义——就是源文件行号，从 1 数；裁定 30：续读时 doc_version 必填（首页发戳不收戳）；
@@ -78,6 +78,7 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
       "doc_version",
       "depth",
       "content_offset",
+      "start_from_line",
       "path",
     ]);
     expect(propsOf("smart_read_section")).not.toContain("section_id");
@@ -225,8 +226,8 @@ describe("S4 用法错误 → -32602（各工具按动作必填）", () => {
     // 任何"把某份已读文档的内容/路径拼进错误体"的兜底都会撞上这两条，与文档写了什么无关。
     const nameA = "structured-3-levels.md";
     const nameB = "messy-rambling.md";
-    const firstLineA = readFileSync(STRUCTURED, "utf8").split("\n", 1)[0]!;
-    const firstLineB = readFileSync(PROSE, "utf8").split("\n", 1)[0]!;
+    const firstLineA = readFileSync(STRUCTURED, "utf8").split("\n", 1)[0];
+    const firstLineB = readFileSync(PROSE, "utf8").split("\n", 1)[0];
     const leaks = [nameA, nameB, firstLineA.slice(0, 24), firstLineB.slice(0, 24)];
     //  sanity：探针彼此不同且非空，否则"没探到"不是"没泄漏"
     expect(new Set(leaks).size).toBe(leaks.length);
@@ -319,7 +320,7 @@ describe("其余两工具冒烟（不抛异常、走 in-band 信封）", () => {
   it("section 真实返回节内容；search 真实检索返回命中信封", async () => {
     const { client } = await setup();
     const ov = await outline(client);
-    const first = outlineEntries((ov.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure)[0]!;
+    const first = outlineEntries((ov.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure)[0];
     const rs = await callTool(client, "smart_read_section", {
       line: first.line_range[0],
       doc_version: ov.doc_version!,

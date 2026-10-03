@@ -22,6 +22,7 @@ import {
   sectionLineHint,
   sectionOffsetHint,
   sectionRetryHint,
+  sectionStartHint,
   unfoldHint,
   type EnvelopeInput,
 } from "./envelope.js";
@@ -31,7 +32,7 @@ import { type Runtime } from "./runtime.js";
 import { makeDocVersion, parseCacheKey, parsedWeight } from "./session/parseCache.js";
 import { parseStructure } from "./pipeline/structureParser.js";
 import { detect } from "./pipeline/formatDetector.js";
-import { buildLineStarts, indexSections } from "./pipeline/sectionIndexer.js";
+import { buildLineStarts, indexSections, sliceLines } from "./pipeline/sectionIndexer.js";
 import {
   LINE_TRUNC_MARK,
   paginateOutline,
@@ -818,6 +819,26 @@ function sectionEnvelope(
   });
 }
 
+/**
+ * start_from_line → content_offset（2026-10-04 P4 巨节中点入场）：落点行所在段落的起点在
+ * 片段文本（spanStartLine 起拼）里的偏移——段首回退使切点仍是段落边界，不碰反模式 4。
+ * 返回偏移与段首行号（写 notice 用）；落点行就在片段首段时偏移为 0（没有截头，调用方不加 notice）。
+ */
+function paragraphStartOffset(
+  source: string,
+  lineStarts: number[],
+  spanStartLine: number,
+  spanEndLine: number,
+  targetLine: number,
+): { offset: number; paraLine: number } {
+  const span = sliceLines(source, lineStarts, spanStartLine, spanEndLine);
+  const rel = lineStarts[targetLine - 1] - lineStarts[spanStartLine - 1];
+  const boundary = span.lastIndexOf("\n\n", rel - 1);
+  const offset = boundary === -1 ? 0 : boundary + 2;
+  const paraLine = spanStartLine + (span.slice(0, offset).match(/\n/g)?.length ?? 0);
+  return { offset, paraLine };
+}
+
 export async function handleSection(args: SectionArgs, rt: Runtime, anchor: PathAnchor = cwdAnchor): Promise<Envelope> {
   const opened = await openTarget(args, rt, anchor, "smart_read_section");
   if (!opened.ok) return opened.envelope;
@@ -852,7 +873,33 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
   // 只在"纯按行号定位"时进入：带了 heading 就由标题定位，line 退回顾有的校验角色。
   const preambleEnd = (p.roots[0]?.lineRange[0] ?? 1) - 1;
   if (args.heading === undefined && args.line !== undefined && args.line >= 1 && args.line <= preambleEnd) {
-    const { payload, notices } = readPreamble(p.source, p.lineStarts, preambleEnd, args.content_offset);
+    // start_from_line 同穿线（P4）：落点只许在散行区行内；与 content_offset 同给时 offset 胜
+    let preambleOffset = args.content_offset;
+    const preambleNotices: string[] = [];
+    if (args.start_from_line !== undefined) {
+      if (args.content_offset !== undefined) {
+        preambleNotices.push(
+          `start_from_line=${args.start_from_line} 与 content_offset 同给：以 content_offset 为准，start_from_line 未生效`,
+        );
+      } else if (args.start_from_line > preambleEnd) {
+        return businessFailure(
+          "smart_read_section",
+          `start_from_line=${args.start_from_line} 落出了散行区（第 1-${preambleEnd} 行）——它只接受落在所读区域内的行号`,
+          [outlineHint(p.absPath)],
+          docVersion,
+        );
+      } else {
+        const { offset, paraLine } = paragraphStartOffset(p.source, p.lineStarts, 1, preambleEnd, args.start_from_line);
+        if (offset > 0) {
+          preambleOffset = offset;
+          preambleNotices.push(
+            `start_from_line=${args.start_from_line} 落在第 ${paraLine} 行起的一段：从该段起点给，第 1-${paraLine - 1} 行未交付`,
+          );
+        }
+      }
+    }
+    const { payload, notices } = readPreamble(p.source, p.lineStarts, preambleEnd, preambleOffset);
+    notices.unshift(...preambleNotices);
     if (staleStamp) {
       notices.unshift(STALE_STAMP_NOTICE);
     }
@@ -862,7 +909,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     notices.push(
       `第 ${args.line} 行落在首标题前的散行区（frontmatter 名片与无属主行），不属于任何章节——已返回该区域整体（第 1-${preambleEnd} 行）`,
     );
-    const firstRoot = p.roots[0]!;
+    const firstRoot = p.roots[0];
     return finalizeEnvelope(
       sectionEnvelope(p, {
         docVersion,
@@ -890,8 +937,57 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
   }
   const { node, notices: locateNotices } = located;
 
+  // start_from_line 中途入场（2026-10-04 P4）：行 → 段首偏移 → 当 content_offset 传入。
+  // 落点只许在本节直接内容（标题行到 directEndLine）：落进子节递子节把手、落出本节走 in-band 失败信封
+  let effectiveOffset = args.content_offset;
+  const startNotices: string[] = [];
+  let startHints: string[] = [];
+  if (args.start_from_line !== undefined) {
+    const sfl = args.start_from_line;
+    if (args.content_offset !== undefined) {
+      startNotices.push(
+        `start_from_line=${sfl} 与 content_offset 同给：以 content_offset 为准，start_from_line 未生效`,
+      );
+    } else if (sfl < node.lineRange[0] || sfl > node.lineRange[1]) {
+      return businessFailure(
+        "smart_read_section",
+        `start_from_line=${sfl} 落出了《${node.title}》的范围（第 ${node.lineRange[0]}-${node.lineRange[1]} 行）——它只接受落在本节直接内容内的行号`,
+        [sectionHint(p.absPath, node.lineRange, 0, docVersion), outlineHint(p.absPath)],
+        docVersion,
+      );
+    } else if (sfl > node.meta.directEndLine) {
+      // 落进某个子节：递那一节的把手（找包含该行的最深子节）
+      let owner = node.children.find((c) => sfl >= c.lineRange[0] && sfl <= c.lineRange[1]);
+      for (;;) {
+        const deeper = owner?.children.find((c) => sfl >= c.lineRange[0] && sfl <= c.lineRange[1]);
+        if (!deeper) break;
+        owner = deeper;
+      }
+      if (owner) {
+        startNotices.push(
+          `start_from_line=${sfl} 落在子节《${owner.title}》（第 ${owner.lineRange[0]}-${owner.lineRange[1]} 行）而非本节直接内容——已从头给本节；要直读那一节用 hint`,
+        );
+        startHints = [sectionHint(p.absPath, owner.lineRange, 0, docVersion)];
+      }
+    } else {
+      const { offset, paraLine } = paragraphStartOffset(
+        p.source,
+        p.lineStarts,
+        node.lineRange[0],
+        node.meta.directEndLine,
+        sfl,
+      );
+      if (offset > 0) {
+        effectiveOffset = offset;
+        startNotices.push(
+          `start_from_line=${sfl} 落在第 ${paraLine} 行起的一段：从该段起点给，节首至第 ${paraLine - 1} 行未交付（截的是头侧）`,
+        );
+      }
+    }
+  }
+
   const depth = args.depth ?? 0;
-  const { payload, notices } = readSection(node, p.index, p.source, p.lineStarts, depth, args.content_offset);
+  const { payload, notices } = readSection(node, p.index, p.source, p.lineStarts, depth, effectiveOffset);
 
   let hints: string[];
   if (payload.truncated && payload.next_content_offset !== null) {
@@ -899,6 +995,8 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
       sectionOffsetHint(p.absPath, node.lineRange, payload.next_content_offset, docVersion),
       searchHint(p.absPath),
     ];
+  } else if (startHints.length > 0) {
+    hints = [...startHints, searchHint(p.absPath)];
   } else if (node.children.length > 0) {
     hints = [sectionHint(p.absPath, node.children[0].lineRange, 0, docVersion), searchHint(p.absPath)];
   } else {
@@ -909,7 +1007,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
   }
 
   // 漂移不拒读（裁定 24）：正文照给，偏移与新坐标写在 notices 里，重不重取大纲由调用方判
-  const allNotices = [...locateNotices, ...notices];
+  const allNotices = [...locateNotices, ...startNotices, ...notices];
   return finalizeEnvelope(
     sectionEnvelope(p, {
       docVersion,
@@ -954,8 +1052,15 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
     if (empty) {
       hints.push(outlineHint(p.absPath));
     } else {
-      // hint 恒指首个命中：散行区命中同样可下钻（2026-09-27 裁定①——section 直接返回该区域原文）
-      hints.push(sectionLineHint(p.absPath, hits[0].line, docVersion));
+      // hint 恒指首个命中：散行区命中同样可下钻（2026-09-27 裁定①——section 直接返回该区域原文）。
+      // 巨节条件发射（2026-10-04 P4）：属主节超一跳预算时 hint 直接带 start_from_line 中点入场，
+      // 否则修复永不触发（小节照旧整节给）
+      const owner = p.search.anchorable.get(hits[0].docId);
+      hints.push(
+        owner !== undefined && owner.tokenEstimate > CONFIG.sectionTokenBudget
+          ? sectionStartHint(p.absPath, hits[0].line, docVersion)
+          : sectionLineHint(p.absPath, hits[0].line, docVersion),
+      );
       if (formatted.truncated) hints.push(searchHint(p.absPath));
     }
     const notices: string[] = [];

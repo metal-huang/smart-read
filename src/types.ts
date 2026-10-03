@@ -42,6 +42,12 @@ export interface SectionArgs {
   doc_version: string;
   depth?: number;
   content_offset?: number;
+  /**
+   * 可选（2026-10-04 P4 落地，巨节中点入场）：从该行**所在段落的起点**开始给本节内容——
+   * 超长章不必从头翻。只接受落在本节直接内容内的行号（落进子节按 notice 递子节把手、
+   * 落出本节走 in-band 失败信封）；与 `content_offset` 同给时以后者为准。
+   */
+  start_from_line?: number;
   /** 必填（裁定 28）：目录那一行不含文档坐标，读的哪份文档由它锚定 */
   path: string;
 }

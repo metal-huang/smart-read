@@ -96,6 +96,11 @@ const TOOLS: Array<{
         type: "integer",
         description: "可选。续读偏移量。上次响应 truncated=true 时，将 next_content_offset 原样回传以读取剩余部分",
       },
+      start_from_line: {
+        type: "integer",
+        description:
+          "可选。超长节的中途入场：从该行所在段落的起点开始给本节内容（切点仍是段落边界，节首至该行之前的部分不交付、在 notices 声明）。只接受落在本节直接内容内的行号——落进子节会在 notices 递子节把手，落出本节回失败信封；与 content_offset 同给时以 content_offset 为准",
+      },
       path: {
         type: "string",
         description:
@@ -116,6 +121,7 @@ const TOOLS: Array<{
           .min(1, "doc_version 不能为空"),
         depth: z.number().int().min(0).max(6).optional(),
         content_offset: z.number().int().min(0).optional(),
+        start_from_line: z.number().int().min(1, "start_from_line 必须是 1 以上的行号").optional(),
         path: z.string().min(1, "path 不能为空"),
       })
       .strict()
@@ -127,7 +133,7 @@ const TOOLS: Array<{
   {
     name: "smart_read_search",
     description:
-      "在文档内做结构感知搜索（对标 Grep 的定位工具）：关键词/自然语言均可，返回 grep 式命中清单——一行一条 `行号 方式: 原文`、按相关度降序，每条命中的所属节以锚点（`## 标题 {起-止}`）在节变化处标出；命中行号本身就是合法把手，配同一 path 抄给 smart_read_section(line=<命中行>) 即可下钻精读（首标题前的散行命中下钻时返回该区域整体原文）。词法三层检索（BM25 + CJK bigram + 英文拼写编辑距离兜底；CJK 词不做模糊扩展，零命中即如实给空），零网络；同义改写召回由 v2 本地语义模型提供。搜索范围就是 path 指定的这一份文档，跨文档搜索 v1 不提供。响应回带 doc_version 版本戳：把它原样回传给 smart_read_section（那里必填）就是并发校验，对不上说明文件变了或戳拿错了。",
+      "在文档内做结构感知搜索（对标 Grep 的定位工具）：关键词/自然语言均可，返回 grep 式命中清单——一行一条 `行号 方式: 原文`、按相关度降序，每条命中的所属节以锚点（`## 标题 {起-止}`）在节变化处标出；命中行号本身就是合法把手，配同一 path 抄给 smart_read_section(line=<命中行>) 即可下钻精读（首标题前的散行命中下钻时返回该区域整体原文）。想粗看命中前后语境用 context=N（前后各 N 行，上限 50）；context 不够看就转 smart_read_section 精读那一节。词法三层检索（BM25 + CJK bigram + 英文拼写编辑距离兜底；CJK 词不做模糊扩展，零命中即如实给空），零网络；同义改写召回由 v2 本地语义模型提供。搜索范围就是 path 指定的这一份文档，跨文档搜索 v1 不提供。响应回带 doc_version 版本戳：把它原样回传给 smart_read_section（那里必填）就是并发校验，对不上说明文件变了或戳拿错了。",
     properties: {
       query: { type: "string", maxLength: 1000, description: "关键词或自然语言问题（最长 1000 字符）" },
       path: {

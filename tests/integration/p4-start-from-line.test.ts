@@ -1,0 +1,168 @@
+/**
+ * P4 巨节中点入场（2026-10-04）：smart_read_section 的 start_from_line 入参端到端验收。
+ * 覆盖：基本中点入场（段首回退 + 截头 notice）、落点在首段（无截头）、落出本节（in-band
+ * 失败信封）、落进子节（notice + 子节把手 hint）、与 content_offset 同给（offset 胜）、
+ * 散行区穿线（直读 + 落出散行区）、depth=1 时子节照常交付。
+ * 断言口径同裁定 24：钉机器可读的值（content 起讫、line_range、h:line=N），措辞只断关键词。
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { Envelope } from "../../src/types.js";
+import { createSmartReadServer } from "../../src/server.js";
+import { Runtime } from "../../src/runtime.js";
+
+/** 独占子目录：afterAll 整棵删 TMP，不能连带清走平级套件的临时目录 */
+const TMP = fileURLToPath(new URL("../.tmp/p4/", import.meta.url));
+const MAIN_DOC = `${TMP}main.md`;
+const PREAMBLE_DOC = `${TMP}preamble.md`;
+
+// 行号布局（断言依赖，改动内容时同步数行）：
+//  1 # 大节 / 3 首段 / 5-6 第二段 / 8 第三段 / 10 ## 子节A / 13 ## 子节B
+const MAIN_BODY = [
+  "# 大节",
+  "",
+  "首段内容甲。",
+  "",
+  "第二段乙行五。",
+  "行六仍在第二段。",
+  "",
+  "第三段丙带尾标。",
+  "",
+  "## 子节A",
+  "子节A内容。",
+  "",
+  "## 子节B",
+  "子节B内容。",
+].join("\n");
+
+// 1 名片段 / 3 散行第二段 / 5 # 正文（散行区 = 第 1-4 行）
+const PREAMBLE_BODY = ["名片第一段。", "", "散行第二段乙。", "", "# 正文", "正文内容。"].join("\n");
+
+async function setup() {
+  // 默认给一个不存在的配置文件路径：用例绝不能受开发者本人的 ~/.smartread/config.json 影响
+  const server = createSmartReadServer(new Runtime({ configPath: join(TMP, "absent-config.json") }));
+  const client = new Client({ name: "test-client", version: "0.0.1" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  return { client };
+}
+
+async function docVersion(client: Client, path: string): Promise<string> {
+  const result = await client.callTool({ name: "smart_read_outline", arguments: { path } });
+  const text = (result.content as Array<{ type: string; text: string }>).find((c) => c.type === "text")!.text;
+  return (JSON.parse(text) as Envelope).doc_version!;
+}
+
+async function section(client: Client, args: Record<string, unknown>): Promise<Envelope> {
+  const path = (args.path as string | undefined) ?? MAIN_DOC;
+  const result = await client.callTool({
+    name: "smart_read_section",
+    arguments: { ...args, path, doc_version: await docVersion(client, path) },
+  });
+  const text = (result.content as Array<{ type: string; text: string }>).find((c) => c.type === "text")!.text;
+  return JSON.parse(text) as Envelope;
+}
+
+const contentOf = (env: Envelope): string => (env.payload as { content?: string } | null)?.content ?? "";
+const textOf = (env: Envelope): string => `${env.mode_reason ?? ""} ${(env.notices ?? []).join(" / ")}`;
+
+beforeAll(() => {
+  mkdirSync(TMP, { recursive: true });
+  writeFileSync(MAIN_DOC, MAIN_BODY, "utf8");
+  writeFileSync(PREAMBLE_DOC, PREAMBLE_BODY, "utf8");
+});
+
+afterAll(() => {
+  rmSync(TMP, { recursive: true, force: true });
+});
+
+describe("P4：start_from_line 巨节中点入场（2026-10-04）", () => {
+  it("基本中点入场：从落点段首开始给，前段不交付，notice 声明截的是头侧", async () => {
+    const { client } = await setup();
+    const env = await section(client, { line: 1, upto: 14, start_from_line: 6 });
+    expect(env.mode).toBe("structured");
+    // 落点第 6 行在第 5 行起的一段里：内容从第 5 行段首开始，第一、二段边界不劈开
+    expect(contentOf(env).startsWith("第二段乙行五。")).toBe(true);
+    expect(contentOf(env)).toContain("第三段丙带尾标。");
+    expect(contentOf(env)).not.toContain("首段内容甲。");
+    expect(textOf(env)).toContain("截的是头侧");
+    expect(textOf(env)).toContain("节首至第 4 行未交付");
+  });
+
+  it("落点在节首（标题行）：无截头，不加截头 notice", async () => {
+    const { client } = await setup();
+    const env = await section(client, { line: 1, upto: 14, start_from_line: 1 });
+    expect(contentOf(env).startsWith("# 大节")).toBe(true);
+    expect(textOf(env)).not.toContain("截的是头侧");
+  });
+
+  it("落点在首个正文段：段首回退同样适用——标题行属未交付头侧，notice 如实报出", async () => {
+    const { client } = await setup();
+    const env = await section(client, { line: 1, upto: 14, start_from_line: 3 });
+    expect(contentOf(env).startsWith("首段内容甲。")).toBe(true);
+    expect(contentOf(env)).not.toContain("# 大节");
+    expect(textOf(env)).toContain("节首至第 2 行未交付");
+  });
+
+  it("落出本节范围：in-band 失败信封，不给正文", async () => {
+    const { client } = await setup();
+    const env = await section(client, { line: 1, upto: 14, start_from_line: 100 });
+    expect(env.mode).toBe("plain_text");
+    expect(env.payload).toBeNull();
+    expect(env.mode_reason).toContain("落出了");
+    expect(env.mode_reason).toContain("1-14");
+  });
+
+  it("落进子节：从头给本节 + notice 指明落在哪个子节 + hint 递那一节的把手", async () => {
+    const { client } = await setup();
+    const env = await section(client, { line: 1, upto: 14, start_from_line: 11 });
+    expect(env.mode).toBe("structured");
+    // 未截头：本节从第 1 行完整给
+    expect(contentOf(env).startsWith("# 大节")).toBe(true);
+    expect(contentOf(env)).toContain("首段内容甲。");
+    expect(textOf(env)).toContain("落在子节《## 子节A》");
+    expect(textOf(env)).toContain("10-12");
+    // hint 递子节A 的可抄把手（line=10, upto=12），且真的能调
+    const hint = (env.next_actions_hint ?? []).find((h) => h.startsWith("smart_read_section(line=10,"));
+    expect(hint).toBeDefined();
+    expect(hint).toContain("upto=12");
+  });
+
+  it("与 content_offset 同给：以 content_offset 为准，notice 声明 start_from_line 未生效", async () => {
+    const { client } = await setup();
+    const env = await section(client, { line: 1, upto: 14, start_from_line: 6, content_offset: 0 });
+    expect(contentOf(env)).toContain("首段内容甲。");
+    expect(textOf(env)).toContain("以 content_offset 为准");
+    expect(textOf(env)).not.toContain("截的是头侧");
+  });
+
+  it("散行区穿线：preamble 直读同样接受 start_from_line，落出散行区走失败信封", async () => {
+    const { client } = await setup();
+    const env = await section(client, { path: PREAMBLE_DOC, line: 1, start_from_line: 3 });
+    expect(env.mode).toBe("structured");
+    expect(contentOf(env).startsWith("散行第二段乙。")).toBe(true);
+    expect(contentOf(env)).not.toContain("名片第一段。");
+    expect(textOf(env)).toContain("第 1-2 行未交付");
+
+    const out = await section(client, { path: PREAMBLE_DOC, line: 1, start_from_line: 5 });
+    expect(out.mode).toBe("plain_text");
+    expect(out.mode_reason).toContain("落出了散行区");
+    expect(out.mode_reason).toContain("1-4");
+  });
+
+  it("depth=1 时中点入场：子节照常完整交付、不标 omitted", async () => {
+    const { client } = await setup();
+    const env = await section(client, { line: 1, upto: 14, depth: 1, start_from_line: 6 });
+    const pl = env.payload as { truncated: boolean; children: Array<{ title: string; omitted: boolean }> };
+    expect(pl.truncated).toBe(false);
+    expect(contentOf(env)).toContain("子节A内容。");
+    expect(contentOf(env)).toContain("子节B内容。");
+    // 两个子节的起点都在截点之后（截的是本节直接内容的头侧），必须标 omitted=false
+    expect(pl.children).toHaveLength(2);
+    expect(pl.children.every((c) => !c.omitted)).toBe(true);
+  });
+});
