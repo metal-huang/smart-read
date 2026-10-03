@@ -142,8 +142,8 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 | 工具 | 必填 | 可选 | 干什么 |
 | :--- | :--- | :--- | :--- |
 | `smart_read_outline` | `path`（续读时 + `doc_version`） | `outline_from_line`、`doc_version` | 打开/刷新文档，给目录、元信息、结构质量建议。**任何文件的第一次调用都走它。** |
-| `smart_read_section` | `path`、`doc_version`；`heading` 与 `line` 至少一个 | `upto`、`depth`、`content_offset` | 取那一节；`depth=1/2` 连子节一起给（受 8000 token 总预算约束）。坐标漂移时照读并在 `notices` 报新坐标 |
-| `smart_read_search` | `path`、`query`（≤1000 码位） | `limit`、`context` | 文档内定位关键词：BM25 + CJK bigram + 编辑距离兜底（仅英文拼写变体），grep 式命中清单按相关度降序、带章节锚点；命中行号可直接 `section(path, line=...)` 下钻。搜索范围就是 `path` 指定的这一份 |
+| `smart_read_section` | `path`、`doc_version`；`heading` 与 `line` 至少一个 | `upto`、`depth`、`content_offset`、`start_from_line` | 取那一节；`depth=1/2` 连子节一起给（受 8000 token 总预算约束）；节太长可带 `start_from_line` 从节内某行所在段落起读。坐标漂移时照读并在 `notices` 报新坐标 |
+| `smart_read_search` | `path`、`query`（≤1000 码位） | `limit`、`context` | 文档内定位关键词：BM25 + CJK bigram + 编辑距离兜底（仅英文拼写变体），grep 式命中清单按相关度降序、带章节锚点；命中行号可直接 `section(path, line=...)` 下钻；粗看语境用 `context=N`（≤50），不够看转 section 精读。搜索范围就是 `path` 指定的这一份 |
 
 三条一定要记住的语义：
 
