@@ -11,3 +11,6 @@ gate/.jscpd-out/
 
 # 竞品参考仓库
 .ref-github/
+
+# backlog 是本地工程台账，不进版本库（2026-10-04 起）
+docs/backlog/
