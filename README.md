@@ -27,6 +27,8 @@ npm install && npm run build
 claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 ```
 
+`<repo>` 换成你克隆下来的仓库绝对路径（Windows 例：`<repo>`，macOS/Linux 例：`~/proj/smart-read-markdown-mcp`）。
+
 会话里 `/mcp` 应看到 `smartread` connected 与三个工具；没看到就重启一次客户端。
 
 **通用 MCP 配置（`.mcp.json` / Claude Desktop 等同形）**
@@ -71,8 +73,8 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
       "metrics": { "heading_density": 1.24, "avg_paragraph_tokens": 867, "lexical_cohesion": 0.111, "top_term_dispersion": 0.53 } }
   },
   "next_actions_hint": [
-    "smart_read_section(line=1, upto=410, depth=0, path=\"<repo>/docs/....md\", doc_version=\"0cf1b7351f09\")",   // 行号来自目录第一行的尾注，path 与 doc_version 必填（裁定 28/30），照抄即用
-    "smart_read_search(query='<关键词或问题>', path=\"<repo>/docs/....md\")"   // 在文档内定位关键词，见第 3 步
+    "smart_read_section(line=1, upto=410, depth=0, path=\"<文档路径>\", doc_version=\"0cf1b7351f09\")",   // 行号来自目录第一行的尾注，path 与 doc_version 必填（裁定 28/30），照抄即用
+    "smart_read_search(query='<关键词或问题>', path=\"<文档路径>\")"   // 在文档内定位关键词，见第 3 步
   ]
 }
 ```
@@ -114,7 +116,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
     "total_hits": 8, "shown_hits": 3, "truncated": true,   // limit=3 之外的 5 条不印，总数如实报
     "results": "### 1.2 产品定位：反向 RAG {23-41}\n23 bm25: ### 1.2 产品定位：反向 RAG\n25 bm25: RAG 与 SmartRead 是同一问题的两种相反时序——...\n27 bm25: - **RAG 在写入时切**：..."
   },
-  "next_actions_hint": ["smart_read_section(line=23, path=\"<repo>/docs/....md\", doc_version=\"0cf1b7351f09\")", "smart_read_search(query='<关键词或问题>', path=\"<repo>/docs/....md\")"],
+  "next_actions_hint": ["smart_read_section(line=23, path=\"<文档路径>\", doc_version=\"0cf1b7351f09\")", "smart_read_search(query='<关键词或问题>', path=\"<文档路径>\")"],
   "notices": ["Refine query for more specific results"]
 }
 ```
