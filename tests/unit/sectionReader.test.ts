@@ -166,6 +166,22 @@ describe("预算截断与续读闭环", () => {
     expect(payload.content).toBe("");
     expect(notices.join()).toContain("已到节末尾");
   });
+
+  it("续读切进子节之后：起点在截点之前的子节 omitted=true（头侧判定，2026-10-04 P4 审查补测）", () => {
+    const { index, lineStarts } = setup(SOURCE);
+    const node = index.get("s-根节")!;
+    // 小文档 depth=1 不截断：content 就是组装全文，直接在上面定位子节一的位置
+    const full = readSection(node, index, SOURCE, lineStarts, 1, undefined).payload.content;
+    const offset = full.indexOf("## 子节一") + 3; // 落在子节一片段内部、起点之后
+    const { payload } = readSection(node, index, SOURCE, lineStarts, 1, offset);
+    expect(payload.truncated).toBe(false);
+    expect(payload.content).not.toContain("根节直接内容");
+    expect(payload.content).toContain("子节二的内容");
+    // 子节一的起点在截点之前（它的头这次没给）→ omitted；子节二完整交付 → 不 omitted
+    const byTitle = new Map(payload.children.map((c) => [c.title, c.omitted]));
+    expect(byTitle.get("## 子节一")).toBe(true);
+    expect(byTitle.get("## 子节二")).toBe(false);
+  });
 });
 
 describe("token 账本自洽（设计 §3.2-4/5 比值法与减法）", () => {

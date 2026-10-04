@@ -1,7 +1,8 @@
 /**
  * 命中清单渲染单测（DESIGN M4 search §3，裁定 2 改判定形）。
  * 覆盖：锚点 run-length 分组（同节一次 / 节变化重印 / 折返重印）、PREAMBLE 与 chunk 无锚点、
- * 200 码位截断加 …、context=N 的前后文与去重、条数闸、字节闸（首单元无条件交付）、空命中。
+ * 200 码位截断加 …、context=N 的前后文与去重、条数闸、字节闸（2026-10-04 P4 新口径：
+ * 首单元同样过闸——锚点+命中行必保，上下文按离命中行从近到远在剩余预算内装）、空命中。
  */
 import { describe, expect, it } from "vitest";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
@@ -131,10 +132,18 @@ describe("双闸（条数 + 字节，先到先停）", () => {
     expect(r.truncated).toBe(true);
   });
 
-  it("首单元无条件交付（字节闸再小也不死锁）", () => {
-    const r = fmt(many, { maxBytes: 1 });
+  it("首单元锚点+命中行必保（字节闸再小也不死锁），上下文按预算全裁（2026-10-04 P4 新口径）", () => {
+    const r = fmt([hit(6, 1)], { maxBytes: 1, context: 2 });
     expect(r.shownHits).toBe(1);
-    expect(r.text.length).toBeGreaterThan(0);
+    // 预算连必保件都不够时必保件照给（防死锁），但上下文一行都不许漏进来
+    expect(r.text).toBe("## Beta {5-7}\n6 bm25: beta install install");
+  });
+
+  it("相邻命中共享的上下文行只印一次（printed 去重，P4 审查补测）", () => {
+    // 行 5 既是命中 4 的后文、又是命中 6 的前文：在命中 4 的单元印过后，命中 6 不得重复印
+    const { text } = fmt([hit(4, 2), hit(6, 1)], { context: 1 });
+    const occurrences = text.split("\n").filter((l) => l === "5-## Beta");
+    expect(occurrences).toHaveLength(1);
   });
 
   it("未撞闸时 truncated 为假", () => {

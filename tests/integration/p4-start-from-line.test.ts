@@ -154,6 +154,16 @@ describe("P4：start_from_line 巨节中点入场（2026-10-04）", () => {
     expect(out.mode_reason).toContain("1-4");
   });
 
+  it("散行区 offset 优先：start_from_line 与 content_offset 同给时以 offset 为准（2026-10-04 P4 审查补测）", async () => {
+    const { client } = await setup();
+    const env = await section(client, { path: PREAMBLE_DOC, line: 1, start_from_line: 3, content_offset: 0 });
+    expect(env.mode).toBe("structured");
+    // offset 胜 ⇒ 从头给，名片段必须在、截头 notice 不得出现
+    expect(contentOf(env)).toContain("名片第一段。");
+    expect(textOf(env)).toContain("以 content_offset 为准");
+    expect(textOf(env)).not.toContain("未交付");
+  });
+
   it("depth=1 时中点入场：子节照常完整交付、不标 omitted", async () => {
     const { client } = await setup();
     const env = await section(client, { line: 1, upto: 14, depth: 1, start_from_line: 6 });
