@@ -48,3 +48,12 @@ zod 校验 `int().min(1)`；JSON schema 属性顺序插在 `content_offset` 与 
 
 - `eslint --fix` 顺手清了 `src/pipeline/structureParser.ts` / `structureScorer.ts` 里几条已不再必要的非空断言（TS 收窄改进后变成冗余），lint 告警计数回落到基线内（本批新代码引入的 max-lines/complexity 类告警被这波清理抵消），单独 `chore(lint)` 提交。
 - 未做：backlog 验收 1 的「search 命中 → 拿到命中行内容的轮次/token 上限写进 AC」数值未拍（需批 C 实测台数据），行为正确性已由集成测试钉死。
+
+## 6. 对抗审查补测（2026-10-04，agent-45 三洞复核）
+
+审查报了三个测试洞，逐条复核后：**两洞坐实并补测（均做过变异验证：打变异红、还原绿），一洞经推导 + 暴力实证否掉**。
+
+1. **「hitFormat 被裁行误标 printed」洞 —— 复核否了（死变异，场景不可达）**。推导：字节预算单调递减，行 r 在单元 1 被裁 ⟹ `rowBytes(r) > 当时剩余预算 ≥ 后续任何单元的可用上下文预算`，故被裁行在后续单元同样装不下，`printed` 标不标都不改变任何可达输出。实证：写一次性对照脚本（原实现 vs「被裁也标 printed」变异体，用完即删），3 份文档 × 1-3 条命中组合 × context 0-5 × maxBytes 1-400 共 **669,320 例，输出零差异**（2026-10-04 本机）。审查变异打不红不是测试洞，是变异本身不可观察。不补无法区分变异的摆设测试；改补该区域**可达且此前没钉**的去重承诺：相邻命中共享的上下文行只印一次（`tests/unit/hitFormat.test.ts`「相邻命中共享的上下文行只印一次」）。
+2. **children omitted 头侧判定反方向 —— 坐实**。补 `tests/unit/sectionReader.test.ts`「续读切进子节之后：起点在截点之前的子节 omitted=true」：depth=1 + content_offset 落在子节一片段内部，断言子节一 omitted=true、子节二 omitted=false。变异验证：删掉 `piece.startOffset < startGlobal` 条件 → 该测试红；还原 → 绿。
+3. **散行区 offset 优先 —— 坐实**。补 `tests/integration/p4-start-from-line.test.ts`「散行区 offset 优先」：preamble 文档 start_from_line 与 content_offset 同给，断言内容从头给（名片段在）+「以 content_offset 为准」notice + 无截头 notice。变异验证：删掉 preamble 分支的 offset 优先判断 → 红；还原 → 绿。
+4. **过时注释清扫**：`tests/unit/hitFormat.test.ts` 头注释与「首单元无条件交付」用例名改为新口径（首单元锚点+命中行必保、上下文按预算裁），用例本体升级为钉新行为（maxBytes=1 + context=2 ⇒ 只剩锚点+命中行）。
