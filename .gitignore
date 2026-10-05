@@ -14,3 +14,7 @@ gate/.jscpd-out/
 
 # backlog 是本地工程台账，不进版本库（2026-10-04 起）
 docs/backlog/
+.claude/
+
+# 本地使用会话记录，用于分析，不进版本库（2026-10-05 起）
+.session/
