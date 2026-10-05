@@ -54,7 +54,7 @@ SmartRead MCP：面向 Agent 的结构感知渐进式文档阅读 MCP Server（�
 
 1. **动手前先看现场**：`git status` + `git log --oneline -5`。发现他人在途改动，先报告、不动它——不 stash、不 restore、不覆盖。
 2. **只定向 `git add <路径>`**：禁 `git add -A` / `git add .`，禁止把别人的未提交改动带进暂存区。提交前 `git diff --cached` 核对区块归属。
-3. **禁裸 `git stash` / `git stash pop`**：本仓共享工作区，pop 会盖掉别人的改动。确需暂存：带唯一 tag、记下条目、用 `git stash apply <ref>` 精确恢复，只清自己那条。
+3. **禁裸 `git stash` / `git stash pop`**：本仓共享工作区，pop 会盖掉别人的改动。确需暂存：带唯一 tag、记下条目、用 `git stash apply <ref>` 精确恢复，只清自己那条。**最常见的违规场景是自己做临时实验**（变异测试、临时改配置对照验证）——这种根本不需要 stash：改动是自己刚做的、目标是还原，用 `git checkout -- <路径>` 精确还原自己那个文件即可（2026-09 至 10 月三次实测违规全是这个场景，均未造成损失但属明知故犯）。
 4. **隔离验证用 worktree**：要试危险改动（历史重写、依赖大升级）用 `git worktree add` 开临时目录，验证完 `git worktree remove`，不在主工作树上切分支试验。**但新 worktree 里门禁整套不生效**——`core.hooksPath` 指向的 `.husky/_` 是 husky 生成物、被 gitignore 且不进版本库，那里没钩子可跑；要验门禁本身必须在主工作树，或先在 worktree 里 `npm install`（`prepare` 重建钩子）。
 5. **共享文件按类别认域**：`AGENTS.md`、`package.json` 与锁文件、`src/config.ts`、同名 DESIGN 文档都是高频冲突面；改前先确认无人在途，改后立即同步引用处（见 §3「改代码的会话负责同步文档」）。
 6. **改判须回改原小节并写状态**：任何改判要回改对应裁定行/§小节，未拍板的建议不得写成"裁定"；一次改判常牵动多处，落地前全文搜关键词确认没有留旧口径。
