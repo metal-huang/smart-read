@@ -2,7 +2,7 @@
 
 给 Agent 用的**长文档阅读工具**：不一次把整篇 Markdown 塞进上下文，而是先给目录、再按你点的那一节给正文。方向与 RAG 相反——不在写入时切好块存进库，而是**读取时按文档结构现切**，所以没有任何向量库、没有网络调用、没有落盘缓存（解析缓存只在内存里）。
 
-值不值，看一个真实对照（2026-09-25 实测，两侧同一把折算尺）：本仓那份 PRD 全文 **53,732 字节 / 约 24,275 token**；第一次调用的整个响应——30 行目录加上元信息与提示——只有 **约 1,029 token**，约 1/24。之后每轮只为你点的那一节正文付费。
+值不值，看一个真实对照（2026-10-05 重测，HEAD `493a0f2` 干净工作树，经 `handleOutline` 现跑，两侧同一把折算尺）：本仓那份 PRD 全文 **79,558 字节 / 约 35,964 token**；第一次调用的整个响应——30 行目录加上元信息与提示——只有 **约 1,768 token**，约 1/20。之后每轮只为你点的那一节正文付费。
 
 ```
 smart_read_outline ──目录（一行一节）──▶ 你挑一行
@@ -127,7 +127,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 
 ```jsonc
 { "mode": "degraded_summary", "mode_reason": "未检测到标题结构，已按段落分组",
-  "outline": "（段落组 1） {1-9 0 381}\n..." }
+  "payload": { "structure": { "outline": "（段落组 1） {1-9 0 381}\n..." } } }   // 节选：信封其余字段与上方完整示例同形
 ```
 
 **5）不该读的文件，它明确拒绝且不发内容**（`payload: null`，走业务信封，协议层不报错）：
@@ -194,7 +194,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 ```
 
 - 有子节的节不给（那类节的首行往往就是第一个子节的标题，重复且没用）；**降级文档的段落组会给**——那种目录里这是唯一线索。
-- 实测它对大目录**零影响**：折叠成骨架的目录全是父节，压根没有可追加的行；只有中小文档和降级散文会变（本仓 PRD 30 行 → 54 行）。
+- 它对大目录的影响取决于**骨架可见层里有没有叶子**：追加与否只看该节是不是叶子（`children_count === 0`），与目录是否折叠无关——折叠成骨架的目录只要可见层有叶子就照样追加。语料 structured / wide 实测零影响（2026-10-05，240→240 / 301→301 行）只是巧合条件（可见两层恰好全是父节），不是机制保证；中小文档和降级散文会变（本仓 PRD 30 行 → 54 行，2026-10-05 实测）。
 - 为什么要留这么个东西：它是个**待验证的假设**——同一份文档带/不带每节开头那句话，哪种更容易让读的人选对该去的节。M4 的评测台会拿它当自变量（DESIGN §8.1）。
 - 现在怎么打开：在 `~/.smartread/config.json` 里加 `"outlineFirstLineEnabled": true`（便利字段，写错了只回退默认、不影响读取）。截断长度用 `"outlineFirstLineChars": 60` 调（默认 40）。
 
@@ -216,12 +216,12 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 设计取舍全在仓内文档（**未随 npm 包发布**——`files` 只发 `dist` 与 README，`LICENSE` 由 npm 无条件带上；请看源码仓）：
 
 - `docs/prd/20260914_PRD_结构感知渐进式文档阅读.md` — 接口契约与验收标准（§3 契约、§4 降级与缓存行为、§5 AC）
-- `docs/design/20260921_DESIGN_token经济与结构保真修订.md` — 当前里程碑 M2.5 的全部裁定（§10 裁定表、§11 任务与待办）
+- `docs/design/20260921_DESIGN_token经济与结构保真修订.md` — M2.5 里程碑的裁定（§10 裁定表、§11 任务与待办）；M3/M4 的 search、tags、P4 已在其后落地，当前进度现查 `git log` 与本仓 backlog 台账（`docs/backlog/`，2026-10-04 起是本地账、不进公开仓库）
 - `docs/design/20260914_DESIGN_M1骨架.md` — 技术选型与三条高风险点的方案
 - `docs/tech/impl/` — 每批实现裁定、校准值与踩坑（易腐数值只写在这里，且带测量日）
 - `AGENTS.md` — 协作硬约束（含"章节定位照抄目录那一行、严禁数组下标"那条红线）
 
-**开发**：`npm run check`（默认档，脏区/依赖/lint 对基线/重复代码/格式/类型/全量测试 + 守卫确定性腿）、`check:fast`（秒级四项）、`check:full`（加构建、knip、完整守卫）。提交前不必手跑——`.husky/pre-commit` 跑的就是默认档，红的提交不出去。度量台：`npm run bench:gen && npm run bench:perf`，断言侧 `npm run check:perf`。
+**开发**：`npm run check`（默认档，脏区/依赖/lint 对基线/重复代码/格式/类型/全量测试 + 守卫确定性腿）、`check:fast`（秒级五项：四项 CORE + 定向格式）、`check:full`（加构建、knip、完整守卫）。提交前不必手跑——`.husky/pre-commit` 跑的就是默认档，红的提交不出去。度量台：`npm run bench:gen && npm run bench:perf`，断言侧 `npm run check:perf`。
 
 ---
 

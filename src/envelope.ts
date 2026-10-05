@@ -28,8 +28,8 @@ export function buildEnvelope(input: EnvelopeInput): Envelope {
   const text = JSON.stringify(input.payload ?? null);
   const envelope: Envelope = {
     mode: input.mode,
-    // 响应体计量走启发式（设计 §3.2-3）：它只回答"这次响应多大"，不参与任何预算决策，
-    // 而预算决策依赖的节级/全文/交付量一律精确 BPE。每个响应全量编码一遍等于把成本税摊给调用方。
+    // 响应体计量走折算估算（2026-09-24 裁定 23 后全仓只剩这一把尺）：它只回答"这次响应多大"，
+    // 不参与任何预算决策（字节闸用 Buffer.byteLength 精确算）。每个响应全量编码一遍等于把成本税摊给调用方。
     token_estimate: estimateTokens(text),
     payload: input.payload,
   };
