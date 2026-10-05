@@ -3,6 +3,7 @@
  * RuleTester 与 vitest 的对接要显式接管 describe/it/afterAll，否则它默认找 mocha 直接炸。
  */
 import { RuleTester } from "eslint";
+import globals from "globals";
 import { afterAll, describe, expect, it } from "vitest";
 import noExec from "../../gate/eslint-rules/no-exec.mjs";
 import noNetwork from "../../gate/eslint-rules/no-network.mjs";
@@ -61,6 +62,19 @@ describe("smart-read/no-network", () => {
   });
 });
 
+describe("smart-read/no-network 带 globals.node 配置（IMPL 总账 §3.1 回归锁）", () => {
+  // 当年事故：配了 globals.node 后 fetch 进了 global scope，规则若按"作用域里有这个名字"判遮蔽
+  // 就永不触发。规则用例必须覆盖带 globals 的环境形态，否则修好的路径没人看守。
+  const nodeGlobals = { languageOptions: { globals: globals.node } };
+  ruleTester.run("no-network", asRule(noNetwork), {
+    valid: [{ code: `async function use(fetch) { return fetch("x"); }`, ...nodeGlobals }], // 用户声明的遮蔽仍合法
+    invalid: [
+      { code: `await fetch("https://example.com");`, ...nodeGlobals, errors: [{ messageId: "global" }] },
+      { code: `new WebSocket("wss://x");`, ...nodeGlobals, errors: [{ messageId: "global" }] },
+    ],
+  });
+});
+
 describe("smart-read/no-exec", () => {
   ruleTester.run("no-exec", asRule(noExec), {
     valid: [
@@ -68,7 +82,10 @@ describe("smart-read/no-exec", () => {
       { code: `const f = new Date(); void f;` },
     ],
     invalid: [
-      { code: `import { execFileSync } from "node:child_process"; void execFileSync;`, errors: [{ messageId: "module" }] },
+      {
+        code: `import { execFileSync } from "node:child_process"; void execFileSync;`,
+        errors: [{ messageId: "module" }],
+      },
       { code: `import vm from "node:vm"; void vm;`, errors: [{ messageId: "module" }] },
       { code: `import repl from "node:repl"; void repl;`, errors: [{ messageId: "module" }] },
       { code: `eval("1+1");`, errors: [{ messageId: "eval" }] },

@@ -10,9 +10,23 @@ import { fileURLToPath } from "node:url";
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const BASELINE = `${ROOT}gate/lint_baseline.json`;
 
-/** 豁免审计：红线规则的 disable 注释必须带 " -- 理由"，否则视同随手绕过（G13/G30④） */
+/**
+ * 豁免审计：红线规则的 disable 注释必须带 " -- 理由"，否则视同随手绕过（G13/G30④）。
+ * 取名必须关 core.quotePath（同 check.mjs listStaged，IMPL 总账 §3.7）：git 默认把非 ASCII
+ * 路径转义成 "\346…"，那种名字既读不到文件也让整条审计崩掉。引号开头项出现即硬报错，
+ * 不静默跳过——静默跳过的守卫等于没有守卫。
+ */
 function auditDisableComments() {
-  const files = execFileSync("git", ["ls-files", "src"], { cwd: ROOT, encoding: "utf8" }).split("\n").filter(Boolean);
+  const files = execFileSync("git", ["-c", "core.quotePath=false", "ls-files", "src"], { cwd: ROOT, encoding: "utf8" })
+    .split("\n")
+    .filter(Boolean);
+  const quoted = files.filter((f) => f.startsWith('"'));
+  if (quoted.length) {
+    console.error(
+      `lint 检查：git ls-files 仍输出了转义路径（quotePath 未生效？），拒绝继续：\n  - ${quoted.join("\n  - ")}`,
+    );
+    process.exit(1);
+  }
   const bad = [];
   for (const rel of files) {
     readFileSync(`${ROOT}${rel}`, "utf8")
