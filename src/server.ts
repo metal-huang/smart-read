@@ -144,7 +144,7 @@ const TOOLS: Array<{
       limit: {
         type: "integer",
         description:
-          "可选。最大返回条数，默认 100（上限同为 100，超出按 100 计）；与整次响应 40 KB 双闸先到先停，截断时 total_hits 如实报出",
+          "可选。最多返回多少条命中，默认 100（最多也是 100，超出按 100 计）。不管有没有截断，响应都带两个数：total_hits=这份文档一共命中多少条，shown_hits=这次实际返回多少条；前者比后者大就是没给完（truncated=true，条数上限或 40 KB 响应上限先撞到哪个就截）",
       },
       context: {
         type: "integer",
