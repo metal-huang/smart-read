@@ -14,7 +14,16 @@ import smartRead from "./gate/eslint-rules/index.mjs";
 const ALL_TS = ["src/**/*.ts", "tests/**/*.ts", "bench/**/*.ts"];
 
 export default tseslint.config(
-  { ignores: ["dist/**", "node_modules/**", "bench/corpus/**", ".ref-github/**", "tests/.tmp/**"] },
+  {
+    ignores: [
+      "dist/**",
+      "node_modules/**",
+      "bench/corpus/**",
+      ".ref-github/**",
+      "tests/.tmp/**",
+      ".gitnexus/**", // GitNexus 工具生成物，自带 .gitignore 但 ESLint 不看它——漏列会把 run.cjs 报 9 条 no-undef 卡死所有提交
+    ],
+  },
 
   js.configs.recommended,
   // 类型感知档必须**限定 files**：直接展开会把 typed 规则套到 eslint.config.mjs 这类
