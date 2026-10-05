@@ -76,7 +76,7 @@ export interface Envelope {
 }
 
 /** 大纲树节点（M2 由 sectionIndexer 填充，M1 mock 使用） */
-export interface SectionNode {
+interface SectionNode {
   id: string;
   title: string;
   level: number;
@@ -150,7 +150,7 @@ export interface RenderedOutline {
 }
 
 /** 结构质量评分（设计 §5.4A，structureScorer 产出） */
-export interface ScoreMetrics {
+interface ScoreMetrics {
   /** 标题数 / (总 token / 1000)，raw 值 */
   heading_density: number;
   /** 全文 token / 段落数 */

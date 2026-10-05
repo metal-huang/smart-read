@@ -2,7 +2,7 @@
  * 行式编码单测：RFC 4180 转义矩阵 + "脏标题不得注入行列"的结构不变量（裁定 12④ fuzz 面）。
  */
 import { describe, expect, it } from "vitest";
-import { escapeCsvField, renderRowTable, type RowColumn } from "../../src/rowTable.js";
+import { escapeCsvField, renderRowTable, type RowColumn, type RowValue } from "../../src/rowTable.js";
 import { CONFIG } from "../../src/config.js";
 import { parseCsv } from "../helpers/csv.js";
 
@@ -37,7 +37,7 @@ const HOSTILE: string[] = [
   "🚀 emoji 与 中文 混排",
   '注入尝试\r\n第二行,伪造列",x',
   "a".repeat(500),
-  "逗号,引号\"和\n换行混杂",
+  '逗号,引号"和\n换行混杂',
 ];
 
 describe("escapeCsvField", () => {
@@ -86,17 +86,19 @@ describe("转义 fuzz 矩阵：脏取值进、原值出", () => {
   });
 
   it.each(HOSTILE.map((text, i) => [i, text] as const))("#%i 不得注入额外行列", (_i, text) => {
-    const table = renderRowTable(many(CONFIG.rowTableMinRows).map((it) => ({ ...it, text })), COLUMNS, CONFIG.rowTableMinRows);
+    const table = renderRowTable(
+      many(CONFIG.rowTableMinRows).map((it) => ({ ...it, text })),
+      COLUMNS,
+      CONFIG.rowTableMinRows,
+    );
     const rows = parseCsv(table.value as string);
     expect(rows).toHaveLength(CONFIG.rowTableMinRows + 1); // 表头 + 每条目一行
     expect(rows.every((r) => r.length === COLUMNS.length)).toBe(true);
   });
 
   it("null / undefined 取值编码为空串（列数不变）", () => {
-    const withNull: RowColumn<{ v: string | null }>[] = [{ header: "v", get: (x) => x.v }];
-    const rows = parseCsv(
-      renderRowTable([{ v: null }, { v: "x" }], withNull, CONFIG.rowTableMinRows).value as string,
-    );
+    const withNull: RowColumn<{ v: RowValue }>[] = [{ header: "v", get: (x) => x.v }];
+    const rows = parseCsv(renderRowTable([{ v: null }, { v: "x" }], withNull, CONFIG.rowTableMinRows).value as string);
     expect(rows).toEqual([["v"], [""], ["x"]]);
   });
 });

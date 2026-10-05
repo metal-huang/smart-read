@@ -10,7 +10,7 @@ import { estimateTokens } from "../tokenEstimator.js";
 import type { ParseResult, Span, HeadingDraft } from "./structureParser.js";
 import type { IndexedNode, SectionMeta } from "../types.js";
 
-export type { IndexedNode, SectionMeta };
+export type { IndexedNode };
 
 export interface IndexResult {
   roots: IndexedNode[];

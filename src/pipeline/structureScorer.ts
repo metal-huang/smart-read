@@ -7,9 +7,9 @@ import { CONFIG } from "../config.js";
 import { tokenize, bigramSet, jaccard } from "../search/tokenizer.js";
 import { sliceLines, buildLineStarts } from "./sectionIndexer.js";
 import type { ParseResult, HeadingDraft } from "./structureParser.js";
-import type { ScoreMetrics, StructureScore } from "../types.js";
+import type { StructureScore } from "../types.js";
 
-export type { ScoreMetrics, StructureScore };
+export type { StructureScore };
 
 /** 归一化参数（指标 → [0,1] 分量的线性映射端点） */
 const HEADING_DENSITY_CAP = 8; // ≥8 标题/千 token 视为满分（技术文档典型密度 3~8）

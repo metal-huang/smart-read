@@ -8,10 +8,8 @@
 
 import { CJK_RUN } from "./tokenizer.js";
 
-/** 裁定 3：k1 控制词频饱和速度（tf 越大增量越小，趋于 k1+1 倍 idf） */
+/** 裁定 3：k1 控制词频饱和速度（tf 越大增量越小，趋于 k1+1 倍 idf）。b 旋钮存在过且被定为 0（见头注） */
 export const BM25_K1 = 1.2;
-/** 裁定 3：长度归一取消。保留导出仅为"这个旋钮存在过且被定为 0"留证 */
-export const BM25_B = 0;
 
 /**
  * Lucene 风格 idf：ln(1 + (N - df + 0.5) / (df + 0.5))，在 df ≤ N 时恒正。
@@ -76,8 +74,7 @@ export function maxEditsFor(term: string): number {
  * 单个查询词最多扩展出多少个近邻词。防爆闸：1 编辑邻域对高频短词可能有几十个，
  * 全放进来会把兜底层变成噪声层；截断按"距离近优先、同距字典序"保证确定性。
  */
-export const FUZZY_MATCH_CAP = 10;
-
+const FUZZY_MATCH_CAP = 10;
 /**
  * 该词是否进 fuzzy 兜底（2026-09-27 裁定②：CJK 词不扩展）。编辑距离对英文≈拼写错误模型，
  * 对 CJK 不成立——换一个字是"另一个词"（"界湖"的 1-编辑邻域是"界河/界限"），且首码位闸

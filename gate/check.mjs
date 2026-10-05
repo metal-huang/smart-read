@@ -87,8 +87,8 @@ const TYPED = { label: "类型检查（含 tests/bench）", cmd: "npm", args: ["
 const TEST = { label: "全量测试", cmd: "npm", args: ["run", "--silent", "test"] };
 const BUILD = { label: "构建", cmd: "npm", args: ["run", "--silent", "build"] };
 const GUARD = { label: "性能守卫（独占串行）", cmd: "npm", args: ["run", "--silent", "check:perf"], serial: true };
-/** 存量 9 处死导出全在别人正在改的 src 文件里，清退前不拦；清完去掉 advisory 转严 */
-const KNIP = { label: "死代码 knip（存量未清，暂只报告）", cmd: "npx", args: ["knip"], advisory: true };
+/** 存量死导出已清退（2026-10-05），knip 转严：全量档零报告才放行 */
+const KNIP = { label: "死代码 knip", cmd: "npx", args: ["knip"] };
 
 const TIERS = {
   fast: [...CORE, FORMAT],

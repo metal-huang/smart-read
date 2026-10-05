@@ -15,19 +15,8 @@ import { isAbsolute, join, relative } from "node:path";
 import { canonicalize, matchKey } from "./pathIdentity.js";
 import { CONFIG } from "./config.js";
 
-export interface UserConfig {
-  allowedDirs?: string[];
-  maxFileSizeBytes?: number;
-  /** 便利字段：遥测开关（裁定 13，默认 false） */
-  telemetry?: { enabled?: boolean };
-  /** 便利字段：正文首行进目录开关（裁定 21，默认 false） */
-  outlineFirstLineEnabled?: boolean;
-  /** 便利字段：正文首行截断长度（裁定 21，默认 40） */
-  outlineFirstLineChars?: number;
-}
-
 /** 配置文件默认位置（测试一律显式传 configPath，避免读到开发者本人的家目录配置） */
-export function defaultConfigPath(): string {
+function defaultConfigPath(): string {
   return join(homedir(), ".smartread", "config.json");
 }
 

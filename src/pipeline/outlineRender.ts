@@ -23,7 +23,7 @@ import { CONFIG } from "../config.js";
 import { estimateTokens } from "../tokenEstimator.js";
 import type { IndexedNode, OutlineEntry, Presentation, RenderedOutline, StructureScore } from "../types.js";
 
-export type { OutlineEntry, Presentation, RenderedOutline } from "../types.js";
+export type { OutlineEntry, RenderedOutline } from "../types.js";
 
 /** 本窗交付内容 */
 export interface OutlineWindow {
