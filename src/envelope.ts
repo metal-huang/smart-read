@@ -102,9 +102,11 @@ export function sectionOffsetHint(path: string, range: [number, number], offset:
 /**
  * 大纲截断时的续读示例（PRD §3.2：大纲截断必须含续读示例）。
  * 游标就是源文件行号、从 1 数（裁定 22⑤），与下钻入口同一个坐标系，调用方不必换算。
+ * doc_version 必印（2026-10-05 修）：server schema 对 outline_from_line 挂了「doc_version 必填」的
+ * refine，hint 漏戳就是照抄即 -32602 的废提示——同 stamp() 注释里那条「缺一个就是废提示」。
  */
-export function outlineFromLineHint(path: string, fromLine: number): string {
-  return `smart_read_outline(path=${qPath(path)}, outline_from_line=${fromLine})`;
+export function outlineFromLineHint(path: string, fromLine: number, docVersion?: string): string {
+  return `smart_read_outline(path=${qPath(path)}, outline_from_line=${fromLine}${stamp(docVersion)})`;
 }
 
 /** 折叠可逆是裁定 3 接受误折叠风险的前提，必须把展开路径显式告诉 Agent（path 必填后一并写实） */

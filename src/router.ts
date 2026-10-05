@@ -388,13 +388,13 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
   // 管线顺序钉死：先按评分折叠出呈现序列（已随文档缓存），再在序列上截窗（裁定 11）
   const limits: OutlineLimits = { maxBytes: CONFIG.outlineWindowMaxBytes, maxLines: CONFIG.outlineWindowMaxLines };
   const firstLineChars = rt.policy.convenience.outlineFirstLineChars;
-  const build = (window: OutlineWindow) =>
+  const build = (window: OutlineWindow, fromLine: number | undefined = args.outline_from_line) =>
     outlineEnvelope({
       docVersion,
       p,
       cacheHit,
       window,
-      fromLine: args.outline_from_line,
+      fromLine,
       firstLineChars,
       parseMs,
     });
@@ -415,6 +415,16 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
       firstLineChars,
     );
     built = build(window);
+  }
+  // 终局兜底（2026-10-05 backlog §三：双闸"回校一次"没有后置断言——预留开销逼近闸值时第二轮
+  // 字节预算可 ≤0，「首条无条件交付」会合法越闸）：两轮后仍越闸就退化为只给信封不给目录文本；
+  // 续读游标照留（truncated 时 pagingNote/hint 不变），fromLine 传 undefined 以免误报"越过最后一条"
+  if (Buffer.byteLength(JSON.stringify(built.envelope), "utf8") > limits.maxBytes) {
+    built = build({ ...window, entries: [] }, undefined);
+    built.envelope.notices = [
+      ...(built.envelope.notices ?? []),
+      "本次响应的固定开销已占满预算：只交付信封与元信息，目录文本从略",
+    ];
   }
   recordEnvelopeMetric(built.input, built.envelope);
   return finalizeEnvelope(built.envelope, opened.notice);
@@ -445,9 +455,11 @@ function outlineEnvelope({
   const totalSections = rendered.totalEntries;
   const totalTokens = p.totalTokens;
   const pagingNote = window.truncated
-    ? `本窗之后还差 ${window.remaining_entries} 条目录（呈现序列共 ${rendered.entries.length} 条、全文 ${totalSections} 节），续读用 ${outlineFromLineHint(
+    ? // truncated ⇒ next_outline_from_line 必非 null（paginateOutline 的不变量），原 `?? 1` 是死分支
+      `本窗之后还差 ${window.remaining_entries} 条目录（呈现序列共 ${rendered.entries.length} 条、全文 ${totalSections} 节），续读用 ${outlineFromLineHint(
         p.absPath,
-        window.next_outline_from_line ?? 1,
+        window.next_outline_from_line!,
+        docVersion,
       )}。`
     : "";
 
@@ -483,7 +495,7 @@ function outlineEnvelope({
 
   const hints: string[] = [];
   if (window.truncated && window.next_outline_from_line !== null) {
-    hints.push(outlineFromLineHint(p.absPath, window.next_outline_from_line));
+    hints.push(outlineFromLineHint(p.absPath, window.next_outline_from_line, docVersion));
   }
   hints.push(
     ...(window.entries.length > 0
@@ -1109,6 +1121,15 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
     budget = CONFIG.searchResponseMaxBytes - reserve;
     formatted = format(budget);
     built = build(formatted);
+  }
+  // 终局兜底（与 handleOutline 同款，2026-10-05 backlog §三）：两轮后仍越闸就退化为只给统计不给
+  // 命中文本——「首条无条件交付」（hitFormat）在预算 ≤0 时会合法越闸，出口必须有后置断言
+  if (Buffer.byteLength(JSON.stringify(built.envelope), "utf8") > CONFIG.searchResponseMaxBytes) {
+    built = build({ ...formatted, text: "", shownHits: 0 });
+    built.envelope.notices = [
+      ...(built.envelope.notices ?? []),
+      "本次响应的固定开销已占满预算：只交付命中统计，命中文本从略——请收窄查询或减小 context 重试",
+    ];
   }
   recordEnvelopeMetric(built.input, built.envelope);
   return finalizeEnvelope(built.envelope, opened.notice);
