@@ -29,7 +29,8 @@ type Key = (typeof KEYS)[number];
 type MetricId = string;
 
 /**
- * 耗时类指标的基线（ms），按 2026-09-24 三次中位数标定；缓冲见 TIME_BUFFER。
+ * 耗时类指标的基线（ms）；缓冲见 TIME_BUFFER。**这批不止一个日期**：2026-09-24（裁定 23 摘掉编码器后）重钉了一批，
+ * `structured.outline_cold_ms` 又于 2026-09-26 批 B 单独重钉——逐条以行内注释为准，别拿一个日期当整表日期用。
  * 这批数字比 09-22 那批低一个量级——不是优化了实现，是**裁定 23 摘掉了 BPE 编码器**：
  * 装载全文与截断二分都跑真分词，中文长段上还是平方成本（旧基线 outline_cold 3000ms 即其结果）。
  * 重钉是必须的：留着 3000 的话，将来退回 2000ms 也算"通过"，守卫就成了装饰。
@@ -61,7 +62,8 @@ const RUNS = Number(process.argv.find((a) => a.startsWith("--runs="))?.split("="
 
 /**
  * 稳态腿（裁定 18 的第二条腿，`bench/measure-hot.ts` 用 tinybench 原生 API 出数）。
- * 基线 = 2026-09-24 实测 mean 向上取整；判定给 ×1.5——比冷启动腿的 1.3 宽，
+ * 基线 = 2026-09-24 实测 mean 向上取整（后加的 `section_heading_hot` 一条是 2026-09-26 的数，见行内注释）；
+ * 判定给 ×1.5——比冷启动腿的 1.3 宽，
  * 因为这条测的是 0.1ms 量级、更容易被邻居进程与 GC 撞到。
  * `HOT_RME_CEILING_PCT` 不是性能判定而是**测量有效性**判定：样本离散度超 5% 说明这台机器
  * 当时的数不可信，判红并说明原因，好过拿一个噪声数去比对基线。
@@ -221,7 +223,7 @@ function main(): void {
   }
 
   console.log(
-    `性能守卫｜${DETERMINISTIC_ONLY ? "确定性档（钩子用）" : "全档"}｜${RUNS} 轮取中位数｜每语料独立子进程｜基线 2026-09-24`,
+    `性能守卫｜${DETERMINISTIC_ONLY ? "确定性档（钩子用）" : "全档"}｜${RUNS} 轮取中位数｜每语料独立子进程｜基线日期逐组见本文件 CHECKS / TIME_BASELINE / HOT_BASELINE 三表各自的行内注释`,
   );
   const samples = collect();
   const failures: string[] = [];
