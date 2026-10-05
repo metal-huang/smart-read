@@ -974,6 +974,40 @@ describe("§7.3 G 组安全边界（M2 之前任意文件皆可读）", () => {
     expect(e.mode_reason).toContain(broken);
   });
 
+  it("开态端到端（裁定 21）：配置文件打开开关 ⇒ 目录行数 = 条目数 + 叶子数，追加行可还原且 {N} 指向源文件那句", async () => {
+    // 这条路此前零覆盖：配置文件 → AccessPolicy → router → renderOutline，任何一环断掉开态都静默退回关态
+    const { client } = await setup(
+      new Runtime({ configPath: writeConfig("first-line-on", JSON.stringify({ outlineFirstLineEnabled: true })) }),
+    );
+    const e = await outline(client, BIG_DOC);
+    expect(e.mode).toBe("structured");
+    const st = structureOf(e);
+    expect(st.truncated).toBe(false); // BIG_DOC 单窗装得下，追加行全在这一窗
+    const wire = st.outline.split("\n");
+    const rows = wire.filter((l) => l.startsWith("- "));
+    // 追加行可被目录行读者还原：`- ` 行归到上一条，条目数不因开态多算
+    const entries = outlineEntries(st);
+    const leaves = entries.filter((n) => n.children_count === 0);
+    expect(entries.some((n) => n.children_count > 0)).toBe(true); // 有父节也有叶子，两态都走到
+    expect(leaves.length).toBeGreaterThan(0);
+    expect(wire).toHaveLength(entries.length + leaves.length);
+    expect(rows).toHaveLength(leaves.length);
+    expect(leaves.every((n) => n.preview_line > 0 && n.summary_preview.length > 0)).toBe(true);
+    // 真源是 BIG_DOC 原文：每个叶子的 {N} 必须是源文件第 N 行，内容 = 那行前 40 字（超出带省略号）
+    const srcLines = readFileSync(BIG_DOC, "utf8").split("\n");
+    const clip = (text: string): string => {
+      const chars = Array.from(text);
+      return chars.length > CONFIG.outlineFirstLineChars
+        ? `${chars.slice(0, CONFIG.outlineFirstLineChars).join("")}…`
+        : text;
+    };
+    for (const leaf of leaves) {
+      const at = leaf.preview_line;
+      expect(srcLines[at - 1]?.trim().length).toBeGreaterThan(0);
+      expect(wire).toContain(`- ${clip(srcLines[at - 1]!.trim())} {${at}}`);
+    }
+  });
+
   it("BOM 不污染标题保真与行号（D 组保真的连带面）", async () => {
     const { client } = await setup();
     const e = await outline(client, `${TMP}bom.md`);

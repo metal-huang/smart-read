@@ -3,8 +3,8 @@
  * 一、RFC 4180 读取器：产品端只写行式不读行式（大纲读的是 Markdown 目录），
  * 但行式负载的转义必须由"消费方视角"验证一遍——这里就是那个消费方（`src/rowTable.ts` 的读者）。
  * 二、目录行读取器（裁定 20）：把 `structure.outline` 的 Markdown 行还原成条目对象，
- * 让断言不必关心尾注语法。注意**还原是有损的**：`section_id` 与正文首行根本不出网，
- * 规模是缩写值（`2.6k` 还原成 2600），因此这三个字段不可用于精确断言。
+ * 让断言不必关心尾注语法。注意**还原是有损的**：`section_id` 不出网，规模是缩写值（`2.6k` 还原成 2600）；
+ * 开态（裁定 21）下叶子节的正文首行与它的行号随 `- ` 追加行出网，读者把它归回上一条。
  */
 import type { OutlineEntry } from "../../src/types.js";
 
@@ -51,6 +51,10 @@ export function parseCsv(text: string): string[][] {
 const OUTLINE_LINE =
   /^(?<title>.*?) \{(?<start>\d+)-(?<end>\d+) (?<children>\d+) (?<scale>[\d.]+k?)\}(?: \[(?<tags>[^\]]*)\])?$/;
 
+/** 开态追加行（裁定 21）：`- 正文首行前 40 字… {那句话自己的行号}`，归属上一条目录行。
+ * 文本段要求非空白起头（索引期 preview 已 trim）：`-  ` 双空格前缀直接不认——那是对外形态的偏差，不是可读变体。 */
+const FIRST_LINE_ROW = /^- (?<text>\S.*) \{(?<line>\d+)\}$/;
+
 /** 尾注里的规模是缩写值：`2.6k` → 2600、`400` → 400（不可用于精确断言） */
 function parseScale(text: string): number {
   return text.endsWith("k") ? Math.round(Number(text.slice(0, -1)) * 1000) : Number(text);
@@ -59,7 +63,8 @@ function parseScale(text: string): number {
 /**
  * 把大纲还原成条目数组。三种历史/在用的载体都接：
  * `markdown`（裁定 20 后唯一的大纲载体，读 `outline`）、`rows`（行式 CSV，读 `tree`）、`json`（同字段数组）。
- * markdown 分支按**裁定 21 开关关态**读（一行一条）；开态下叶子节多一行，谁要用这个读者读开态得先扩它。
+ * markdown 分支两态都接（裁定 21）：关态一行一条；开态叶子节的 `- ` 追加行归到上一条，
+ * 该条的 `summary_preview` / `preview_line` 由追加行还原（省略号截断痕迹仍在，精确断言照旧别用它比全文）。
  */
 export function outlineEntries(structure: {
   presentation: { encoding: string };
@@ -69,22 +74,34 @@ export function outlineEntries(structure: {
   if (structure.presentation.encoding === "markdown") {
     const text = structure.outline ?? "";
     if (text.trim().length === 0) return [];
-    return text.split("\n").map((line) => {
+    const entries: OutlineEntry[] = [];
+    for (const line of text.split("\n")) {
       const got = OUTLINE_LINE.exec(line)?.groups;
-      if (!got) throw new Error(`大纲行不符合 {起-止 子节数 规模} 尾注格式：${JSON.stringify(line)}`);
-      return {
-        section_id: "",
-        title: got.title,
-        level: /^#+/.test(got.title) ? got.title.match(/^#+/)![0].length : 0,
-        line_range: [Number(got.start), Number(got.end)] as [number, number],
-        token_estimate: parseScale(got.scale),
-        summary_preview: "",
-        preview_line: 0,
-        children_count: Number(got.children),
-        // 词表词不可能含 ", "，直接切（还原有损：tags 截断与词频序以外的信息本来就不可见）
-        tags: got.tags === undefined || got.tags === "" ? [] : got.tags.split(", "),
-      };
-    });
+      if (got) {
+        entries.push({
+          section_id: "",
+          title: got.title,
+          level: /^#+/.test(got.title) ? got.title.match(/^#+/)![0].length : 0,
+          line_range: [Number(got.start), Number(got.end)] as [number, number],
+          token_estimate: parseScale(got.scale),
+          summary_preview: "",
+          preview_line: 0,
+          children_count: Number(got.children),
+          // 词表词不可能含 ", "，直接切（还原有损：tags 截断与词频序以外的信息本来就不可见）
+          tags: got.tags === undefined || got.tags === "" ? [] : got.tags.split(", "),
+        });
+        continue;
+      }
+      const firstLine = FIRST_LINE_ROW.exec(line)?.groups;
+      const last = entries.at(-1);
+      if (firstLine && last) {
+        last.summary_preview = firstLine.text;
+        last.preview_line = Number(firstLine.line);
+        continue;
+      }
+      throw new Error(`大纲行不符合 {起-止 子节数 规模} 尾注格式：${JSON.stringify(line)}`);
+    }
+    return entries;
   }
   const tree = structure.tree as OutlineEntry[] | string;
   if (typeof tree !== "string") return tree;

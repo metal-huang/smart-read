@@ -152,7 +152,7 @@ describe("render：正文首行开关（裁定 21 两态）", () => {
     expect(lines).toHaveLength(rendered.entries.length);
   });
 
-  it("打开 → 只有叶子节多一行；那行以 `- ` 起头、行末带**那句话自己的行号**", () => {
+  it("打开 → 只有叶子节多一行；那行的 {N} 钉在源文件第 N 行（拿原文对，不拿条目字段自证）", () => {
     const rendered = renderDeep(GOOD, ON);
     const internal = rendered.entries.filter((e) => e.children_count > 0);
     const leaves = rendered.entries.filter((e) => e.children_count === 0);
@@ -163,9 +163,23 @@ describe("render：正文首行开关（裁定 21 两态）", () => {
     expect(rendered.entries.every((e) => e.preview_line >= e.line_range[0])).toBe(true); // 那句在本节范围内
     const wire = renderOutlineLines(rendered.entries).split("\n");
     expect(wire).toHaveLength(rendered.entries.length + leaves.length);
-    const leaf = leaves[0];
-    const row = wire.find((l) => l.startsWith("- "))!;
-    expect(row).toBe(`- ${leaf.summary_preview.slice(0, CONFIG.outlineFirstLineChars)} {${leaf.preview_line}}`);
+    expect(wire.filter((l) => l.startsWith("- "))).toHaveLength(leaves.length);
+    // 追加行断言的唯一真源是 DEEP 原文：标题行之后第一个非空行就是那句话，它的行号就是 {N}。
+    // 期望串绝不从条目字段拼——preview_line / summary_preview 与被测渲染同出一条管线，实现错两处会一起错
+    const srcLines = DEEP.split("\n");
+    const clip = (text: string): string => {
+      const chars = Array.from(text);
+      return chars.length > CONFIG.outlineFirstLineChars
+        ? `${chars.slice(0, CONFIG.outlineFirstLineChars).join("")}…`
+        : text;
+    };
+    for (const leaf of leaves) {
+      const headingAt = srcLines.findIndex((l) => l === leaf.title);
+      expect(headingAt).toBeGreaterThanOrEqual(0);
+      const bodyAt = srcLines.findIndex((l, i) => i > headingAt && l.trim().length > 0);
+      expect(bodyAt).toBeGreaterThan(headingAt);
+      expect(wire).toContain(`- ${clip(srcLines[bodyAt]!.trim())} {${bodyAt + 1}}`);
+    }
   });
 
   it("那句话取前 40 字，超出加省略号（索引期存整句、渲染处才截）", () => {

@@ -14,6 +14,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Envelope, ToolName } from "../../src/types.js";
 import { createSmartReadServer } from "../../src/server.js";
 import { Runtime } from "../../src/runtime.js";
+import { outlineEntries } from "../helpers/csv.js";
 
 const TMP = fileURLToPath(new URL("../.tmp/r30/", import.meta.url));
 const SIMPLE_DOC = join(TMP, "simple.md");
@@ -141,8 +142,36 @@ describe("裁定 30：目录分页带戳", () => {
       doc_version: first.doc_version,
     });
     expect(next.mode).not.toBe("plain_text");
-    const nextStructure = (next.payload as { structure: { remaining_entries: number } }).structure;
-    expect(nextStructure.remaining_entries).toBeGreaterThanOrEqual(0);
+    // remaining_entries 是裁定 22③「怕丢尾巴用数字解决」的对外承诺：每一页都钉等式
+    // 「总条数 − 已交付条数」（≥0 是平凡真——实现把它算成总条数也照过，这条就是防那个的）；
+    // 尾页（truncated=false）必须钉 0。
+    type Page = {
+      total_sections: number;
+      truncated: boolean;
+      next_outline_from_line: number | null;
+      remaining_entries: number;
+      presentation: { encoding: string };
+      outline?: string;
+    };
+    const pageOf = (e: Envelope) => (e.payload as { structure: Page }).structure;
+    const total = pageOf(first).total_sections;
+    let delivered = outlineEntries(pageOf(first)).length;
+    expect(pageOf(first).remaining_entries).toBe(total - delivered);
+    let page = pageOf(next);
+    delivered += outlineEntries(page).length;
+    expect(page.remaining_entries).toBe(total - delivered);
+    while (page.truncated) {
+      page = pageOf(
+        await outline(client, BIG_OUTLINE_DOC, {
+          outline_from_line: page.next_outline_from_line!,
+          doc_version: first.doc_version,
+        }),
+      );
+      delivered += outlineEntries(page).length;
+      expect(page.remaining_entries).toBe(total - delivered);
+    }
+    expect(page.truncated).toBe(false);
+    expect(page.remaining_entries).toBe(0);
   });
 });
 
