@@ -1,7 +1,7 @@
 # IMPL：P4 三件——start_from_line 巨节中点入场 + search 40 KB 闸修复 + context 引导
 
 > 日期：2026-10-04 ｜ 类型：IMPL（实现落地记录）
-> 来源：[BACKLOG 巨节中点入场（已归档）](../../backlog/20260927_BACKLOG_巨节中点入场start_from_line_归档20261004.md)；契约同步：PRD v1.34（§3.1.2/§3.1.3）、README §三速查表、AGENTS.md §2 第 4 条。
+> 来源：工程台账巨节中点入场条目（已归档）；契约同步：PRD v1.34（§3.1.2/§3.1.3）、README §三速查表、AGENTS.md §2 第 4 条。
 
 ## 1. 三件与落点
 
@@ -11,7 +11,7 @@
 | ② | 修 search 40 KB 主闸被顶穿：`context` + 宽行时首命中单元整体豁免字节闸 | `src/search/hitFormat.ts`（formatHits 重写） |
 | ③ | search 工具描述补 context 引导（粗看语境用 context=N，不够看转 section 精读） | `src/server.ts` search description |
 
-## 2. ① 的实现裁定（backlog 六条落地前提逐条对账）
+## 2. ① 的实现裁定（台账六条落地前提逐条对账）
 
 行 → 偏移的换算纯 router 侧完成：`paragraphStartOffset(source, lineStarts, spanStart, spanEnd, target)` 在节首起拼的片段文本里 `lastIndexOf("\n\n", rel-1)` 回退段首，算出的偏移当 `contentOffset` 传入 `readSection`——`assemblePieces` 的首段也从 `node.lineRange[0]` 起拼，两个坐标系天然同原点，不需要换算。段首回退保证切点仍是段落边界，不碰反模式 4。
 
@@ -26,7 +26,7 @@ zod 校验 `int().min(1)`；JSON schema 属性顺序插在 `content_offset` 与 
 
 ## 3. ② 的修法（旧口径 → 新口径）
 
-旧口径：`formatHits` 对**每个命中的第一个单元**（锚点行 + 命中行 + 前后各 context 行）无条件整体交付不过闸——`context=50` 命中 ≈193 码位宽行的巨节时，首单元 101 行 ≈59 KB 照发且 `truncated=false`，40 KB 承诺当场作废（backlog 探针实测 61,327 字节）。
+旧口径：`formatHits` 对**每个命中的第一个单元**（锚点行 + 命中行 + 前后各 context 行）无条件整体交付不过闸——`context=50` 命中 ≈193 码位宽行的巨节时，首单元 101 行 ≈59 KB 照发且 `truncated=false`，40 KB 承诺当场作废（前期探针实测 61,327 字节）。
 
 新口径（`src/search/hitFormat.ts`）：
 
@@ -47,7 +47,7 @@ zod 校验 `int().min(1)`；JSON schema 属性顺序插在 `content_offset` 与 
 ## 5. 顺带事项
 
 - `eslint --fix` 顺手清了 `src/pipeline/structureParser.ts` / `structureScorer.ts` 里几条已不再必要的非空断言（TS 收窄改进后变成冗余），lint 告警计数回落到基线内（本批新代码引入的 max-lines/complexity 类告警被这波清理抵消），单独 `chore(lint)` 提交。
-- 未做：backlog 验收 1 的「search 命中 → 拿到命中行内容的轮次/token 上限写进 AC」数值未拍（需批 C 实测台数据），行为正确性已由集成测试钉死。
+- 未做：台账验收 1 的「search 命中 → 拿到命中行内容的轮次/token 上限写进 AC」数值未拍（需批 C 实测台数据），行为正确性已由集成测试钉死。
 
 ## 6. 对抗审查补测（2026-10-04，agent-45 三洞复核）
 
