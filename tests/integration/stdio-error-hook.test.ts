@@ -9,6 +9,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
+import { copyFileSync, mkdirSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -100,29 +102,45 @@ describe("反斜杠静默无响应（backlog 2026-10-05）", () => {
   }, 60_000);
 
   it("治本：hint 印正斜杠路径，path 值照抄回 JSON 合法；反斜杠路径调用本身正常出信封", async () => {
-    const server = createSmartReadServer();
-    const client = new Client({ name: "test-client", version: "0.0.1" });
-    const [ct, st] = InMemoryTransport.createLinkedPair();
-    await Promise.all([server.connect(st), client.connect(ct)]);
+    await assertHintForwardSlash(STRUCTURED);
+  });
 
-    // Windows 上 STRUCTURED 是反斜杠绝对路径：合法转义送入，业务链路与正斜杠等价，必须出正常信封
-    const result = await client.callTool({ name: "smart_read_outline", arguments: { path: STRUCTURED } });
-    const env = JSON.parse(
-      (result.content as Array<{ type: string; text: string }>).find((c) => c.type === "text")!.text,
-    ) as Envelope;
-    expect(env.mode).toBe("structured");
-
-    const hints = env.next_actions_hint ?? [];
-    expect(hints.length).toBeGreaterThan(0);
-    for (const h of hints) {
-      const m = h.match(/path="([^"]*)"/);
-      expect(m, `hint 缺 path: ${h}`).toBeTruthy();
-      expect(m![1]).toBe(forwardSlash(STRUCTURED));
-      expect(m![1]).not.toContain("\\");
-      // 照抄回新请求必须是合法 JSON（治本的核心性质）
-      expect(() => {
-        JSON.parse(`{"path":"${m![1]}"}`);
-      }).not.toThrow();
+  it("中文文件名 + 反斜杠组合（原始事故现场形态）：hint 同样印正斜杠且照抄合法", async () => {
+    // 原始复现现场就是中文文件名（结构审查_….md），\后接中文与 \P 同属非法转义类
+    const cn = join(dirname(STRUCTURED), "..", ".tmp", "stdio-hook", "结构审查_反斜杠.md");
+    mkdirSync(dirname(cn), { recursive: true });
+    copyFileSync(STRUCTURED, cn);
+    try {
+      await assertHintForwardSlash(cn);
+    } finally {
+      rmSync(join(dirname(STRUCTURED), "..", ".tmp", "stdio-hook"), { recursive: true, force: true });
     }
   });
 });
+
+async function assertHintForwardSlash(docPath: string): Promise<void> {
+  const server = createSmartReadServer();
+  const client = new Client({ name: "test-client", version: "0.0.1" });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(st), client.connect(ct)]);
+
+  // Windows 上 docPath 是反斜杠绝对路径：合法转义送入，业务链路与正斜杠等价，必须出正常信封
+  const result = await client.callTool({ name: "smart_read_outline", arguments: { path: docPath } });
+  const env = JSON.parse(
+    (result.content as Array<{ type: string; text: string }>).find((c) => c.type === "text")!.text,
+  ) as Envelope;
+  expect(env.mode).toBe("structured");
+
+  const hints = env.next_actions_hint ?? [];
+  expect(hints.length).toBeGreaterThan(0);
+  for (const h of hints) {
+    const m = h.match(/path="([^"]*)"/);
+    expect(m, `hint 缺 path: ${h}`).toBeTruthy();
+    expect(m![1]).toBe(forwardSlash(docPath));
+    expect(m![1]).not.toContain("\\");
+    // 照抄回新请求必须是合法 JSON（治本的核心性质）
+    expect(() => {
+      JSON.parse(`{"path":"${m![1]}"}`);
+    }).not.toThrow();
+  }
+}
