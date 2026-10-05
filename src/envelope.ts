@@ -68,6 +68,13 @@ export function makeEnvelope(input: EnvelopeInput): Envelope {
 const q = (v: string): string => JSON.stringify(v);
 
 /**
+ * hint 里印的路径一律转成正斜杠（2026-10-05 反斜杠静默无响应条治本）：信封本体是 JSON，Windows
+ * 反斜杠路径经客户端解码后显示为单反斜杠，Agent 照抄回新请求就是非法 JSON 转义（\P、\.），SDK stdio
+ * 层 parse 失败且无法回响应。Node 在 Windows 接受正斜杠，等价。doc_version 等材料不含反斜杠，照旧走 q()。
+ */
+const qPath = (p: string): string => q(p.replace(/\\/g, "/"));
+
+/**
  * CAS 版本戳（2026-10-02 裁定 30）：凡指向具体文档的 section 建议调用一律印上 doc_version——
  * 回传它 = 并发校验，对不上说明文件变了或戳拿错了。旧口径"hint 不带版本戳"作废
  * （那口径让跟着引导语走的 Agent 永远学不会带戳，漂移校验形同虚设）。
@@ -76,7 +83,7 @@ const stamp = (docVersion: string | undefined): string =>
   docVersion === undefined ? "" : `, doc_version=${q(docVersion)}`;
 
 export function outlineHint(path: string): string {
-  return `smart_read_outline(path=${q(path)})`;
+  return `smart_read_outline(path=${qPath(path)})`;
 }
 
 /**
@@ -84,12 +91,12 @@ export function outlineHint(path: string): string {
  * 调用能直接成功——行号范围照抄该行尾注，path 就是正在读的这份文档（路径经 q() JSON 转义）。
  */
 export function sectionHint(path: string, range: [number, number], depth = 0, docVersion?: string): string {
-  return `smart_read_section(line=${range[0]}, upto=${range[1]}, depth=${depth}, path=${q(path)}${stamp(docVersion)})`;
+  return `smart_read_section(line=${range[0]}, upto=${range[1]}, depth=${depth}, path=${qPath(path)}${stamp(docVersion)})`;
 }
 
 /** truncated 时的续读示例（PRD §3.2：截断必须含 content_offset 续读示例） */
 export function sectionOffsetHint(path: string, range: [number, number], offset: number, docVersion?: string): string {
-  return `smart_read_section(line=${range[0]}, upto=${range[1]}, content_offset=${offset}, path=${q(path)}${stamp(docVersion)})`;
+  return `smart_read_section(line=${range[0]}, upto=${range[1]}, content_offset=${offset}, path=${qPath(path)}${stamp(docVersion)})`;
 }
 
 /**
@@ -97,21 +104,21 @@ export function sectionOffsetHint(path: string, range: [number, number], offset:
  * 游标就是源文件行号、从 1 数（裁定 22⑤），与下钻入口同一个坐标系，调用方不必换算。
  */
 export function outlineFromLineHint(path: string, fromLine: number): string {
-  return `smart_read_outline(path=${q(path)}, outline_from_line=${fromLine})`;
+  return `smart_read_outline(path=${qPath(path)}, outline_from_line=${fromLine})`;
 }
 
 /** 折叠可逆是裁定 3 接受误折叠风险的前提，必须把展开路径显式告诉 Agent（path 必填后一并写实） */
 export function unfoldHint(path: string, docVersion?: string): string {
-  return `深层已折叠：取目录里该行尾注 {起-止 …} 的两个行号，用 smart_read_section(line=<起始行>, upto=<结束行>, depth=1, path=${q(path)}${stamp(docVersion)}) 展开一层，或带 outline_from_line=<下一窗首行的起始行> 续读大纲`;
+  return `深层已折叠：取目录里该行尾注 {起-止 …} 的两个行号，用 smart_read_section(line=<起始行>, upto=<结束行>, depth=1, path=${qPath(path)}${stamp(docVersion)}) 展开一层，或带 outline_from_line=<下一窗首行的起始行> 续读大纲`;
 }
 
 export function searchHint(path: string): string {
-  return `smart_read_search(query='<关键词或问题>', path=${q(path)})`;
+  return `smart_read_search(query='<关键词或问题>', path=${qPath(path)})`;
 }
 
 /** 查无信封里的重试示例：坐标在 mode_reason 里给好了（`line=N, upto=M`），path 一并写实 */
 export function sectionRetryHint(path: string, docVersion?: string): string {
-  return `smart_read_section(line=<mode_reason 里的可抄坐标>, path=${q(path)}${stamp(docVersion)})`;
+  return `smart_read_section(line=<mode_reason 里的可抄坐标>, path=${qPath(path)}${stamp(docVersion)})`;
 }
 
 /**
@@ -119,12 +126,12 @@ export function sectionRetryHint(path: string, docVersion?: string): string {
  * 行号落在哪一节就被哪一节吸收（裁定 24 证据 A），一次调用同时拿回正文与全局位置。
  */
 export function sectionLineHint(path: string, line: number, docVersion?: string): string {
-  return `smart_read_section(line=${line}, path=${q(path)}${stamp(docVersion)})`;
+  return `smart_read_section(line=${line}, path=${qPath(path)}${stamp(docVersion)})`;
 }
 
 /** 巨节中点入场（2026-10-04 P4）：search 命中的属主节超一跳预算时，hint 直接教 start_from_line */
 export function sectionStartHint(path: string, line: number, docVersion?: string): string {
-  return `smart_read_section(line=${line}, start_from_line=${line}, path=${q(path)}${stamp(docVersion)})`;
+  return `smart_read_section(line=${line}, start_from_line=${line}, path=${qPath(path)}${stamp(docVersion)})`;
 }
 
 /** outline 首次响应的 hint 必须包含"如何下钻"的示例（PRD §3.2） */

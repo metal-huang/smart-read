@@ -1,0 +1,128 @@
+/**
+ * 反斜杠路径静默无响应回归（backlog 2026-10-05，两点修复互补）：
+ *
+ * ① 止血（stdio 级，本文件主测）：hint 印的 Windows 路径经 JSON 解码后是单反斜杠，Agent 照抄回
+ *    新请求就是非法 JSON 转义（\P、\.），SDK stdio 层 JSON.parse 抛 SyntaxError——该行已从 buffer
+ *    消费、请求 id 未知，物理上回不了 error 响应。修复前错误就此蒸发（零响应、零日志）；修复后
+ *    server.onerror 把错误打进 stderr 留证，进程不死、后续请求照常响应。只打日志，不改响应语义。
+ * ② 治本：hint 里印的路径一律正斜杠（envelope.ts qPath），照抄回新请求是合法 JSON。
+ */
+import { describe, expect, it } from "vitest";
+import { spawn, type ChildProcess } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createSmartReadServer } from "../../src/server.js";
+import type { Envelope } from "../../src/types.js";
+import { forwardSlash } from "../helpers/paths.js";
+
+const ENTRY = fileURLToPath(new URL("../../src/index.ts", import.meta.url));
+const STRUCTURED = fileURLToPath(new URL("../fixtures/structured-3-levels.md", import.meta.url));
+
+interface StdioSession {
+  child: ChildProcess;
+  stderr: () => string;
+  /** 已按行切分的 stdout 里找某 id 的响应行，找不到返回 undefined */
+  responseFor: (id: number) => string | undefined;
+  sendRaw: (line: string) => void;
+  send: (msg: object) => void;
+  exited: () => boolean;
+}
+
+function spawnServer(): StdioSession {
+  const child = spawn(process.execPath, ["--import", "tsx", ENTRY], { stdio: ["pipe", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  let exited = false;
+  child.stdout.on("data", (d: Buffer) => (stdout += d.toString("utf8")));
+  child.stderr.on("data", (d: Buffer) => (stderr += d.toString("utf8")));
+  child.on("exit", () => (exited = true));
+  return {
+    child,
+    stderr: () => stderr,
+    responseFor: (id) => stdout.split("\n").find((l) => l.includes(`"id":${id}`)),
+    sendRaw: (line) => child.stdin.write(line + "\n"),
+    send: (msg) => child.stdin.write(JSON.stringify(msg) + "\n"),
+    exited: () => exited,
+  };
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** 轮询等待（tsx 冷启动在全量套件并发下耗时飘，固定 sleep 会假红） */
+async function waitFor(cond: () => boolean, timeoutMs = 15_000, stepMs = 100): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  const poll = async (): Promise<boolean> => {
+    if (cond()) return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(stepMs);
+    return poll();
+  };
+  return poll();
+}
+
+describe("反斜杠静默无响应（backlog 2026-10-05）", () => {
+  it("stdio 级：非法 JSON 转义行（单反斜杠路径照抄）不再静默——stderr 留证、进程存活、后续请求有响应", async () => {
+    const s = spawnServer();
+    try {
+      s.send({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "0" } },
+      });
+      expect(await waitFor(() => s.responseFor(1) !== undefined)).toBe(true);
+
+      // 关键行：hint 解码后的单反斜杠路径被照抄回请求——\P \. 是非法 JSON 转义。
+      // 手工拼串（不走 JSON.stringify，那会把转义做合法、测不到断点）。
+      const badLine =
+        '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"smart_read_outline","arguments":{"path":"D:\\docs\\x.md"}}}'.replace(
+          /\\\\/g,
+          "\\",
+        );
+      expect(() => {
+        JSON.parse(badLine);
+      }).toThrow(SyntaxError); // sanity：这行确实是非法 JSON
+      s.sendRaw(badLine);
+      expect(await waitFor(() => s.stderr().includes("SyntaxError"))).toBe(true);
+
+      // 该请求物理上回不了响应（行已消费、id 未知）——但必须有 stderr 证据，不得静默
+      expect(s.responseFor(2)).toBeUndefined();
+      expect(s.exited()).toBe(false);
+      expect(s.stderr()).toContain("[smart-read-mcp]");
+
+      // 进程没死：后续合法请求照常响应
+      s.send({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} });
+      expect(await waitFor(() => s.responseFor(3) !== undefined)).toBe(true);
+    } finally {
+      s.child.kill();
+    }
+  }, 60_000);
+
+  it("治本：hint 印正斜杠路径，path 值照抄回 JSON 合法；反斜杠路径调用本身正常出信封", async () => {
+    const server = createSmartReadServer();
+    const client = new Client({ name: "test-client", version: "0.0.1" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+
+    // Windows 上 STRUCTURED 是反斜杠绝对路径：合法转义送入，业务链路与正斜杠等价，必须出正常信封
+    const result = await client.callTool({ name: "smart_read_outline", arguments: { path: STRUCTURED } });
+    const env = JSON.parse(
+      (result.content as Array<{ type: string; text: string }>).find((c) => c.type === "text")!.text,
+    ) as Envelope;
+    expect(env.mode).toBe("structured");
+
+    const hints = env.next_actions_hint ?? [];
+    expect(hints.length).toBeGreaterThan(0);
+    for (const h of hints) {
+      const m = h.match(/path="([^"]*)"/);
+      expect(m, `hint 缺 path: ${h}`).toBeTruthy();
+      expect(m![1]).toBe(forwardSlash(STRUCTURED));
+      expect(m![1]).not.toContain("\\");
+      // 照抄回新请求必须是合法 JSON（治本的核心性质）
+      expect(() => {
+        JSON.parse(`{"path":"${m![1]}"}`);
+      }).not.toThrow();
+    }
+  });
+});

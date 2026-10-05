@@ -16,6 +16,7 @@ import { createSmartReadServer } from "../../src/server.js";
 import { Runtime } from "../../src/runtime.js";
 import { CONFIG } from "../../src/config.js";
 import { outlineEntries } from "../helpers/csv.js";
+import { forwardSlash } from "../helpers/paths.js";
 
 const TMP = fileURLToPath(new URL("../.tmp/ruling24/", import.meta.url));
 const DOC = `${TMP}locator.md`;
@@ -443,7 +444,7 @@ describe("裁定 24/28/30：hint 用目录那一行抄得到的值 + 写实的 p
     for (const h of hints) {
       expect(h).toContain(`doc_version=${JSON.stringify(env.doc_version!)}`);
       expect(h).toMatch(/line=\d+, upto=\d+/);
-      expect(h).toContain(`path=${JSON.stringify(DOC)}`); // 裁定 28：path 必填，hint 里的值必须让调用直接成功
+      expect(h).toContain(`path=${JSON.stringify(forwardSlash(DOC))}`); // 裁定 28：path 必填，hint 里的值必须让调用直接成功
     }
   });
 
@@ -532,7 +533,7 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
       doc_version: env.doc_version!,
     });
     expect(leaf.next_actions_hint).toEqual([
-      `smart_read_section(line=${run.line_range[0]}, upto=${run.line_range[1]}, depth=0, path=${JSON.stringify(DOC)}, doc_version=${JSON.stringify(env.doc_version!)})`,
+      `smart_read_section(line=${run.line_range[0]}, upto=${run.line_range[1]}, depth=0, path=${JSON.stringify(forwardSlash(DOC))}, doc_version=${JSON.stringify(env.doc_version!)})`,
     ]);
     // 配置二是全文最后一节（末尾散行已被它吸收）：没有下一节，回退 search（status 已随裁定 26 删除）
     const last = await call(client, "smart_read_section", {
@@ -540,7 +541,9 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
       path: DOC,
       doc_version: env.doc_version!,
     });
-    expect(last.next_actions_hint).toEqual([`smart_read_search(query='<关键词或问题>', path=${JSON.stringify(DOC)})`]);
+    expect(last.next_actions_hint).toEqual([
+      `smart_read_search(query='<关键词或问题>', path=${JSON.stringify(forwardSlash(DOC))})`,
+    ]);
   });
 
   it("降级文档（chunk）：把手同样可抄——breadcrumb.next 指下一组、无父节键，叶子 hint 同款", async () => {
@@ -573,7 +576,7 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
     expect(copied.notices ?? []).toEqual([]);
     // 叶子 hint：第一组指第二组；最后一组回退 search
     expect(first.next_actions_hint).toEqual([
-      `smart_read_section(line=${entries[1]!.line_range[0]}, upto=${entries[1]!.line_range[1]}, depth=0, path=${JSON.stringify(CHUNKS_DOC)}, doc_version=${JSON.stringify(env.doc_version!)})`,
+      `smart_read_section(line=${entries[1]!.line_range[0]}, upto=${entries[1]!.line_range[1]}, depth=0, path=${JSON.stringify(forwardSlash(CHUNKS_DOC))}, doc_version=${JSON.stringify(env.doc_version!)})`,
     ]);
     const lastEntry = entries[entries.length - 1]!;
     const last = await call(client, "smart_read_section", {
@@ -582,7 +585,7 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
       doc_version: env.doc_version!,
     });
     expect(last.next_actions_hint).toEqual([
-      `smart_read_search(query='<关键词或问题>', path=${JSON.stringify(CHUNKS_DOC)})`,
+      `smart_read_search(query='<关键词或问题>', path=${JSON.stringify(forwardSlash(CHUNKS_DOC))})`,
     ]);
   });
 });

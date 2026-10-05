@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import type { Envelope, ToolName } from "../../src/types.js";
 import { createSmartReadServer, SERVER_INFO } from "../../src/server.js";
 import { outlineEntries } from "../helpers/csv.js";
+import { forwardSlash } from "../helpers/paths.js";
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
 const STRUCTURED = `${FIXTURES}structured-3-levels.md`;
@@ -289,11 +290,12 @@ describe("S5/S6 outline 冒烟（裁定 31：无状态化，信封不再回带 s
     const hints = envelope.next_actions_hint ?? [];
     // 裁定 24：下钻 hint 只准出现目录那一行上抄得到的值（行号范围）；
     // 裁定 28：path 必填，hint 里带写实的 path；
-    // 裁定 30（2026-10-02）：hint 一律印上 doc_version 版本戳——回传它=并发校验
+    // 裁定 30（2026-10-02）：hint 一律印上 doc_version 版本戳——回传它=并发校验；
+    // 2026-10-05：hint 里的 path 一律正斜杠（反斜杠照抄回请求是非法 JSON 转义，stdio 层静默无响应条治本）
     const drill = hints.find((h) => h.startsWith("smart_read_section(line="));
     expect(drill).toBeTruthy();
     expect(drill!).toMatch(/^smart_read_section\(line=\d+, upto=\d+, depth=0, path=".+", doc_version=".+"\)$/);
-    expect(drill!).toContain(`path=${JSON.stringify(STRUCTURED)}`);
+    expect(drill!).toContain(`path=${JSON.stringify(forwardSlash(STRUCTURED))}`);
     expect(drill!).toContain(`doc_version=${JSON.stringify(envelope.doc_version!)}`);
     // PRD §3.2：hint 必须是可被 Agent 直接调用的真工具名，不得残留旧 action 名
     expect(hints.some((h) => /\bread_section\(/.test(h))).toBe(false);

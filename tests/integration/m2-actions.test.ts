@@ -15,6 +15,7 @@ import { Runtime } from "../../src/runtime.js";
 import { estimateTokens } from "../../src/tokenEstimator.js";
 import { CONFIG } from "../../src/config.js";
 import { outlineEntries, outlineWire } from "../helpers/csv.js";
+import { forwardSlash } from "../helpers/paths.js";
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
 /** 独占子目录：afterAll 会整棵删掉 TMP，与本根平级的其它套件（如 unit/accessPolicy 的 .tmp/policy）不能被连带清走 */
@@ -903,7 +904,7 @@ describe("§3.1.5 跨工具文档解析规则（裁定 10；2026-09-28 裁定 28
     expect((rs.next_actions_hint ?? []).some((h) => h.includes("smart_read_outline(path="))).toBe(true);
     expect(
       (rs.next_actions_hint ?? []).some(
-        (h) => h.startsWith("smart_read_section(") && h.includes(`path=${JSON.stringify(DUP_B)}`),
+        (h) => h.startsWith("smart_read_section(") && h.includes(`path=${JSON.stringify(forwardSlash(DUP_B))}`),
       ),
     ).toBe(true);
   });

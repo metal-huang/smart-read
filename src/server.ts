@@ -193,6 +193,14 @@ export function createSmartReadServer(rt: Runtime = new Runtime()): Server {
     setMetricsSink(createFileSink());
   }
   const server = new Server(SERVER_INFO, { capabilities: { tools: {} } });
+
+  // 反斜杠静默无响应条止血（2026-10-05）：SDK stdio 层 JSON.parse 失败时该行已从 buffer 消费、
+  // 请求 id 未知，物理上回不了 error 响应（shared/stdio.js deserializeMessage → Protocol._onerror 链）。
+  // 挂上 onerror 至少把错误打进 stderr 留证，消灭"静默"——只打日志，不改任何响应语义。
+  server.onerror = (error) => {
+    console.error("[smart-read-mcp] 协议层错误（该行无法回响应，多为非法 JSON 请求）:", error);
+  };
+
   // 裁定 29（2026-10-01）：相对路径锚定客户端 roots 项目根；懒加载，首次相对路径才发 roots/list
   const anchor = new RootsAnchor(server);
 

@@ -15,6 +15,7 @@ import { createSmartReadServer } from "../../src/server.js";
 import { Runtime } from "../../src/runtime.js";
 import { setMetricsSink, type RequestMetric } from "../../src/metrics.js";
 import { outlineEntries } from "../helpers/csv.js";
+import { forwardSlash } from "../helpers/paths.js";
 
 /** 独占子目录：afterAll 整棵删 TMP，不能连带清走平级套件的临时目录 */
 const TMP = fileURLToPath(new URL("../.tmp/search/", import.meta.url));
@@ -232,7 +233,7 @@ describe("smart_read_search 端到端（AC-4）", () => {
     expect(envelope.notices).toContain("Refine query for more specific results");
     // 截断时给"换个更准的词"的指引；命中行号单调升（同节同分按行号排）
     expect(envelope.next_actions_hint).toContain(
-      `smart_read_search(query='<关键词或问题>', path=${JSON.stringify(MANY_HITS_DOC)})`,
+      `smart_read_search(query='<关键词或问题>', path=${JSON.stringify(forwardSlash(MANY_HITS_DOC))})`,
     );
     const lines = hitRows(p.results).map((m) => Number(m[1]));
     expect(lines).toEqual([...lines].sort((a, b) => a - b));
@@ -293,7 +294,7 @@ describe("smart_read_search 端到端（AC-4）", () => {
     const p = searchPayload(envelope);
     const firstHitLine = Number(hitRows(p.results)[0][1]);
     expect(envelope.next_actions_hint).toContain(
-      `smart_read_section(line=${firstHitLine}, path=${JSON.stringify(SEARCH_DOC)}, doc_version=${JSON.stringify(envelope.doc_version)})`,
+      `smart_read_section(line=${firstHitLine}, path=${JSON.stringify(forwardSlash(SEARCH_DOC))}, doc_version=${JSON.stringify(envelope.doc_version)})`,
     );
     const rs = await call(client, "smart_read_section", {
       line: firstHitLine,
@@ -338,7 +339,7 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
     expect(p.results.split("\n")[0]).toBe("3 bm25: zqxy: 甲乙丙");
     expect(p.results).toContain("# 正文 {6-8}");
     expect(envelope.next_actions_hint).toContain(
-      `smart_read_section(line=3, path=${JSON.stringify(FM_DOC)}, doc_version=${JSON.stringify(envelope.doc_version)})`,
+      `smart_read_section(line=3, path=${JSON.stringify(forwardSlash(FM_DOC))}, doc_version=${JSON.stringify(envelope.doc_version)})`,
     );
     const rs = await call(client, "smart_read_section", { line: 3, path: FM_DOC, doc_version: envelope.doc_version });
     expect(rs.mode).toBe("structured");
@@ -353,7 +354,7 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
     const envelope = await search(client, "独有词", { path: FM_ONLY_DOC });
     expect(searchPayload(envelope).total_hits).toBe(1);
     expect(envelope.next_actions_hint).toContain(
-      `smart_read_section(line=2, path=${JSON.stringify(FM_ONLY_DOC)}, doc_version=${JSON.stringify(envelope.doc_version)})`,
+      `smart_read_section(line=2, path=${JSON.stringify(forwardSlash(FM_ONLY_DOC))}, doc_version=${JSON.stringify(envelope.doc_version)})`,
     );
     expect(envelope.next_actions_hint?.some((h) => h.startsWith("smart_read_outline("))).toBe(false);
     const rs = await call(client, "smart_read_section", {
