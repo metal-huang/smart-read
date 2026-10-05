@@ -388,7 +388,7 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
   // 管线顺序钉死：先按评分折叠出呈现序列（已随文档缓存），再在序列上截窗（裁定 11）
   const limits: OutlineLimits = { maxBytes: CONFIG.outlineWindowMaxBytes, maxLines: CONFIG.outlineWindowMaxLines };
   const firstLineChars = rt.policy.convenience.outlineFirstLineChars;
-  const build = (window: OutlineWindow, fromLine: number | undefined = args.outline_from_line) =>
+  const build = (window: OutlineWindow, fromLine: number | undefined) =>
     outlineEnvelope({
       docVersion,
       p,
@@ -403,7 +403,7 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
   // hint/续读提示（约百字节），"第二次只会更少"不成立——改为迭代回校，每轮按当前信封实算 reserve，
   // 信封形状最多变一次，三轮内收敛；遥测只对最终交付的信封记一次（弃用候选不进 metrics）。
   let window = paginateOutline(p.outline.entries, args.outline_from_line, limits, firstLineChars);
-  let built = build(window);
+  let built = build(window, args.outline_from_line);
   for (let round = 0; round < 2; round++) {
     const bytes = Buffer.byteLength(JSON.stringify(built.envelope), "utf8");
     if (bytes <= limits.maxBytes) break;
@@ -414,7 +414,7 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
       { ...limits, maxBytes: limits.maxBytes - reserve },
       firstLineChars,
     );
-    built = build(window);
+    built = build(window, args.outline_from_line);
   }
   // 终局兜底（2026-10-05 backlog §三：双闸"回校一次"没有后置断言——预留开销逼近闸值时第二轮
   // 字节预算可 ≤0，「首条无条件交付」会合法越闸）：两轮后仍越闸就退化为只给信封不给目录文本；

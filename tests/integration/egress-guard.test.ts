@@ -64,6 +64,20 @@ describe("出口终局兜底：固定开销越闸时退化为只给信封", () =
     expect(rs.notices?.join()).toContain("目录文本从略");
   });
 
+  it("outline：续读触发兜底时不得误报『越过最后一条』（对抗审查 P1 回归锁）", async () => {
+    gates.outlineWindowMaxBytes = 600;
+    const client = await setup();
+    const first = await call(client, "smart_read_outline", { path: DOC });
+    const rs = await call(client, "smart_read_outline", {
+      path: DOC,
+      outline_from_line: 5,
+      doc_version: first.doc_version,
+    });
+    const notices = rs.notices?.join() ?? "";
+    expect(notices).toContain("目录文本从略");
+    expect(notices).not.toContain("越过目录最后一条");
+  });
+
   it("search：仍越闸 ⇒ 命中文本从略 + notice，命中统计照给", async () => {
     gates.searchResponseMaxBytes = 400; // 连信封固定开销都装不下 ⇒ 两轮后仍越闸
     const client = await setup();
