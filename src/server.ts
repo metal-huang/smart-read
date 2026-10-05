@@ -30,7 +30,7 @@ const TOOLS: Array<{
   {
     name: "smart_read_outline",
     description:
-      "返回目标 Markdown 文档的大纲目录与元信息。目录是 Markdown 本身：一行一条，标题原文逐字等于源文件那一行（层级由自带的井号表达），行尾附 {起-止 子节数 规模} 尾注与该节高频词 [tags]——把这一行的标题或尾注行号抄给 smart_read_section 就能读那一节。大目录默认只铺开前两层；每窗受「整次响应 ≤ 40 KB / 目录 ≤ 2000 行」双闸封顶，超限回带续读游标。对任何文件的首次调用必先经过本工具；对无结构文档自动降级并说明原因。响应回带 doc_version 版本戳：把它原样回传给 smart_read_section（那里必填）就是并发校验，对不上说明文件变了或戳拿错了。",
+      "返回目标 Markdown 文档的大纲目录与元信息。目录是 Markdown 本身：一行一条，标题原文逐字等于源文件那一行（层级由自带的井号表达），行尾附 {起-止 子节数 规模} 尾注与该节高频词 [tags]——把这一行的标题或尾注行号抄给 smart_read_section 就能读那一节。大目录默认只铺开前两层；每窗受「整次响应 ≤ 40 KB / 目录 ≤ 2000 行」双闸封顶，超限回带续读游标。对任何文件的首次调用必先经过本工具；对无结构文档自动降级并说明原因。响应回带 doc_version 版本戳：把它原样回传给 smart_read_section（那里必填）就是并发校验，对不上说明文件变了或戳拿错了。响应里 structure.presentation.form 标记本次目录形态：tree=完整铺开；flattened=只铺开前若干层（folded_below_level 给出折叠线，深层节以 children_count 汇总，按响应 hint 用 section+depth=1 逐层展开）或文档无标题结构时的降级平铺；compact=导航成本压过正文时的条目瘦身档（仅正文首行开关打开时可达）。",
     properties: {
       path: {
         type: "string",
