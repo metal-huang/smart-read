@@ -21,7 +21,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { estimateTokens } from "../src/tokenEstimator.js";
-import { handleOutline, handleSection } from "../src/router.js";
+import { handleOutline, handleSearch, handleSection } from "../src/router.js";
 import { Runtime } from "../src/runtime.js";
 import { CONFIG } from "../src/config.js";
 import type { Envelope, OutlineEntry } from "../src/types.js";
@@ -174,6 +174,18 @@ async function measureOne(key: Key): Promise<void> {
       "└ 首窗条目数",
       String(outlineEntries(hs).length),
       `双闸 ${CONFIG.outlineWindowMaxBytes} 字节(整次响应) / ${CONFIG.outlineWindowMaxLines} 行，序列共 ${full.entries.length} 条`,
+    );
+    // search 整次响应字节（批 B 裁定 2 的 40 KB 闸在度量台的探头，2026-10-06 台账条 4）：
+    // 信封不含任何计时字段、检索与排序全确定 ⇒ 字节数逐次全等，走确定性守卫表。
+    // query="批次 100" 命中超百条、真撞字节闸（2026-10-06 实测 40717 B，距闸 243 B）——
+    // 这个探头同时证明"闸在工作"：实现放超或闸值脱钩都会红。
+    const [searchEnv] = await timed(() => handleSearch({ query: "批次 100", path }, rt));
+    const searchBytes = Buffer.byteLength(JSON.stringify(searchEnv), "utf8");
+    num("search_response_bytes", searchBytes);
+    metric(
+      "search 整次响应字节",
+      `${searchBytes} B`,
+      `query="批次 100"｜硬顶 ${CONFIG.searchResponseMaxBytes} B（批 B 裁定 2，与大纲主闸同尺）`,
     );
   }
 

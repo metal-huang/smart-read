@@ -47,11 +47,32 @@ const TIME_BASELINE: Record<MetricId, number> = {
 };
 const TIME_BUFFER = 1.3;
 /**
- * 绝对下限：几条腿现在落在 1~2ms，已经贴到这套测量法（每轮独立子进程）的噪声底。
- * 不加下限的话，邻居进程抖动就能把 2ms 顶成 8ms 判红——误报一次的守卫，之后没人再信。
- * 代价写明白：这几条只能守"回到几十毫秒量级"这种量级跃迁，守不住 2 倍退化。
+ * 绝对下限（只对非毫秒级腿生效）：重量级指标的测量法是"每轮独立子进程取 Date.now 差"，
+ * 邻居进程抖动能把个位数毫秒顶成十几毫秒，10ms 下限吸收这层噪声（误报一次的守卫，之后没人再信）。
+ * 毫秒级腿（base < 10ms）**不吃**这个下限：2026-09-24 实测三条腿中位 1~2ms，一律被顶成
+ * 10ms 上限，退化 2 倍都不红，哨兵形同关闭（2026-10-06 台账「守卫与度量五条恒绿」条 2 治本）。
  */
 const TIME_FLOOR_MS = 10;
+/**
+ * 毫秒级腿的比例地板偏移：上限 = max(base × TIME_BUFFER, base + TIME_MS_TIER_OFFSET_MS)。
+ * base=1ms 时上限 1.5ms——退化 2 倍必红；0.5ms 吸收这套测量法（独立子进程 + Date.now）的粒度抖动。
+ * 代价写明白：毫秒级腿守得住倍数级退化，亚毫秒级的绝对漂移归稳态腿（tinybench 数千样本）管。
+ */
+const TIME_MS_TIER_OFFSET_MS = 0.5;
+
+/** 耗时腿上限：毫秒级腿走比例地板，其余走 10ms 绝对下限（分档依据见两个常量注释） */
+function timeLimit(base: number): { limit: number; floorNote: string } {
+  const buffered = base * TIME_BUFFER;
+  if (base < TIME_FLOOR_MS) {
+    const limit = Math.max(buffered, base + TIME_MS_TIER_OFFSET_MS);
+    return {
+      limit,
+      floorNote: limit > buffered ? `，比例地板 +${TIME_MS_TIER_OFFSET_MS}ms 接管` : "",
+    };
+  }
+  const limit = Math.max(buffered, TIME_FLOOR_MS);
+  return { limit, floorNote: limit > buffered ? `，取下限 ${TIME_FLOOR_MS}ms` : "" };
+}
 /**
  * 档位开关（2026-09-24 G20 第三次拍板的落点）：
  *   --deterministic 只跑确定性断言——给 pre-commit 用。这类判定逐次全等，不会因为机器忙而误红；
@@ -86,7 +107,11 @@ const HOT_BASELINE: Record<string, number> = {
   // 再上一档（裁定 23 摘编码器，同日）：section 两条腿掉了一个数量级——截断二分原先每挪一步
   // 重跑一次全文 BPE，现在只走折算；取点方式也同步改成"候选里取中位"，不再写死 token 区间。
   outline_structured_hot: 0.44,
-  outline_paged_hot: 0.42,
+  // 2026-10-06 换载体重钉（0.42 → 0.66）：旧腿因 structured 首窗装完整份骨架、游标恒 null
+  // 而空转（与上一腿同路径，台账「五条恒绿」条 3），0.42 这个钉作废；现载体是 measure-hot 自建的
+  // 2500 节多窗文档（bench/corpus/paged-skeleton.md），量的是真翻页。当日 4 跑 mean 0.61~0.66
+  // （rme 0.7~2.2%），向上取整钉 0.66——载体变了必须重钉，这不是"改阈值修绿"
+  outline_paged_hot: 0.66,
   outline_degraded_hot: 0.13,
   section_full_hot: 0.08,
   // 裁定 24 的标题腿：`heading` 要把全量节点各归一一次形态再比对，是 O(节数) 的——这条腿守住它，
@@ -178,6 +203,13 @@ const CHECKS: Check[] = [
     exact: 1,
     why: "301 条同级节 ÷ 双闸：9 窗（CSV 载体）→ 2 窗（裁定 20 Markdown 载体）→ 1 窗（裁定 22 字节 + 行双闸，2026-09-24）",
   },
+  // search 整次响应字节闸（批 B 裁定 2）——2026-10-06 台账「五条恒绿」条 4 补的唯一探头：
+  // 此前守卫表零 search 指标，闸值被改、实现超闸都不会红
+  {
+    id: "structured.search_response_bytes",
+    max: CONFIG.searchResponseMaxBytes,
+    why: `search 整次响应硬顶 ${CONFIG.searchResponseMaxBytes} 字节（批 B 裁定 2，与大纲主闸同尺同值、有意并存两常量，等值由 tests/unit/config.test.ts 钉住）。度量台固定 query 实测水位见 measure-perf 行内注释——离闸远是按水位兜底，撞闸行为本身由集成测试的翻转带证明`,
+  },
   // 内存面：RSS 波动大，只给宽带上限（软档另说，这里按资源类紧一档）
   { id: "structured.rss_mb", max: 320, why: "反模式 7 的内存面；A 组前实测 220–366MB" },
   { id: "giant.rss_mb", max: 320, why: "同上" },
@@ -250,16 +282,24 @@ function main(): void {
   );
   const samples = collect();
   const failures: string[] = [];
+  // 反向自检（与确定性腿同款，2026-10-06 台账「五条恒绿」条 1 补）：基线表里的每个 id 度量台
+  // 必须真吐出来——否则度量台把 outline_cold_ms 改个名，这条带宽就静默不跑了。改名与否是
+  // 确定性事实（不随机器忙闲抖动），故两档都查，钩子档也拦。
+  for (const id of Object.keys(TIME_BASELINE)) {
+    if (!samples[id] || samples[id].length === 0) {
+      failures.push(`${id}：度量台未输出该耗时指标（脚本或指标名被改）`);
+    }
+  }
   const timeReport: string[] = [];
   for (const [id, values] of Object.entries(samples)) {
     const med = median(values);
     const base = TIME_BASELINE[id];
     if (!DETERMINISTIC_ONLY && base !== undefined) {
-      const limit = Math.max(base * TIME_BUFFER, TIME_FLOOR_MS);
+      const { limit, floorNote } = timeLimit(base);
       timeReport.push(
-        `  ${id.padEnd(40)} 中位 ${med.toFixed(0)}｜上限 ${limit.toFixed(0)}（基线 ×${TIME_BUFFER}${limit > base * TIME_BUFFER ? `，取下限 ${TIME_FLOOR_MS}ms` : ""}）${med > limit ? "  ✗" : ""}`,
+        `  ${id.padEnd(40)} 中位 ${med.toFixed(1)}｜上限 ${limit.toFixed(1)}（基线 ×${TIME_BUFFER}${floorNote}）${med > limit ? "  ✗" : ""}`,
       );
-      if (med > limit) failures.push(`${id}：中位 ${med.toFixed(0)} 超耗时上限 ${limit.toFixed(0)}`);
+      if (med > limit) failures.push(`${id}：中位 ${med.toFixed(1)} 超耗时上限 ${limit.toFixed(1)}`);
     }
   }
   for (const check of CHECKS) {

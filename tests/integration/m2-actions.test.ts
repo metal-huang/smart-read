@@ -429,6 +429,32 @@ describe("AC-1 附：大纲双闸与翻页（M2.5 B 组裁定 7/11 + 裁定 22�
     expect(st.remaining_entries).toBe(entries.length - outlineEntries(st).length);
   });
 
+  it("逼闸实证：2500 节手册必撞 40 KB 字节主闸（而非 2000 行次闸），remaining_entries 账对平且逐窗递减", async () => {
+    // 2026-10-06 台账「五条恒绿」条 5：守卫语料里双闸从不咬（最大骨架一窗装完），闸只由
+    // 手工 limits 的单测证明。本条用真实配置的合成大文档把闸逼出来，并断言**哪道闸先停**——
+    // 「绿灯」必须是闸真的咬过。载体 MANY_DOC：2501 条两层目录 ≈90 KB，必然超闸。
+    const { client } = await setup();
+    const { firstEnvelope, firstBytes, firstWire, firstTruncated, entries, windows, docVersion } = await collectOutline(
+      client,
+      MANY_DOC,
+    );
+    expect(firstTruncated).toBe(true);
+    expect(windows).toBeGreaterThan(1); // 闸真的咬了，不是一窗装完
+    // 哪道闸先停：响应字节贴着主闸上限停下（窗口装满到再放一条就越闸），而物理行数离次闸
+    // 还远（约千条 < 2000）⇒ 先咬的是字节闸。若是行闸先咬，字节数不会贴近上限
+    expect(firstBytes).toBeLessThanOrEqual(CONFIG.outlineWindowMaxBytes);
+    expect(firstBytes).toBeGreaterThan(CONFIG.outlineWindowMaxBytes - 512);
+    expect(firstWire.split("\n").length).toBeLessThan(CONFIG.outlineWindowMaxLines * 0.75);
+    // remaining_entries 账要对平：首窗报出的还差条数 = 呈现序列总数 − 首窗实交条数，
+    // 且下一窗的账随之递减（不重不漏由邻用例钉，这里钉的是"还差几条"这本账）
+    const st = structureOf(firstEnvelope);
+    expect(st.remaining_entries).toBe(entries.length - outlineEntries(st).length);
+    const second = structureOf(
+      await outline(client, MANY_DOC, { outline_from_line: st.next_outline_from_line!, doc_version: docVersion }),
+    );
+    expect(second.remaining_entries).toBe(st.remaining_entries - outlineEntries(second).length);
+  });
+
   it("各窗拼接 = 完整呈现序列（不重、不漏、不错序），且每窗都如实报还差几条", async () => {
     const { client } = await setup();
     const { entries, windows, docVersion } = await collectOutline(client, MANY_DOC);

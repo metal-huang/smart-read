@@ -7,7 +7,7 @@
  * 人类表格由 `Bench.table()` 出，守卫要的数据走 `--json` 标准输出。
  * 只有一处代价：tinybench 目前是 vitest 的传递依赖，本文件直接 import 它（见 IMPL H3 §5）。
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Bench } from "tinybench";
 import { handleOutline, handleSection } from "../src/router.js";
@@ -41,10 +41,28 @@ const candidates = outlineEntries(structureOf(coldOutline)).filter((e) => e.chil
 if (candidates.length === 0) throw new Error("语料里没有带子节的条目：稳态腿无从取点");
 const target = candidates.sort((a, b) => a.token_estimate - b.token_estimate)[Math.floor(candidates.length / 2)];
 const proseEntry = outlineEntries(structureOf(coldProse))[0];
-/** 翻页用例的游标点：取上一窗的真实边界（裁定 22⑤：它就是行号），写死条数会随载体失真 */
-const pagedFromLine =
-  (coldOutline.payload as { structure: { next_outline_from_line: number | null } }).structure.next_outline_from_line ??
-  1;
+/**
+ * 翻页腿载体（2026-10-06 台账「五条恒绿」条 3 治本）。根因：旧取点 `next_outline_from_line ?? 1`
+ * 依赖被测行为——裁定 22 双闸把首窗预算放大到一窗装完整份骨架后，structured 语料的游标恒为
+ * null（守卫里 full_outline_windows 钉的就是 exact 1），翻页腿退化成与 outline_structured_hot
+ * 同一条代码路径空转。故翻页腿改用自建多窗载体：2500 个二层节折叠线折不动（前两层即全部），
+ * 目录文本约 90 KB，40 KB 主闸必咬出多窗。文件写进 gitignore 的 bench/corpus/（gen-corpus 只
+ * 覆盖自己 manifest 里的形状，不清场）。基线随载体更换于同日现测重钉，见 verify-perf HOT_BASELINE。
+ */
+const PAGED = `${CORPUS}/paged-skeleton.md`;
+{
+  const parts: string[] = ["# 手册\n"];
+  for (let i = 0; i < 2500; i++) parts.push(`## 节${i}\n\n第 ${i} 节的正文。\n`);
+  writeFileSync(PAGED, parts.join("\n"), "utf8");
+}
+const coldPaged = await handleOutline({ path: PAGED }, rt);
+/** 翻页腿取点：上一窗的真实边界（裁定 22⑤：游标就是行号），写死条数会随载体失真 */
+const pagedFromLine = (coldPaged.payload as { structure: { next_outline_from_line: number | null } }).structure
+  .next_outline_from_line;
+// 「这条腿确实在翻页」的断言：游标为 null 说明载体一窗装完（载体或双闸口径变了），
+// 继续测只会再造一条空转腿——宁可起跑即报错，不要恒绿的假哨兵
+if (pagedFromLine === null)
+  throw new Error("翻页腿取点无效：多窗载体首窗未截断（next_outline_from_line 为 null），稳态守卫无从比对");
 
 const bench = new Bench({ time: 500, warmupTime: 100 });
 
@@ -63,10 +81,7 @@ bench
     await handleOutline({ path: STRUCTURED }, rt);
   })
   .add("outline_paged_hot", async () => {
-    await handleOutline(
-      { path: STRUCTURED, outline_from_line: pagedFromLine, doc_version: coldOutline.doc_version! },
-      rt,
-    );
+    await handleOutline({ path: PAGED, outline_from_line: pagedFromLine, doc_version: coldPaged.doc_version! }, rt);
   })
   .add("outline_degraded_hot", async () => {
     await handleOutline({ path: PROSE }, rt);

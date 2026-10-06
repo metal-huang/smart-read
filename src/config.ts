@@ -33,6 +33,8 @@ export const CONFIG = {
    * 对表依据是"单次工具结果进上下文约 1 万 token"，两家独立实现都用 4 字节 ≈ 1 token 折算
    * ⇒ 1 万 token ≈ 40 KB。选字节而不选 token 是因为字节精确可数，token 只能估——
    * 这正是本裁定要绕开的"载体换了、同一把尺子低估 1.8 倍"的病根。
+   * 与 searchResponseMaxBytes 同值同源、有意并存为两个常量（两条独立预算，分开调互不牵连）；
+   * 今天的等值关系由 tests/unit/config.test.ts 钉住。
    */
   outlineWindowMaxBytes: 40_960,
   /**
@@ -85,6 +87,8 @@ export const CONFIG = {
   /**
    * search 字节闸（批 B 裁定 2 紧凑配套②）：**整次响应**的字节数上限，与大纲主闸同尺
    * （40 KB ≈ 1 万 token 对表，推导见 outlineWindowMaxBytes 注释）。与条数闸先到先停。
+   * 与 outlineWindowMaxBytes 同值但**有意并存为两个常量**：大纲窗与 search 响应是两条独立预算，
+   * 将来要分开调时互不受牵连；今天的等值关系由 tests/unit/config.test.ts 钉住。
    */
   searchResponseMaxBytes: 40_960,
   /**
