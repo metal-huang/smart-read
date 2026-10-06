@@ -80,9 +80,21 @@ function timeLimit(base: number): { limit: number; floorNote: string } {
  *   --deterministic 只跑确定性断言——给 pre-commit 用。这类判定逐次全等，不会因为机器忙而误红；
  *   --runs=N        自定义轮数，默认全档 3 轮、确定性档 2 轮（2 轮是"轮间极差"探针的最低轮数）。
  * 耗时与稳态两条腿**不进钩子**：它们现在落在 1~2ms，与别的检查抢 CPU 就会被自己的噪声判红。
+ *
+ * RUNS 下限硬校验（2026-10-07，台账 runs=1 条，方案 a 拒绝）：显式传 --runs=1/0/负数/非数字时
+ * 每个指标只剩 ≤1 个样本，轮间极差恒 0，"逐字全等"哨兵永不触发却照样打印全绿——与缺语料
+ * 同罪，硬报错而非静默放行。默认值（2/3）天然合法，不受此拦。
  */
 const DETERMINISTIC_ONLY = process.argv.includes("--deterministic");
-const RUNS = Number(process.argv.find((a) => a.startsWith("--runs="))?.split("=")[1] ?? (DETERMINISTIC_ONLY ? 2 : 3));
+const RUNS_ARG = process.argv.find((a) => a.startsWith("--runs="))?.split("=")[1];
+const RUNS = Number(RUNS_ARG ?? (DETERMINISTIC_ONLY ? 2 : 3));
+if (!Number.isInteger(RUNS) || RUNS < 2) {
+  console.error(
+    `--runs=${RUNS_ARG} 无效：轮间极差探针至少需要 2 轮——单轮时每个指标只有 1 个样本，极差恒 0，` +
+      `确定性哨兵形同关闭。请传 ≥2 的整数，或不传走默认值（确定性档 2 / 全档 3）。`,
+  );
+  process.exit(1);
+}
 
 /**
  * 稳态腿（裁定 18 的第二条腿，`bench/measure-hot.ts` 用 tinybench 原生 API 出数）。
