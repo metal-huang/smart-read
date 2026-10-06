@@ -14,7 +14,7 @@ import { createSmartReadServer } from "../../src/server.js";
 import { Runtime } from "../../src/runtime.js";
 import { estimateTokens } from "../../src/tokenEstimator.js";
 import { CONFIG } from "../../src/config.js";
-import { outlineEntries, outlineWire } from "../helpers/csv.js";
+import { outlineEntries, outlineWire } from "../../tools/csv.js";
 import { forwardSlash } from "../helpers/paths.js";
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));

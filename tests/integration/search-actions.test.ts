@@ -14,7 +14,7 @@ import type { Envelope, OutlineEntry, ToolName } from "../../src/types.js";
 import { createSmartReadServer } from "../../src/server.js";
 import { Runtime } from "../../src/runtime.js";
 import { setMetricsSink, type RequestMetric } from "../../src/metrics.js";
-import { outlineEntries } from "../helpers/csv.js";
+import { outlineEntries } from "../../tools/csv.js";
 import { forwardSlash } from "../helpers/paths.js";
 
 /** 独占子目录：afterAll 整棵删 TMP，不能连带清走平级套件的临时目录 */

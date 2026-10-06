@@ -12,7 +12,7 @@ import { resolve } from "node:path";
 import { Bench } from "tinybench";
 import { handleOutline, handleSection } from "../src/router.js";
 import { Runtime } from "../src/runtime.js";
-import { outlineEntries } from "../tests/helpers/csv.js";
+import { outlineEntries } from "../tools/csv.js";
 import type { Envelope } from "../src/types.js";
 
 const CORPUS = resolve("bench/corpus");

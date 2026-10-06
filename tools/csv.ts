@@ -1,12 +1,12 @@
 /**
- * 测试侧的两种读取器。
+ * 开发侧共享的两种读取器（tests 与 bench 两个消费方；原 `tests/helpers/csv.ts`，2026-10-06 按 G22 回写搬到中立位置）。
  * 一、RFC 4180 读取器：产品端只写行式不读行式（大纲读的是 Markdown 目录），
  * 但行式负载的转义必须由"消费方视角"验证一遍——这里就是那个消费方（`src/rowTable.ts` 的读者）。
  * 二、目录行读取器（裁定 20）：把 `structure.outline` 的 Markdown 行还原成条目对象，
  * 让断言不必关心尾注语法。注意**还原是有损的**：`section_id` 不出网，规模是缩写值（`2.6k` 还原成 2600）；
  * 开态（裁定 21）下叶子节的正文首行与它的行号随 `- ` 追加行出网，读者把它归回上一条。
  */
-import type { OutlineEntry } from "../../src/types.js";
+import type { OutlineEntry } from "../src/types.js";
 
 export function parseCsv(text: string): string[][] {
   const rows: string[][] = [];
@@ -46,7 +46,7 @@ export function parseCsv(text: string): string[][] {
  * tags 字符类取 `[^\]]`：词表出自 tokenizer（`[a-z0-9_]` 与 CJK），不可能含 `]`，
  * 这道收紧同时挡住了"tags 段贪吃标题里的 `{...} [...]`"那类歧义。
  * 已知反例（2026-09-26 审查记档）：标题里同时有"伪装尾注 + 未闭合的 `[`"且条目真带 tags 时
- * （如标题 `## P {1-2 0 3} [x`），非贪婪 title 会提前收口、tags 段吞过真尾注——只影响本测试读取器
+ * （如标题 `## P {1-2 0 3} [x`），非贪婪 title 会提前收口、tags 段吞过真尾注——只影响本读取器
  * （生产端从不回读大纲行），遇到请改标题，不为它加语法。 */
 const OUTLINE_LINE =
   /^(?<title>.*?) \{(?<start>\d+)-(?<end>\d+) (?<children>\d+) (?<scale>[\d.]+k?)\}(?: \[(?<tags>[^\]]*)\])?$/;

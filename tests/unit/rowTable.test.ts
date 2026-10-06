@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { escapeCsvField, renderRowTable, type RowColumn, type RowValue } from "../../src/rowTable.js";
 import { CONFIG } from "../../src/config.js";
-import { parseCsv } from "../helpers/csv.js";
+import { parseCsv } from "../../tools/csv.js";
 
 interface Item {
   name: string;

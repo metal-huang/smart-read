@@ -13,7 +13,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { fileURLToPath } from "node:url";
 import type { Envelope, ToolName } from "../../src/types.js";
 import { createSmartReadServer, SERVER_INFO } from "../../src/server.js";
-import { outlineEntries } from "../helpers/csv.js";
+import { outlineEntries } from "../../tools/csv.js";
 import { forwardSlash } from "../helpers/paths.js";
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));

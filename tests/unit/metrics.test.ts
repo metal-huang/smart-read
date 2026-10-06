@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { handleOutline, handleSection } from "../../src/router.js";
 import { setMetricsSink, type RequestMetric } from "../../src/metrics.js";
 import { Runtime } from "../../src/runtime.js";
-import { outlineEntries } from "../helpers/csv.js";
+import { outlineEntries } from "../../tools/csv.js";
 
 const STRUCTURED = fileURLToPath(new URL("../fixtures/structured-3-levels.md", import.meta.url));
 const NOOP = { record: () => {} };

@@ -26,7 +26,7 @@ import { Runtime } from "../src/runtime.js";
 import { CONFIG } from "../src/config.js";
 import type { Envelope, OutlineEntry } from "../src/types.js";
 // 度量台与测试共用同一个"消费方视角"读取器：大纲读 Markdown 目录行，行式那套由 rowTable 的单测自证
-import { outlineEntries, outlineWire } from "../tests/helpers/csv.js";
+import { outlineEntries, outlineWire } from "../tools/csv.js";
 
 const CORPUS = fileURLToPath(new URL("./corpus/", import.meta.url));
 const SELF = fileURLToPath(import.meta.url);

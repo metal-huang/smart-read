@@ -11,7 +11,7 @@ import sonarjs from "eslint-plugin-sonarjs";
 import tseslint from "typescript-eslint";
 import smartRead from "./gate/eslint-rules/index.mjs";
 
-const ALL_TS = ["src/**/*.ts", "tests/**/*.ts", "bench/**/*.ts"];
+const ALL_TS = ["src/**/*.ts", "tests/**/*.ts", "bench/**/*.ts", "tools/**/*.ts"];
 
 export default tseslint.config(
   {

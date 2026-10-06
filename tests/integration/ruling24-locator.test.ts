@@ -15,7 +15,7 @@ import type { Envelope, OutlineEntry, ToolName } from "../../src/types.js";
 import { createSmartReadServer } from "../../src/server.js";
 import { Runtime } from "../../src/runtime.js";
 import { CONFIG } from "../../src/config.js";
-import { outlineEntries } from "../helpers/csv.js";
+import { outlineEntries } from "../../tools/csv.js";
 import { forwardSlash } from "../helpers/paths.js";
 
 const TMP = fileURLToPath(new URL("../.tmp/ruling24/", import.meta.url));

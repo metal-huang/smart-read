@@ -14,7 +14,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Envelope, ToolName } from "../../src/types.js";
 import { createSmartReadServer } from "../../src/server.js";
 import { Runtime } from "../../src/runtime.js";
-import { outlineEntries } from "../helpers/csv.js";
+import { outlineEntries } from "../../tools/csv.js";
 
 const TMP = fileURLToPath(new URL("../.tmp/r30/", import.meta.url));
 const SIMPLE_DOC = join(TMP, "simple.md");

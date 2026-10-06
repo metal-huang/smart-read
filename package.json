@@ -21,7 +21,7 @@
     "test": "vitest run",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "format": "prettier --write src tests bench gate *.mjs",
+    "format": "prettier --write src tests bench tools gate *.mjs",
     "bench:gen": "tsx bench/gen-corpus.ts",
     "bench:perf": "tsx bench/measure-perf.ts",
     "bench:hot": "tsx bench/measure-hot.ts",

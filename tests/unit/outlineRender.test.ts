@@ -11,7 +11,7 @@ import { indexSections } from "../../src/pipeline/sectionIndexer.js";
 import { outlineLine, paginateOutline, renderOutline, renderOutlineLines } from "../../src/pipeline/outlineRender.js";
 import { estimateTokens } from "../../src/tokenEstimator.js";
 import { CONFIG } from "../../src/config.js";
-import { outlineEntries } from "../helpers/csv.js";
+import { outlineEntries } from "../../tools/csv.js";
 import type { StructureScore } from "../../src/types.js";
 
 /** 每节都带足够正文：全文 token 撑得住大纲成本比，档位稳在 tree，折叠与翻页才是本用例的变量 */
