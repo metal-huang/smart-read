@@ -42,9 +42,9 @@ SmartRead MCP：面向 Agent 的结构感知渐进式文档阅读 MCP Server（�
 
 ## 4. 工作流约定
 
-- **验证命令（三档，2026-09-24 起；原"三门禁"已被钩子取代）**：`npm run check` 是默认档——脏区守护、依赖白名单、lint 对基线、重复代码对基线、定向格式、类型检查、全量测试（以上并行）+ 性能守卫确定性腿（独占串行）；`check:fast` 只跑秒级档（CORE 组 + 定向格式）；`check:full` 再加构建、knip 与完整性能守卫。**提交前不必手跑**：`.husky/pre-commit` 跑的就是默认档（2026-09-24 门禁批 4 首次实弹已验证会拦）。
+- **验证命令（三档，2026-09-24 起；原"三门禁"已被钩子取代）**：`npm run check` 是默认档——脏区守护、依赖白名单、lint 对基线、重复代码对基线、fixture 哈希钉死（2026-10-06 新增）、定向格式、类型检查、全量测试（以上并行）+ 性能守卫确定性腿（独占串行）；`check:fast` 只跑秒级档（CORE 组 + 定向格式）；`check:full` 再加构建、knip 与完整性能守卫。**提交前不必手跑**：`.husky/pre-commit` 跑的就是默认档（2026-09-24 门禁批 4 首次实弹已验证会拦）。
 - **钩子四层与禁改项**：`pre-commit`（并行检查）、`commit-msg`（`type(scope): 中文描述`、≤72 字、禁句号结尾，规则在 `gate/commit-msg.mjs`）、`post-commit` / `post-checkout`（原转调 `.git/hooks` 下的 Qoder AI 统计埋点；**2026-10-05 定性：该埋点机制已被 Qoder 产品端废弃**——`.git/hooks` 下两个埋点体 2026-10-04 被 Qoder 自身清成 shebang 空壳，当前版本 QoderWork 主程序已无钩子注入代码，统计改走网络上报。两份转调保留无害（空调用、`|| true` 不挡路），但不再守护任何东西，删留皆可）。棘轮基线在 `gate/lint_baseline.json` / `gate/dup_baseline.json`（自描述，含工具版本）；收紧用 `npm run ratchet:tighten`（只向下），换 ESLint 大版本须 `ratchet:init` 重建。
-- **条件门禁：性能守卫**：改动 `src/config.ts` 的预算/阈值常量、`src/pipeline/` 的呈现逻辑，或 `bench/` 下任何文件时，另跑 `npm run check:perf` 并全绿。阈值真源在 `bench/verify-perf.ts`，缺语料或语料 `scale≠1` 一律硬报错（静默跳过等于守卫不存在）。**钩子里跑的是确定性腿**（`npm run check:guard`，2 轮约 5 秒，且只在暂存文件触及上述路径时跑）；耗时与稳态两条腿只在 `check:full` 跑，并且是全档里唯一的串行项——耗时判定与别的检查抢 CPU 会被自己的噪声判红（实测）。
+- **条件门禁：性能守卫**：改动度量台 import 图覆盖的 src 模块（触发名单由 `gate/check.mjs` 从 `bench/*.ts` 的 `../src/…` import 反推 + src 内传递闭包，2026-10-06 起不再手写名单）或 `bench/` 下任何文件时，另跑 `npm run check:perf` 并全绿。阈值真源在 `bench/verify-perf.ts`，缺语料或语料 `scale≠1` 一律硬报错（静默跳过等于守卫不存在）。**钩子里跑的是确定性腿**（`npm run check:guard`，2 轮约 5 秒，且只在暂存文件触及上述路径时跑）；耗时与稳态两条腿只在 `check:full` 跑，并且是全档里唯一的串行项——耗时判定与别的检查抢 CPU 会被自己的噪声判红（实测）。
 - **提交纪律**：每完成一个可交付单元主动提交；具体 8 条见 §4.1（动手前看现场、只定向 add、禁裸 stash）。
 - **里程碑推进**：按 M1→M2→**M2.5**→M3→M4 推进。**当前任务来源是 [M2.5 设计 §11](docs/design/20260921_DESIGN_token经济与结构保真修订.md)（含 §10 裁定表，2026-09-21 全部拍板）**——PRD 第七部分只有 M1-M4 产品级里程碑，M2.5 的任务清单以其设计文档为准。每个里程碑收尾时：全量验证 → DESIGN/IMPL 同步 → 提交，IMPL 新开一篇按日期命名。
 - **降级路径不抛异常**：任何失败路径（文件不存在/二进制/解析失败）都要有自动化测试。

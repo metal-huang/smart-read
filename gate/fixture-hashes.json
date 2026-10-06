@@ -1,0 +1,17 @@
+{
+  "algorithm": "sha256",
+  "generated": "2026-10-06",
+  "update_flow": "合法更新流程：改 fixture → npm run fixtures:rehash → 清单与 fixture 同笔提交。只改 fixture 不更新清单会被本检查硬拦；清单是 .json，天然不进 G16 文档快速通道。",
+  "files": {
+    "tests/fixtures/astral-titles.md": "46278e299910c5a4242122b5ebf29dc27dae1a5bddb0347097ed98d5eec5fa22",
+    "tests/fixtures/binary-as-md.md": "4a9027f78503720a34aaf20f4da72738bf416499036d78794904411ad6128988",
+    "tests/fixtures/code-block-hash.md": "4b31b5dac66c77a9dfd5e51fdcd9b45d3f930e3947950a8a8e77dcd7cfa4a95f",
+    "tests/fixtures/duplicate-headings.md": "064cd1a122fb640b2eef264ce50da449d44d5331359a7303225fbee2c1381b16",
+    "tests/fixtures/empty.md": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "tests/fixtures/messy-rambling.md": "f967c956f5e41b7fa5611422f308b02b9d57243119605db8c616ef04f7f11945",
+    "tests/fixtures/no-heading-prose.md": "bffdbeaf092de8dc946834edeac149ecaf42bcb7b59b02d01a8ece826830268c",
+    "tests/fixtures/small-50-lines.md": "839317ea0db6c3b8b10f857a1139477a33b690eaecaadaabc0ca2869b63f3ec1",
+    "tests/fixtures/structured-3-levels.md": "7631f408fa54696891fa6b5fa312f39b218b4d7d976e93cb881e5104d8ee091f",
+    "tests/fixtures/title-fidelity.md": "ee7990bcd2afc9f6bc8438e9deaba524e9748cb4ec60a5b6ce7892867d0136b5"
+  }
+}

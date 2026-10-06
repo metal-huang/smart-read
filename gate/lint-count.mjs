@@ -11,7 +11,10 @@ const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const BASELINE = `${ROOT}gate/lint_baseline.json`;
 
 /**
- * 豁免审计：红线规则的 disable 注释必须带 " -- 理由"，否则视同随手绕过（G13/G30④）。
+ * 豁免审计：src 里的任何 `eslint-disable` 注释都必须**点名规则**且带 " -- 理由"（G13/G30④；
+ * 2026-10-06 收紧，门禁假绿面 §一-3）。此前只匹配含 smart-read/ 的注释——文件顶一行
+ * `/* eslint-disable *\/`（不带规则名）不在视野内，而它会把三条红线在该文件整体关掉；
+ * `reportUnusedDisableDirectives` 只在文件本来零问题时才咬它，有任一告警它就成"已使用"。
  * 取名必须关 core.quotePath（同 check.mjs listStaged，IMPL 总账 §3.7）：git 默认把非 ASCII
  * 路径转义成 "\346…"，那种名字既读不到文件也让整条审计崩掉。引号开头项出现即硬报错，
  * 不静默跳过——静默跳过的守卫等于没有守卫。
@@ -32,9 +35,15 @@ function auditDisableComments() {
     readFileSync(`${ROOT}${rel}`, "utf8")
       .split("\n")
       .forEach((line, i) => {
-        const m = line.match(/eslint-disable(?:-next-line|-line)?[^\n]*smart-read\/[^\n]*/);
+        const m = line.match(/eslint-disable(?:-next-line|-line)?\b([^\n]*)/);
         if (!m) return;
-        if (!/--\s*\S/.test(m[0])) bad.push(`${rel}:${i + 1}  ${line.trim()}`);
+        const rest = (m[1] ?? "").replace(/\*\/\s*$/, ""); // 剥块注释收尾的星号斜杠
+        const rulesPart = rest.split("--")[0].trim();
+        if (!rulesPart) {
+          bad.push(`${rel}:${i + 1}  未点名规则的 blanket disable  ${line.trim()}`);
+          return;
+        }
+        if (!/--\s*\S/.test(rest)) bad.push(`${rel}:${i + 1}  豁免未写理由  ${line.trim()}`);
       });
   }
   return bad;
@@ -82,9 +91,9 @@ function run() {
   const failures = [];
   if (errors) failures.push(`error ${errors} 条（含红线规则，一律拦提交）`);
   if (warnings > max) failures.push(`warn ${warnings} 条 > 基线上限 ${max} 条`);
-  if (missingReason.length) failures.push(`红线豁免未写理由 ${missingReason.length} 处`);
+  if (missingReason.length) failures.push(`disable 注释不合规（未点名规则或未写理由）${missingReason.length} 处`);
 
-  for (const line of missingReason) console.error(`  · 缺理由：${line}`);
+  for (const line of missingReason) console.error(`  · 不合规：${line}`);
   console.log(`lint：error ${errors}｜warn ${warnings}（上限 ${max}）`);
   if (failures.length) {
     console.error(`lint 检查失败：\n  - ${failures.join("\n  - ")}`);

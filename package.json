@@ -27,6 +27,7 @@
     "bench:hot": "tsx bench/measure-hot.ts",
     "check:perf": "tsx bench/verify-perf.ts",
     "check:guard": "tsx bench/verify-perf.ts --deterministic",
+    "fixtures:rehash": "node gate/fixture-hashes.mjs --write",
     "analyze:metrics": "tsx bench/analyze-metrics.ts",
     "check:fast": "node gate/check.mjs --fast",
     "check": "node gate/check.mjs",
