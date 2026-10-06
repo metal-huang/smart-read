@@ -5,7 +5,8 @@
  * 三条纪律（§8 H3 + 门禁方案 G20/G25 同源）：
  * 1. **确定性指标锁死**：token 数、条目数、窗数、占比这类逐次全等的值按精确值/紧区间断言；
  * 2. **耗时分两条腿**：冷启动腿取 3 次中位数再乘 1.3（同一指标跨日波动可达 2.5 倍，54–135ms，
- *    单次测量的 1.3 倍会把机器噪声判成回归）；稳态腿乘 1.5 且信任 tinybench 的样本收敛，
+ *    单次测量的 1.3 倍会把机器噪声判成回归）；稳态腿判定线取 max(基线×1.5, 基线+噪声偏移)
+ *    （比例地板 (c′)，依据见 HOT_NOISE_OFFSET_MS 注释）且信任 tinybench 的样本收敛，
  *    但**额外判离散度**——rme 超 5% 就当本轮数不可信并报错，不拿噪声数去比对基线；
  * 3. **每语料独立子进程**：共用进程被前序用例的 JIT 预热污染，数字不可信（度量台头注同此）。
  *
@@ -62,29 +63,44 @@ const RUNS = Number(process.argv.find((a) => a.startsWith("--runs="))?.split("="
 
 /**
  * 稳态腿（裁定 18 的第二条腿，`bench/measure-hot.ts` 用 tinybench 原生 API 出数）。
- * 基线 = 2026-09-24 实测 mean 向上取整（后加的 `section_heading_hot` 一条是 2026-09-26 的数，见行内注释）；
- * 判定给 ×1.5——比冷启动腿的 1.3 宽，
- * 因为这条测的是 0.1ms 量级、更容易被邻居进程与 GC 撞到。
+ * 基线的日期逐条见行内注释（不止一批：09-24 首钉、09-26 标题腿、10-06 设计漂移重钉）；
+ * 判定线 = max(基线×1.5, 基线+HOT_NOISE_OFFSET_MS)：×1.5 比冷启动腿的 1.3 宽，
+ * 因为这条测的是 0.1ms 量级、更容易被邻居进程与 GC 撞到；偏移项是比例地板，
+ * 只在基线低于 0.1ms 的腿上接管，取代 2026-10-05 被判"过火"的绝对地板 0.5ms。
  * `HOT_RME_CEILING_PCT` 不是性能判定而是**测量有效性**判定：样本离散度超 5% 说明这台机器
  * 当时的数不可信，判红并说明原因，好过拿一个噪声数去比对基线。
  */
 const HOT_BASELINE: Record<string, number> = {
-  // 2026-09-24 裁定 22 落地后重标（当日实测 mean 向上取整）：两条 outline 腿各涨约五成——
+  // 2026-10-06 重钉（除标题腿外五条）：09-24 那批钉在 search 接线（d3add3a，09-26：tags 上大
+  // 纲行、索引随解析建）与面包屑把手（7a26608，09-27）落地**之前**，属设计漂移而非实现退化——
+  // 对照证据：标题腿 09-26 才钉（0.194ms），同日环境今日复测 0.167~0.194ms 仍吻合，机器可比。
+  // 当日实测（本机 9 连跑，安静段 3 跑 CPU 4~8% 取数，mean 向上取整；干扰段 6 跑 CPU ~20% 仅作噪声采样）：
+  //   struct 0.425~0.450 / paged 0.415~0.435 / degraded 0.143~0.165 / full 0.101~0.112 / chunk 0.201~0.254
+  // 上一档 2026-09-24 裁定 22 落地后重标（当日实测 mean 向上取整）：两条 outline 腿各涨约五成——
   // 字节主闸之下首窗从 137 条涨到 240 条（整份骨架一趟给完），装配量随之变大，不是变慢。
-  // 上一档（裁定 23 摘编码器，同日）：section 两条腿掉了一个数量级——截断二分原先每挪一步
+  // 再上一档（裁定 23 摘编码器，同日）：section 两条腿掉了一个数量级——截断二分原先每挪一步
   // 重跑一次全文 BPE，现在只走折算；取点方式也同步改成"候选里取中位"，不再写死 token 区间。
-  outline_structured_hot: 0.35,
-  outline_paged_hot: 0.34,
-  outline_degraded_hot: 0.11,
-  section_full_hot: 0.07,
-  // 裁定 24 的标题腿（2026-09-26 实测 mean 0.194ms，±1.37%，2584 样本）：`heading` 要把全量
-  // 节点各归一一次形态再比对，是 O(节数) 的——这条腿守住它，别再靠"读起来应该不慢"过日
+  outline_structured_hot: 0.45,
+  outline_paged_hot: 0.44,
+  outline_degraded_hot: 0.17,
+  section_full_hot: 0.12,
+  // 裁定 24 的标题腿（2026-09-26 实测 mean 0.194ms，±1.37%，2584 样本；2026-10-06 复测仍吻合，不
+  // 重钉）：`heading` 要把全量节点各归一一次形态再比对，是 O(节数) 的——这条腿守住它，别再靠
+  // "读起来应该不慢"过日
   section_heading_hot: 0.2,
-  section_chunk_hot: 0.1,
+  section_chunk_hot: 0.26,
 };
 const HOT_BUFFER = 1.5;
-/** 同 TIME_FLOOR_MS：这些均值已在 0.1ms 量级，留 0.5ms 底以免噪声判红 */
-const HOT_FLOOR_MS = 0.5;
+/**
+ * 噪声偏移（2026-10-06 校准，替代被产品主人判"过火"的绝对地板 HOT_FLOOR_MS=0.5——它把四条腿
+ * 的判定线一律顶成 0.5ms，5~7 倍退化都不报，哨兵被关掉）。判定线形态 (c′)：max(base×HOT_BUFFER,
+ * base+HOT_NOISE_OFFSET_MS)——比例项守大步退化，偏移项只在 base<0.1ms 的未来腿上接管。
+ * 取值依据：当日 9 连跑中，安静段（CPU 4~8%）各腿轮间 mean 极差 0.011~0.044ms（rme 有效、
+ * 即未触 5% 质检闸的样本）；取 0.05 覆盖该漂移上限。干扰段（CPU ~20%）极差达 0.083ms、
+ * rme 间歇超 5%——那类噪声归 HOT_RME_CEILING_PCT 有效性质检管（判"本轮数不可信"），
+ * 不许由本偏移吸收，否则等于把"机器忙"也算进性能预算，哨兵再次变哑。
+ */
+const HOT_NOISE_OFFSET_MS = 0.05;
 const HOT_RME_CEILING_PCT = 5;
 
 interface Check {
@@ -195,11 +211,12 @@ function checkHot(): { rows: string[]; failures: string[] } {
       failures.push(`${id}：稳态腿未输出该任务（脚本或任务名被改）`);
       continue;
     }
-    const limit = Math.max(base * HOT_BUFFER, HOT_FLOOR_MS);
+    const limit = Math.max(base * HOT_BUFFER, base + HOT_NOISE_OFFSET_MS);
     const noisy = got.rme_pct > HOT_RME_CEILING_PCT;
     const over = got.mean_ms > limit;
+    const floored = limit > base * HOT_BUFFER;
     rows.push(
-      `  ${id.padEnd(24)} mean ${got.mean_ms.toFixed(3)}ms｜上限 ${limit.toFixed(2)}（基线 ×${HOT_BUFFER}）｜rme ±${got.rme_pct}%${over ? "  ✗" : noisy ? "  ⚠" : ""}`,
+      `  ${id.padEnd(24)} mean ${got.mean_ms.toFixed(3)}ms｜上限 ${limit.toFixed(2)}（基线 ×${HOT_BUFFER}${floored ? `，噪声底 +${HOT_NOISE_OFFSET_MS}ms 接管` : ""}）｜rme ±${got.rme_pct}%${over ? "  ✗" : noisy ? "  ⚠" : ""}`,
     );
     if (noisy)
       failures.push(`${id}：样本离散度 ±${got.rme_pct}% 超 ${HOT_RME_CEILING_PCT}% ⇒ 本轮数不可信，先看机器在忙什么`);
