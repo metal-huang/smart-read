@@ -4,6 +4,8 @@
  * 这两个函数原先长在 accessPolicy.ts 里只服务白名单；文档身份（doc_version、解析缓存键、
  * 漂移比对）此前算的是路径字符串，Windows 大小写变体让同一文件算出两个编号（假漂移/真漂移漏报），
  * 故提到这里共享：白名单与文档身份用同一把尺子，checkPath 的行为一字不动。
+ * 2026-10-06 复审修订：热路径身份改走 stat 的 dev+ino（identityFromStat，零增量系统调用），
+ * realpath 形态只在 ino 报不出的卷上作退化档保留。
  */
 import { realpathSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
@@ -40,4 +42,17 @@ export function matchKey(p: string): string {
  */
 export function identityKey(p: string): string {
   return matchKey(canonicalize(p));
+}
+
+/**
+ * 热路径身份（2026-10-06 对抗审查 P0-1）：stat 的 dev+ino 本身就是物理身份——NTFS 文件索引号
+ * 随文件不随路径（改名不变；大小写/斜杠变体是同一文件，符号链接由 stat 跟随到目标，天然同号），
+ * 而 stat 在每请求的版本材料里本来就付（router.loadDocByPath），identityKey 的 realpathSync
+ * （本机实测 ≈0.03ms/次，2026-10-06）是纯增量开销——f1154d9 把它加进每请求后六条稳态腿一致
+ * 抬高 0.05~0.1ms。ino 为 0 的卷（exFAT、部分网络盘报不出文件索引）退化回 identityKey：宁可慢，不可错。
+ * 失败方向写明白：文件删除重建恰好复用 ino 且 mtime+size 全同 ⇒ 版本戳相同 ⇒ 可能喂旧缓存——
+ * 这与 2026-10-02 前按路径字符串算身份的暴露面相同，且 mtime 恰整秒的分层戳走全文内容哈希兜底。
+ */
+export function identityFromStat(absPath: string, st: { dev: bigint; ino: bigint }): string {
+  return st.ino === 0n ? identityKey(absPath) : `ino:${st.dev.toString(36)}:${st.ino.toString(36)}`;
 }

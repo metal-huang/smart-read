@@ -177,8 +177,9 @@ export interface ParsedDoc {
   docVersion: string;
   absPath: string;
   /**
-   * 文档身份键（2026-10-02 裁定：同一物理文件身份只有一个）= identityKey(absPath)：
-   * 符号链接拆掉 + Windows 小写归一。doc_version、解析缓存键、漂移/改动比对一律用它；
+   * 文档身份键（2026-10-02 裁定：同一物理文件身份只有一个）= identityFromStat(absPath, stat)：
+   * stat 的 dev+ino 即物理身份（ino 报不出的卷退化回规范化路径键 identityKey，2026-10-06 复审修订）。
+   * doc_version、解析缓存键、漂移/改动比对一律用它；
    * absPath 保留调用方给的形态，只服务展示（file_meta.path、hint、清单）。
    */
   docKey: string;

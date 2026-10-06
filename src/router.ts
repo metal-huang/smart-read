@@ -27,7 +27,7 @@ import {
   type EnvelopeInput,
 } from "./envelope.js";
 import { cwdAnchor, type PathAnchor } from "./roots.js";
-import { identityKey } from "./pathIdentity.js";
+import { identityFromStat } from "./pathIdentity.js";
 import { type Runtime } from "./runtime.js";
 import { makeDocVersion, parseCacheKey, parsedWeight } from "./session/parseCache.js";
 import { parseStructure } from "./pipeline/structureParser.js";
@@ -272,8 +272,10 @@ async function loadDocByPath(
   }
 
   // 2026-10-02 裁定：文档身份一律走规范化路径键（符号链接拆掉 + Windows 小写归一）——
-  // 同一物理文件的变体拼法共享同一 doc_version、同一缓存条目、同一漂移比对基准
-  const docKey = identityKey(absPath);
+  // 同一物理文件的变体拼法共享同一 doc_version、同一缓存条目、同一漂移比对基准。
+  // 2026-10-06 复审修订（P0-1）：热路径改取 stat 的 dev+ino（零增量系统调用，见 pathIdentity），
+  // realpath 形态降为 ino 报不出时的退化档
+  const docKey = identityFromStat(absPath, statResult);
   // 分层戳（2026-10-02 裁定 30）：mtime 恰整秒 ⇒ 粗粒度文件系统（FAT32 两秒一跳、1 秒网络盘）
   // 存不出带小数的时间戳 ⇒ 精度不可信 ⇒ 版本材料升级为全文内容哈希——漏检方向不存在（能存小数的盘
   // 不会把写入时刻恰好压成整秒），代价是这类文件每次校验都要读全文+哈希（≤2MiB 几毫秒）；

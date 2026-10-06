@@ -11,7 +11,8 @@ import type { CacheStats, ParsedDoc } from "../types.js";
 
 /**
  * doc_version = sha256(docKey + 版本材料) 前 12 位（PRD §4.2，2026-10-02 裁定 30 的 CAS 版本戳）。
- * docKey 是规范化路径键（pathIdentity.identityKey），同一物理文件的变体拼法算出同一戳；
+ * docKey 是物理身份键（pathIdentity.identityFromStat：stat 的 dev+ino，ino 缺失时退化回规范化
+ * 路径键 identityKey，2026-10-06 复审修订），同一物理文件的变体拼法算出同一戳；
  * 版本材料分层（同日裁定）：mtimeNs 恰整秒 ⇒ 精度不可信 ⇒ 材料用全文内容哈希，否则用 mtimeNs+size。
  */
 export function makeDocVersion(docKey: string, material: string): string {

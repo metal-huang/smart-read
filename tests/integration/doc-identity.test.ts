@@ -4,9 +4,12 @@
  * 让同一文件得两个编号——假漂移（没改报"被改过"，§2.4 明禁的谎话）与真漂移漏报（改了零提示）。
  * 2026-10-02 裁定 31 会话层退役后，漂移信号唯一载体是 doc_version CAS 戳（裁定 30）：
  * 没改 ⇒ 变体拼法同戳；改了 ⇒ 戳变，旧戳下钻按不归因 notice 说破。
+ * 2026-10-06 复审修订（P0-1）：身份键材料从 realpath 规范化路径换成 stat 的 dev+ino
+ * （每请求的 stat 本来就付，realpathSync 是纯增量开销），ino 报不出的卷退化回原形态——
+ * 行为契约（变体同戳、改名同文件）不变，本文件用例全部照旧有效。
  */
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -14,7 +17,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Envelope, ToolName } from "../../src/types.js";
 import { createSmartReadServer } from "../../src/server.js";
 import { Runtime } from "../../src/runtime.js";
-import { identityKey } from "../../src/pathIdentity.js";
+import { identityFromStat, identityKey } from "../../src/pathIdentity.js";
 
 const TMP = fileURLToPath(new URL("../.tmp/docid/", import.meta.url));
 const DOC_LOWER = join(TMP, "case-doc.md");
@@ -135,5 +138,22 @@ describe("identityKey 纯函数", () => {
   });
   it.runIf(SYMLINK_OK)("符号链接与目标同键", () => {
     expect(identityKey(LINK)).toBe(identityKey(TARGET));
+  });
+});
+
+describe("identityFromStat（2026-10-06 复审修订：热路径身份走 stat dev+ino，零增量系统调用）", () => {
+  const statOf = (p: string) => statSync(p, { bigint: true });
+  it("同一文件的两个拼法 ⇒ 同一身份键（ino 路径）", () => {
+    expect(identityFromStat(DOC_LOWER, statOf(DOC_LOWER))).toBe(identityFromStat(DOC_LOWER, statOf(DOC_LOWER)));
+  });
+  it.runIf(process.platform === "win32")("win32 大小写变体同键（同一文件同一 ino）", () => {
+    expect(identityFromStat(DOC_UPPER, statOf(DOC_UPPER))).toBe(identityFromStat(DOC_LOWER, statOf(DOC_LOWER)));
+  });
+  it.runIf(SYMLINK_OK)("符号链接 stat 跟随到目标 ⇒ 与目标同键", () => {
+    expect(identityFromStat(LINK, statOf(LINK))).toBe(identityFromStat(TARGET, statOf(TARGET)));
+  });
+  it("ino 为 0 的卷退化回 identityKey（宁可慢，不可错）", () => {
+    const fake = { dev: 0n, ino: 0n };
+    expect(identityFromStat(DOC_LOWER, fake)).toBe(identityKey(DOC_LOWER));
   });
 });
