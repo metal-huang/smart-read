@@ -15,6 +15,7 @@ SmartRead MCP：面向 Agent 的结构感知渐进式文档阅读 MCP Server（�
 5. **截断必须可续读**：`truncated=true` 必带 `next_content_offset`；切点落在语义边界（段落 `\n\n`），硬切需码点对齐。
 6. **业务失败走 in-band 信封**（mode + mode_reason），永不向协议层抛业务异常；仅用法错误（zod strict 校验、按动作必填缺失）走 -32602。
 7. 禁止依赖清单见 [DESIGN §2](docs/design/20260914_DESIGN_M1骨架.md)；**新增运行时依赖（`dependencies`）须先在设计文档补裁定**——它们进发布包、直接受本条第 2 项零网络/零持久化红线约束。**开发依赖（`devDependencies`）不单独裁定，只在 DESIGN 的依赖登记表里登记**（2026-09-22 裁定：`files` 只发 `dist`+`README`，别人安装时 npm 不会带上 devDependencies，碰不到产品红线；逐条裁定会把裁定表变成噪声、稀释真正要紧的运行时裁定。唯一真实风险是供应链——开发依赖在开发机上有完整读写权限，但现有的 typescript/vitest 已是同等暴露）。门禁工具链的 10 个开发依赖登记见 [DESIGN 门禁体系 §6.1](docs/design/20260921_DESIGN_代码基线与门禁体系.md)。
+8. **代码目录分工（2026-10-06 补，G22 闭环时成文）**：`src/` 产品代码（进发布包、吃红线面）；`tests/` 测试；`bench/` 度量台与性能语料；`gate/` 门禁脚本；`tools/` = **跨面共享的开发助手代码**——判据：被两个及以上开发面（tests/bench/gate…）共用的纯开发期代码才进这里；它不进发布包（构建档只含 src）、不进 src 红线面，但同等吃类型检查与 lint（已登记 `tsconfig.typecheck.json` 与 eslint `ALL_TS`）。只服务单面的留在各自目录：度量专用进 `bench/`、门禁专用进 `gate/`、测试专用进 `tests/helpers/`。
 
 ## 3. 文档体系（分层规则）
 
