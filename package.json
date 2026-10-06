@@ -3,6 +3,14 @@
   "version": "0.1.0",
   "description": "Structure-aware progressive document reading MCP server",
   "license": "MIT",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "markdown",
+    "document-reading",
+    "llm-agent",
+    "token-budget"
+  ],
   "type": "module",
   "engines": {
     "node": ">=20"

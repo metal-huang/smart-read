@@ -389,6 +389,16 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
     expect((err as Error).message).toContain("query");
   });
 
+  it("query 上限按码位计：1000 个 astral 字符（2000 个 UTF-16 码元）放行、1001 个拒收（2026-10-06 台账 P2-8）", async () => {
+    const { client } = await setup();
+    const ok = await search(client, "😀".repeat(1000), { path: SEARCH_DOC });
+    expect(ok.mode_reason ?? "").not.toContain("-32602");
+    const err = await client
+      .callTool({ name: "smart_read_search", arguments: { query: "😀".repeat(1001), path: SEARCH_DOC } })
+      .catch((e: unknown) => e);
+    expect((err as { code?: number }).code).toBe(-32602);
+  });
+
   it("撞闸响应遥测只记一条且 truncated 如实（search 双记 + outline 恒 false 的存量缺口）", async () => {
     // 遥测 sink 按 Runtime 实例持有（2026-10-06 洞 2b）：注入 capture sink 即“开遥测”
     const records: RequestMetric[] = [];

@@ -20,6 +20,7 @@ const TMP = fileURLToPath(new URL("../.tmp/p4/", import.meta.url));
 const MAIN_DOC = `${TMP}main.md`;
 const PREAMBLE_DOC = `${TMP}preamble.md`;
 const CRLF_DOC = `${TMP}crlf.md`;
+const GIANT_DOC = `${TMP}giant.md`;
 
 // 行号布局（断言依赖，改动内容时同步数行）：
 //  1 # 大节 / 3 首段 / 5-6 第二段 / 8 第三段 / 10 ## 子节A / 13 ## 子节B
@@ -45,6 +46,11 @@ const PREAMBLE_BODY = ["名片第一段。", "", "散行第二段乙。", "", "#
 
 // 与 MAIN_BODY 逐字同内容、仅行尾换 \r\n（2026-10-06 P0-3：CRLF 段间隔 \r\n\r\n 曾永不命中）
 const CRLF_BODY = MAIN_BODY.replace(/\n/g, "\r\n");
+
+// 台账 P2-10：本节直接内容超一跳预算且 sfl 落进子节时，子节把手 hint 不得被续读 hint 挤掉。
+// 布局：1 # 巨节 / 3-121 共 60 段直接内容（超预算必截断）/ 123 ## 子节X / 124 子节X内容
+const GIANT_FILLER = "这是一段用于撑大篇幅的测试文本，包含足够多的中文常用字，以便触发单节 token 预算截断逻辑，编号";
+const GIANT_BODY = `# 巨节\n\n${Array.from({ length: 60 }, (_, i) => `${GIANT_FILLER}${i}。`).join("\n\n")}\n\n## 子节X\n子节X内容。\n`;
 
 async function setup() {
   // 默认给一个不存在的配置文件路径：用例绝不能受开发者本人的 ~/.smartread/config.json 影响
@@ -79,6 +85,7 @@ beforeAll(() => {
   writeFileSync(MAIN_DOC, MAIN_BODY, "utf8");
   writeFileSync(PREAMBLE_DOC, PREAMBLE_BODY, "utf8");
   writeFileSync(CRLF_DOC, CRLF_BODY, "utf8");
+  writeFileSync(GIANT_DOC, GIANT_BODY, "utf8");
 });
 
 afterAll(() => {
@@ -139,12 +146,36 @@ describe("P4：start_from_line 巨节中点入场（2026-10-04）", () => {
     // 未截头：本节从第 1 行完整给
     expect(contentOf(env).startsWith("# 大节")).toBe(true);
     expect(contentOf(env)).toContain("首段内容甲。");
-    expect(textOf(env)).toContain("落在子节《## 子节A》");
+    expect(textOf(env)).toContain("落在子节《子节A》");
     expect(textOf(env)).toContain("10-12");
     // hint 递子节A 的可抄把手（line=10, upto=12），且真的能调
     const hint = (env.next_actions_hint ?? []).find((h) => h.startsWith("smart_read_section(line=10,"));
     expect(hint).toBeDefined();
     expect(hint).toContain("upto=12");
+  });
+
+  it("落点行是空行：notice 明说「是空行，其后第 N 行起才是下一段」（2026-10-06 台账 P2-11 措辞）", async () => {
+    const { client } = await setup();
+    // 第 4 行是首段与第二段之间的空行：段首回退到其后第 5 行起的第二段
+    const env = await section(client, { line: 1, upto: 14, start_from_line: 4 });
+    expect(contentOf(env).startsWith("第二段乙行五。")).toBe(true);
+    expect(contentOf(env)).not.toContain("首段内容甲。");
+    expect(textOf(env)).toContain("是空行");
+    expect(textOf(env)).toContain("其后第 5 行起才是下一段");
+    expect(textOf(env)).toContain("节首至第 4 行未交付");
+  });
+
+  it("落进子节且本节同时截断：子节把手 hint 不被续读 hint 挤掉（2026-10-06 台账 P2-10）", async () => {
+    const { client } = await setup();
+    // 末尾换行使空行 125 被子节X 吸收：巨节 1-125、子节X 123-125
+    const env = await section(client, { path: GIANT_DOC, line: 1, upto: 125, start_from_line: 124 });
+    expect(env.mode).toBe("structured");
+    expect((env.payload as { truncated: boolean }).truncated).toBe(true);
+    expect(textOf(env)).toContain("落在子节《子节X》");
+    const hints = env.next_actions_hint ?? [];
+    // 续读 hint 与子节把手同时在（修复前 truncated 分支优先，notice 说的「用 hint」指空）
+    expect(hints.some((h) => h.startsWith("smart_read_section(line=1,") && h.includes("content_offset="))).toBe(true);
+    expect(hints.some((h) => h.startsWith("smart_read_section(line=123,") && h.includes("upto=125"))).toBe(true);
   });
 
   it("与 content_offset 同给：以 content_offset 为准，notice 声明 start_from_line 未生效", async () => {

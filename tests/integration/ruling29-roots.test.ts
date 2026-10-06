@@ -144,6 +144,12 @@ describe("裁定 29：客户端支持 roots", () => {
     expect(metaPath(e)).toBe(CWD_DOC);
     expect((e.notices ?? []).some((n) => n.includes(`相对路径已按服务端工作目录解析为 ${CWD_DOC}`))).toBe(true);
   });
+
+  it("`..` 段逃出声明根：归一化后落到根外存在的文件照常读——roots 是便利锚点不是安全边界（2026-10-06 台账 P2-4 钉死）", async () => {
+    const { client } = await setupWithRoots(() => [ROOT_A]);
+    const e = await outline(client, "../root-b/only-b.md");
+    expect(metaPath(e)).toBe(resolve(ROOT_B, "only-b.md"));
+  });
 });
 
 describe("裁定 29：客户端不支持 roots", () => {

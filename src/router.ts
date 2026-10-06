@@ -305,10 +305,12 @@ async function loadDocByPath(
   // realpath 形态降为 ino 报不出时的退化档
   const docKey = identityFromStat(absPath, statResult);
   // 分层戳（2026-10-02 裁定 30）：mtime 恰整秒 ⇒ 粗粒度文件系统（FAT32 两秒一跳、1 秒网络盘）
-  // 存不出带小数的时间戳 ⇒ 精度不可信 ⇒ 版本材料升级为全文内容哈希——漏检方向不存在（能存小数的盘
+  // 存不出带小数的时间戳 ⇒ 精度不可信 ⇒ 版本材料升级为全文内容哈希——整秒误判方向不存在（能存小数的盘
   // 不会把写入时刻恰好压成整秒），代价是这类文件每次校验都要读全文+哈希（≤2MiB 几毫秒）；
   // 带亚秒小数 ⇒ 材料用 mtimeNs+size，缓存命中时连文件都不读（旧行为保留）。doc_version 对调用方
   // 是不透明串，两种材料形态共存无妨；解析缓存键用同一份材料。
+  // 已知代价（2026-10-06 回改过度断言，台账 P2-1）：mtimeNs+size 材料下「时间戳还原 + 同尺寸」改写
+  // （utimesSync 还原 mtime 之类）会撞键漏检、零信号——M2.5 设计 §7.2 已登记为接受的已知代价
   let material: string;
   let bytes: Buffer | undefined;
   if (statResult.mtimeNs % 1_000_000_000n === 0n) {
@@ -945,7 +947,10 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
         if (offset > 0) {
           preambleOffset = offset;
           preambleNotices.push(
-            `start_from_line=${args.start_from_line} 落在第 ${paraLine} 行起的一段：从该段起点给，第 1-${paraLine - 1} 行未交付`,
+            paraLine > args.start_from_line
+              ? // 落点行是空行（段间隔）：段首回退到其后下一段的起点（2026-10-06 台账 P2-11 措辞）
+                `start_from_line=${args.start_from_line} 是空行（段间隔），其后第 ${paraLine} 行起才是下一段：从该段起点给，第 1-${paraLine - 1} 行未交付`
+              : `start_from_line=${args.start_from_line} 落在第 ${paraLine} 行起的一段：从该段起点给，第 1-${paraLine - 1} 行未交付`,
           );
         }
       }
@@ -1022,7 +1027,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
       }
       if (owner) {
         startNotices.push(
-          `start_from_line=${sfl} 落在子节《${owner.title}》（第 ${owner.lineRange[0]}-${owner.lineRange[1]} 行）而非本节直接内容——已从头给本节；要直读那一节用 hint`,
+          `start_from_line=${sfl} 落在子节《${nodeHeading(owner)}》（第 ${owner.lineRange[0]}-${owner.lineRange[1]} 行）而非本节直接内容——已从头给本节；要直读那一节用 hint`,
         );
         startHints = [sectionHint(p.absPath, owner.lineRange, 0, docVersion)];
       }
@@ -1037,7 +1042,10 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
       if (offset > 0) {
         effectiveOffset = offset;
         startNotices.push(
-          `start_from_line=${sfl} 落在第 ${paraLine} 行起的一段：从该段起点给，节首至第 ${paraLine - 1} 行未交付（截的是头侧）`,
+          paraLine > sfl
+            ? // 落点行是空行（段间隔）：段首回退到其后下一段的起点，行号账不变（2026-10-06 台账 P2-11 措辞）
+              `start_from_line=${sfl} 是空行（段间隔），其后第 ${paraLine} 行起才是下一段：从该段起点给，节首至第 ${paraLine - 1} 行未交付（截的是头侧）`
+            : `start_from_line=${sfl} 落在第 ${paraLine} 行起的一段：从该段起点给，节首至第 ${paraLine - 1} 行未交付（截的是头侧）`,
         );
       }
     }
@@ -1050,6 +1058,9 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
   if (payload.truncated && payload.next_content_offset !== null) {
     hints = [
       sectionOffsetHint(p.absPath, node.lineRange, payload.next_content_offset, docVersion),
+      // 台账 P2-10（2026-10-06）：sfl 落进子节且本节同时被截断时，notice 说「要直读那一节用 hint」，
+      // 子节把手不能因续读 hint 优先而指空
+      ...startHints,
       searchHint(p.absPath),
     ];
   } else if (startHints.length > 0) {

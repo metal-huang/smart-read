@@ -10,6 +10,7 @@ import { Protocol } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import { ErrorCode, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { handleOutline, handleSearch, handleSection } from "./router.js";
+import { CONFIG } from "./config.js";
 import { RootsAnchor } from "./roots.js";
 import { Runtime } from "./runtime.js";
 import type { OutlineArgs, SearchArgs, SectionArgs, ToolName } from "./types.js";
@@ -133,7 +134,11 @@ const TOOLS: Array<{
     description:
       "在文档内做结构感知搜索（对标 Grep 的定位工具）：关键词/自然语言均可，返回 grep 式命中清单——一行一条 `行号 方式: 原文`、按相关度降序，每条命中的所属节以锚点（`## 标题 {起-止}`）在节变化处标出；命中行号本身就是合法把手，配同一 path 抄给 smart_read_section(line=<命中行>) 即可下钻精读（首标题前的散行命中下钻时返回该区域整体原文）。想粗看命中前后语境用 context=N（前后各 N 行，上限 50）；context 不够看就转 smart_read_section 精读那一节。词法三层检索（BM25 + CJK bigram + 英文拼写编辑距离兜底；CJK 词不做模糊扩展，零命中即如实给空），零网络；同义改写召回由 v2 本地语义模型提供。搜索范围就是 path 指定的这一份文档，跨文档搜索 v1 不提供。响应回带 doc_version 版本戳：把它原样回传给 smart_read_section（那里必填）就是并发校验，对不上说明文件变了或戳拿错了。",
     properties: {
-      query: { type: "string", maxLength: 1000, description: "关键词或自然语言问题（最长 1000 字符）" },
+      query: {
+        type: "string",
+        maxLength: CONFIG.searchQueryMaxChars,
+        description: `关键词或自然语言问题（最长 ${CONFIG.searchQueryMaxChars} 字符，按 Unicode 码位计）`,
+      },
       path: {
         type: "string",
         description:
@@ -152,7 +157,14 @@ const TOOLS: Array<{
     required: ["query", "path"],
     argsSchema: z
       .object({
-        query: z.string().min(1, "query 不能为空").max(1000, "query 最长 1000 字符"),
+        query: z
+          .string()
+          .min(1, "query 不能为空")
+          // 上限按码位计（2026-10-06 台账 P2-8，与 config「码位上限」口径一致）：zod .max 数的是
+          // UTF-16 码元，astral 字符会被腰斩拒收；JSON Schema 的 maxLength 本就按码位定义
+          .refine((s) => [...s].length <= CONFIG.searchQueryMaxChars, {
+            message: `query 最长 ${CONFIG.searchQueryMaxChars} 字符（按码位计）`,
+          }),
         path: z.string().min(1, "path 不能为空"),
         limit: z.number().int().min(1, "limit 至少是 1").optional(),
         context: z.number().int().min(0, "context 不能为负").optional(),
