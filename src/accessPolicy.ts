@@ -21,6 +21,18 @@ function defaultConfigPath(): string {
 }
 
 /**
+ * 展开配置值里的波浪号（2026-10-06 产品主人拍板：只做展开，不做诊断面）：
+ * `~` 本身、`~/`、`~\`（Windows 风格）换成本机主目录后再走规范化；
+ * `~user`、`$HOME`、`%USERPROFILE%` 等其余写法原样保留——不做半个 shell，也不报错。
+ * 先例：官方 MCP filesystem 服务器的 expandHome。home 可注入，测试不依赖执行机家目录。
+ */
+export function expandHome(input: string, home: string = homedir()): string {
+  if (input === "~") return home;
+  if (input.startsWith("~/") || input.startsWith("~\\")) return join(home, input.slice(2));
+  return input;
+}
+
+/**
  * 目标路径的"真实身份"与大小写归一已挪到 ./pathIdentity.js（2026-10-02：文档身份与白名单共用同一把尺子），
  * 本文件的 checkPath 语义不变。
  */
@@ -95,8 +107,8 @@ export class AccessPolicy {
       if (!Array.isArray(dirs) || dirs.some((d) => typeof d !== "string" || d.trim().length === 0)) {
         return "allowedDirs 必须是字符串数组";
       }
-      // 空数组是"有意收紧到零目录"而不是"没配置"，保持字面语义
-      this.allowedDirs = (dirs as string[]).map((d) => canonicalize(d));
+      // 空数组是"有意收紧到零目录"而不是"没配置"，保持字面语义；`~` 先展开成本机主目录再规范化
+      this.allowedDirs = (dirs as string[]).map((d) => canonicalize(expandHome(d)));
     }
     if ("maxFileSizeBytes" in obj) {
       const limit = obj.maxFileSizeBytes;

@@ -2,16 +2,18 @@
  * 访问边界单测（设计 M2.5 §7.3 G2/G3 + 裁定 5）：配置文件载体、安全项 fail-closed /
  * 便利项回退、realpath 防符号链接逃逸、Windows 大小写与分隔符归一。
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONFIG } from "../../src/config.js";
-import { AccessPolicy } from "../../src/accessPolicy.js";
+import { AccessPolicy, expandHome } from "../../src/accessPolicy.js";
 
 const TMP = resolve(fileURLToPath(new URL("../.tmp/policy/", import.meta.url)));
 const ALLOWED = join(TMP, "allowed");
 const OUTSIDE = join(TMP, "outside");
+const FAKE_HOME = join(TMP, "fake-home");
+const FAKE_HOME_ALLOWED = join(FAKE_HOME, "docs");
 const CONF = (name: string, body: string): string => {
   mkdirSync(TMP, { recursive: true });
   const p = join(TMP, `${name}.json`);
@@ -23,6 +25,7 @@ beforeAll(() => {
   rmSync(TMP, { recursive: true, force: true });
   mkdirSync(ALLOWED, { recursive: true });
   mkdirSync(OUTSIDE, { recursive: true });
+  mkdirSync(FAKE_HOME_ALLOWED, { recursive: true });
 });
 afterAll(() => rmSync(TMP, { recursive: true, force: true }));
 
@@ -159,5 +162,57 @@ describe("失效方向：安全项 fail-closed，便利项回退", () => {
     const p = new AccessPolicy(CONF("future", JSON.stringify({ whatever: [1, 2] })));
     expect(p.checkPath("/anything.md")).toBeUndefined();
     expect(p.maxFileSizeBytes).toBe(CONFIG.maxFileSizeBytes);
+  });
+});
+
+describe("allowedDirs 波浪号展开（2026-10-06 拍板：只展开，不报错）", () => {
+  it.each([
+    ["~/docs", join(FAKE_HOME, "docs")],
+    ["~\\docs", join(FAKE_HOME, "docs")], // Windows 风格分隔符同样认
+    ["~", FAKE_HOME], // 恰好一个波浪号 = 主目录本身
+    ["~/", FAKE_HOME],
+  ])("expandHome 展开：%s", (input, expected) => {
+    expect(expandHome(input, FAKE_HOME)).toBe(expected);
+  });
+
+  it.each([
+    ["~user/docs"], // 具名用户写法不展开
+    ["$HOME/docs"], // 环境变量写法不展开
+    ["%USERPROFILE%\\docs"], // Windows 环境变量写法不展开
+    ["docs/~/sub"], // 波浪号不在开头不展开
+    [ALLOWED], // 普通绝对路径原样通过
+  ])("expandHome 不展开也不报错：%s", (input) => {
+    expect(expandHome(input, FAKE_HOME)).toBe(input);
+  });
+
+  /** 走真策略链路，homedir 用 env 替身（POSIX 读 HOME、Windows 读 USERPROFILE），不碰执行机真家目录 */
+  const withFakeHome = (dirs: string[]): AccessPolicy => {
+    vi.stubEnv("HOME", FAKE_HOME);
+    vi.stubEnv("USERPROFILE", FAKE_HOME);
+    try {
+      return new AccessPolicy(
+        CONF(`tilde-${Math.random().toString(36).slice(2, 8)}`, JSON.stringify({ allowedDirs: dirs })),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  };
+
+  it("「~/docs」放行主目录下该目录内的文件，外部仍拒", () => {
+    const p = withFakeHome(["~/docs"]);
+    expect(p.checkPath(join(FAKE_HOME_ALLOWED, "a.md"))).toBeUndefined();
+    expect(p.checkPath(join(OUTSIDE, "b.md"))).toContain("越出白名单");
+  });
+
+  it("恰好「~」放行整个主目录", () => {
+    const p = withFakeHome(["~"]);
+    expect(p.checkPath(join(FAKE_HOME, "anywhere", "a.md"))).toBeUndefined();
+    expect(p.checkPath(join(OUTSIDE, "b.md"))).toContain("越出白名单");
+  });
+
+  it("「~user」不展开：静默不生效方向是 fail-closed（拒一切），不误放行", () => {
+    const p = withFakeHome(["~user"]);
+    expect(p.checkPath(join(FAKE_HOME_ALLOWED, "a.md"))).toContain("越出白名单");
+    expect(p.checkPath(join(ALLOWED, "a.md"))).toContain("越出白名单");
   });
 });

@@ -182,6 +182,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 - **没有这个文件 = 全放行**（个人使用零摩擦）。
 - 有文件但读不出来（JSON 语法错、字段类型错）= **拒绝一切读取并说明原因**：白名单是你显式划的边界，静默失效比报错危险。
 - 比对前先 `realpath` 解析，符号链接逃不出去；Windows 下大小写与正反斜杠已归一。
+- `allowedDirs` 里 `~` 可指主目录：`~/docs`、`~\docs`、`~` 本身都会展开；`~user`、`$HOME`、`%USERPROFILE%` 不展开也不报错（请写绝对路径）。
 - 便利字段（`telemetry` / `outlineFirstLineEnabled` / `outlineFirstLineChars`）解读失败只回退默认，不牵连读取。
 
 **开关：正文首行进不进目录（默认关）**
