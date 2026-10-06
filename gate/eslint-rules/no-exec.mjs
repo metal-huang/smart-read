@@ -4,14 +4,18 @@
  * repl 归本条（执行入口），不归 R2——此归类由本设计做出，未单独裁定，见 §8 放松轮那条。
  * 名单：child_process / vm / repl 三个内置模块 + eval / new Function 两种写法。无豁免通道。
  *
- * 已知盲区（2026-10-06 门禁假绿面 §三-8 盘点）：
- * ① `require(变量)` —— 说明符取不到字面量时静默放过；
+ * 已知盲区（2026-10-06 门禁假绿面 §三-8 盘点 + 对抗复审增补）：
+ * ① `require(变量)` / `process.getBuiltinModule(变量)` —— 说明符取不到字面量时静默放过；
  * ② 别名形态 `const f = Function; f("…")`、`globalThis.eval("…")` 不判（标识符换名静态追不到）；
  * ③ 动态 import 的非字面量目标只报"不可判"，判不了它实际指向哪个模块。
+ * 已拦（复审 P1-1）：`process.getBuiltinModule("child_process")` 内置模块直取口。
  */
 const BANNED_MODULES = new Set(["child_process", "vm", "repl"]);
 
 const bare = (spec) => (typeof spec === "string" ? spec.replace(/^node:/, "").split("/")[0] : null);
+
+/** 成员名取法：点号形态取 property.name，计算形态只认字符串字面量，其余放弃静态判定 */
+const memberProp = (m) => (m.computed ? (m.property.type === "Literal" ? m.property.value : null) : m.property.name);
 
 export default {
   meta: {
@@ -54,6 +58,15 @@ export default {
         }
         if (node.callee.name === "require" && node.arguments.length) {
           checkSpec(node.arguments[0], typeof node.arguments[0].value === "string" ? node.arguments[0].value : null);
+        }
+        // process.getBuiltinModule("child_process")：不走 import/require 的直取口（2026-10-06 对抗复审 P1-1）
+        if (
+          node.callee.type === "MemberExpression" &&
+          node.callee.object.name === "process" &&
+          memberProp(node.callee) === "getBuiltinModule" &&
+          node.arguments.length
+        ) {
+          checkSpec(node, typeof node.arguments[0].value === "string" ? node.arguments[0].value : null);
         }
       },
       // 动态 import() 是 ImportExpression 不是 CallExpression——await import("node:child_process") 曾直过

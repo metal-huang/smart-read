@@ -45,6 +45,9 @@ describe("smart-read/no-regex-markdown", () => {
       { code: `const blank = /\\r?\\n\\r?\\n/;`, errors: [{ messageId: "structural" }] }, // 空行切段的 CRLF 变体
       { code: `const blank = /\\n{2,}/;`, errors: [{ messageId: "structural" }] }, // 空行切段的 {2,} 写法
       { code: `const li = /^\\s*-/;`, errors: [{ messageId: "structural" }] }, // 列表标记的无字符集写法
+      // 2026-10-06 对抗复审 P1-2：两个曾 SILENT-PASS 的空行切段变体
+      { code: `const blank = /(?:\\r?\\n){2,}/;`, errors: [{ messageId: "structural" }] }, // {2,} 作用于分组
+      { code: `const blank = /\\n\\s*\\n/;`, errors: [{ messageId: "structural" }] }, // 含空白行的空行
     ],
   });
 });
@@ -68,6 +71,9 @@ describe("smart-read/no-network", () => {
       { code: `await globalThis.fetch("https://example.com");`, errors: [{ messageId: "global" }] },
       { code: `await window.fetch("https://example.com");`, errors: [{ messageId: "global" }] },
       { code: `new globalThis.WebSocket("wss://x");`, errors: [{ messageId: "global" }] },
+      // 2026-10-06 对抗复审：P1-1 getBuiltinModule 直取口、P2-1 计算成员字面量
+      { code: `const http = process.getBuiltinModule("http"); void http;`, errors: [{ messageId: "module" }] },
+      { code: `await globalThis["fetch"]("https://example.com");`, errors: [{ messageId: "global" }] },
     ],
   });
 });
@@ -104,6 +110,9 @@ describe("smart-read/no-exec", () => {
       { code: `Function("return 1")();`, errors: [{ messageId: "eval" }] },
       { code: `const cp = await import("node:child_process"); void cp;`, errors: [{ messageId: "module" }] },
       { code: `const m = "vm"; await import("node:" + m);`, errors: [{ messageId: "dynamic" }] },
+      // 2026-10-06 对抗复审 P1-1：getBuiltinModule 直取口（含计算成员字面量形态）
+      { code: `const cp = process.getBuiltinModule("child_process"); void cp;`, errors: [{ messageId: "module" }] },
+      { code: `const vm = process["getBuiltinModule"]("vm"); void vm;`, errors: [{ messageId: "module" }] },
     ],
   });
 });
