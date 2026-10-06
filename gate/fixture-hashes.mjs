@@ -35,9 +35,14 @@ function listFixtures() {
   return files;
 }
 
+/**
+ * 哈希前把 CRLF 归一成 LF（2026-10-06 实测踩坑）：本机 core.autocrlf=true 且 .gitattributes 未覆盖
+ * *.md，`git checkout` 会把 fixture 写成 CRLF——对 git 本身这是"没改"（入库 blob 恒为 LF），
+ * 哈希若不归一就会对同一份内容报假拦截。归一后与 git 的语义一致。
+ */
 const hashFile = (rel) =>
   createHash(ALGORITHM)
-    .update(readFileSync(join(ROOT, rel)))
+    .update(readFileSync(join(ROOT, rel)).toString("utf8").replace(/\r\n/g, "\n"))
     .digest("hex");
 
 function writeManifest() {
