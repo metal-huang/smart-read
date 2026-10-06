@@ -188,6 +188,10 @@ function protocolError(code: number, message: string): Error {
 export function createSmartReadServer(rt: Runtime = new Runtime()): Server {
   // 裁定 13：遥测默认关、用户配置文件显式开启；sink 随 Runtime 构造按实例装好（开=落盘、关=空操作，
   // 2026-10-06 洞 2b 起不再经过模块级单例），写失败静默，绝不影响读取
+  // §三-7（同日）：便利字段写错形态的回退提醒在启动时 stderr 点名——stderr 是 stdio 服务唯一合法输出通道
+  for (const w of rt.policy.warnings) {
+    console.error(`[smart-read-mcp] 配置提醒：${w}（${rt.policy.configPath}）`);
+  }
   const server = new Server(SERVER_INFO, { capabilities: { tools: {} } });
 
   // 反斜杠静默无响应条止血（2026-10-05）：SDK stdio 层 JSON.parse 失败时该行已从 buffer 消费、

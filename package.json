@@ -33,6 +33,7 @@
     "check:full": "node gate/check.mjs --full",
     "ratchet:init": "node gate/ratchet.mjs init",
     "ratchet:tighten": "node gate/ratchet.mjs tighten",
+    "prepack": "npm run build",
     "prepare": "husky"
   },
   "dependencies": {

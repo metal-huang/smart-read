@@ -100,13 +100,17 @@ describe("smart-read/no-bare-runtime（洞 2 守门，2026-10-06）", () => {
     valid: [
       { code: `const s = createSmartReadServer(new Runtime({ configPath: "/tmp/absent.json" })); void s;` },
       { code: `const rt = new Runtime({ configPath: "/tmp/absent.json" }); void rt;` },
-      // 带参但不含 configPath 不在本条扫描面（metricsSink 注入等测试缝照样合法；configPath 的"必须给"
-      // 由规则套用的目录范围（tests/bench）+ 本条共同表达，src 的生产裸构造不由本条拦）
-      { code: `const rt = new Runtime({ metricsSink: sink }); void rt;` },
+      { code: `const rt = new Runtime({ configPath }); void rt;` }, // 简写属性同样算数
+      // 变量/展开形态静态判不了，放行——本条是绊线不是证明（见规则头注释）
+      { code: `const s = createSmartReadServer(rt); void s;` },
+      { code: `const rt = new Runtime({ ...opts }); void rt;` },
     ],
     invalid: [
       { code: `const s = createSmartReadServer(); void s;`, errors: [{ messageId: "bare" }] },
       { code: `const rt = new Runtime(); void rt;`, errors: [{ messageId: "bare" }] },
+      // P2-1 收紧：`new Runtime({})` 与只给 metricsSink 同样读家目录，一并拦
+      { code: `const rt = new Runtime({}); void rt;`, errors: [{ messageId: "bare" }] },
+      { code: `const rt = new Runtime({ metricsSink: sink }); void rt;`, errors: [{ messageId: "bare" }] },
     ],
   });
 });

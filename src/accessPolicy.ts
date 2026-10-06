@@ -51,6 +51,8 @@ export class AccessPolicy {
   readonly configPath: string;
   /** 便利字段解读结果（回退默认，不牵连读取） */
   readonly convenience: { telemetryEnabled: boolean; outlineFirstLineEnabled: boolean; outlineFirstLineChars: number };
+  /** 便利字段形态提醒（2026-10-06 §三-7）：回退默认不再无声，服务入口启动时逐条 stderr 点名 */
+  readonly warnings: string[] = [];
 
   constructor(configPath: string = defaultConfigPath()) {
     this.configPath = configPath;
@@ -124,22 +126,34 @@ export class AccessPolicy {
   /**
    * 便利字段：解读失败只回退默认，不牵连读取（与安全项的 fail-closed 相对）。
    * 安全字段出错时跳过本步——配置不可信时不开任何便利开关。
+   * 2026-10-06 §三-7：回退不再全程无声——形态错的字段逐一记入 warnings，
+   * 由服务入口在启动时 stderr 点名（唯一现成输出通道；信封 notices 不接它，不碰读取契约）。
    */
   private applyConvenienceFields(obj: Record<string, unknown>): void {
     if ("telemetry" in obj) {
       const t = obj.telemetry;
       if (typeof t === "object" && t !== null && !Array.isArray(t)) {
-        const enabled = (t as Record<string, unknown>).enabled;
-        if (typeof enabled === "boolean") this.convenience.telemetryEnabled = enabled;
+        const rec = t as Record<string, unknown>;
+        if ("enabled" in rec) {
+          if (typeof rec.enabled === "boolean") this.convenience.telemetryEnabled = rec.enabled;
+          else
+            this.warnings.push(
+              `telemetry.enabled 必须是 true/false（收到 ${JSON.stringify(rec.enabled)}），已回退默认（关）`,
+            );
+        }
+      } else {
+        this.warnings.push('telemetry 必须写成对象形态 { "enabled": true }（收到非对象值会被忽略），已回退默认（关）');
       }
     }
     if ("outlineFirstLineEnabled" in obj) {
       const v = obj.outlineFirstLineEnabled;
       if (typeof v === "boolean") this.convenience.outlineFirstLineEnabled = v;
+      else this.warnings.push(`outlineFirstLineEnabled 必须是 true/false（收到 ${JSON.stringify(v)}），已回退默认`);
     }
     if ("outlineFirstLineChars" in obj) {
       const v = obj.outlineFirstLineChars;
       if (typeof v === "number" && Number.isInteger(v) && v >= 1) this.convenience.outlineFirstLineChars = v;
+      else this.warnings.push(`outlineFirstLineChars 必须是正整数（收到 ${JSON.stringify(v)}），已回退默认`);
     }
   }
 }

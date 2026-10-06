@@ -125,6 +125,7 @@ describe("失效方向：安全项 fail-closed，便利项回退", () => {
     expect(p.convenience.telemetryEnabled).toBe(true);
     expect(p.convenience.outlineFirstLineEnabled).toBe(true);
     expect(p.convenience.outlineFirstLineChars).toBe(60);
+    expect(p.warnings).toEqual([]); // 形态全对 ⇒ 无提醒
   });
 
   it("便利字段缺失时保持 CONFIG 默认", () => {
@@ -132,22 +133,27 @@ describe("失效方向：安全项 fail-closed，便利项回退", () => {
     expect(p.convenience.telemetryEnabled).toBe(false);
     expect(p.convenience.outlineFirstLineEnabled).toBe(CONFIG.outlineFirstLineEnabled);
     expect(p.convenience.outlineFirstLineChars).toBe(CONFIG.outlineFirstLineChars);
+    expect(p.warnings).toEqual([]); // 没写不是写错，不点名
   });
 
   it.each([
     ["telemetry 是 string", '{"telemetry": "yes"}'],
     ["telemetry 是 number", '{"telemetry": 1}'],
+    ["telemetry 是 boolean（§三-7 高发形态）", '{"telemetry": true}'],
     ["telemetry.enabled 是 string", '{"telemetry": {"enabled": "true"}}'],
     ["outlineFirstLineEnabled 是 string", '{"outlineFirstLineEnabled": "true"}'],
     ["outlineFirstLineChars 是 0", '{"outlineFirstLineChars": 0}'],
     ["outlineFirstLineChars 是负数", '{"outlineFirstLineChars": -5}'],
     ["outlineFirstLineChars 是小数", '{"outlineFirstLineChars": 1.5}'],
     ["outlineFirstLineChars 是 string", '{"outlineFirstLineChars": "60"}'],
-  ])("便利字段类型错 ⇒ 回退默认：%s", (_label, body) => {
+  ])("便利字段类型错 ⇒ 回退默认且记提醒（不再全程无声，2026-10-06 §三-7）：%s", (_label, body) => {
     const p = new AccessPolicy(CONF(`bad-conv-${Math.random().toString(36).slice(2, 8)}`, body));
     expect(p.convenience.telemetryEnabled).toBe(false);
     expect(p.convenience.outlineFirstLineEnabled).toBe(CONFIG.outlineFirstLineEnabled);
     expect(p.convenience.outlineFirstLineChars).toBe(CONFIG.outlineFirstLineChars);
+    // 回退默认 ≠ 无声：warnings 必须点名是哪个字段、收到什么
+    expect(p.warnings.length).toBeGreaterThanOrEqual(1);
+    expect(p.warnings[0]).toContain("已回退默认");
   });
 
   it("安全字段出错时便利字段不被解读（配置不可信 ⇒ 不开便利开关）", () => {

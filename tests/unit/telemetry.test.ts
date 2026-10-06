@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createFileSink } from "../../src/telemetry.js";
-import { handleOutline } from "../../src/router.js";
+import { handleOutline, handleSearch, handleSection } from "../../src/router.js";
 import { Runtime } from "../../src/runtime.js";
 import { noopMetricsSink, type RequestMetric } from "../../src/metrics.js";
 
@@ -122,28 +122,42 @@ describe("遥测链路（洞 2/2b 修复后的实例归属，2026-10-06）", () 
     expect(off.metricsSink).toBe(noopMetricsSink);
   });
 
-  it("守门（DESIGN 门禁 R4/G15 承诺的用例）：真实请求写出的记录只含元数据白名单字段，正文一个字都不进日志", async () => {
+  it("守门（DESIGN 门禁 R4/G15 承诺的用例）：三工具真实请求写出的记录只含元数据白名单字段，正文与查询词一个字都不进日志", async () => {
     const { rt, dir } = telemetryOn("whitelist");
-    // 三工具各跑一次，覆盖全部遥测出口
+    // 三工具各跑一次，覆盖全部遥测出口（2026-10-06 对抗复审 P1：此前只有 outline 两次，
+    // section/search 零调用——把 search 的 presentation 改成记查询词原文都能全绿，守门形同虚设）
     const env = await handleOutline({ path: FIXTURE }, rt);
-    await handleOutline({ path: FIXTURE, outline_from_line: 2, doc_version: env.doc_version! }, rt);
+    expect(env.doc_version).toBeTruthy();
+    await handleSection({ path: FIXTURE, line: 1, doc_version: env.doc_version! }, rt);
+    // 探针查询词从 fixture 正文里现抄一句——正面撞裁定 13 的形态（查询词常是正文里抄出的）
+    const probeLine = readFileSync(FIXTURE, "utf8")
+      .split("\n")
+      .find((l) => l.trim().length > 8 && !l.startsWith("#"))!
+      .trim();
+    const probe = probeLine.slice(0, 20);
+    const query = Array.from(probeLine).slice(0, 6).join("");
+    await handleSearch({ path: FIXTURE, query }, rt);
 
     const files = readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
     const lines = readFileSync(join(dir, files[0]!), "utf8").trim().split("\n");
-    expect(lines.length).toBeGreaterThanOrEqual(2);
+    // 三工具各留一条，一个出口都不少
+    expect(lines.map((l) => (JSON.parse(l) as Record<string, unknown>).tool)).toEqual([
+      "smart_read_outline",
+      "smart_read_section",
+      "smart_read_search",
+    ]);
     for (const line of lines) {
       for (const key of Object.keys(JSON.parse(line) as Record<string, unknown>)) {
         expect(METADATA_KEYS, `日志出现白名单外字段 ${key}（新增字段先回裁定 13 对表）`).toContain(key);
       }
     }
-    // 正文探针：fixture 里一句正文（非路径、非标题原文之外的内容）不得出现在任何一行日志里。
-    // 探针现读现切，与文档写了什么无关——路径本身是合法元数据，只查正文。
-    const bodyLine = readFileSync(FIXTURE, "utf8")
-      .split("\n")
-      .find((l) => l.trim().length > 8 && !l.startsWith("#"))!
-      .trim()
-      .slice(0, 20);
-    expect(bodyLine.length).toBeGreaterThan(0); // sanity：探针非空，"没探到"不算"没泄漏"
-    for (const line of lines) expect(line).not.toContain(bodyLine);
+    // 内容探针：正文切片与查询词原文都不得出现在任何一行日志里（路径是合法元数据，不查）。
+    // 探针现读现切，与文档写了什么无关；query 命中与否不重要——记不记它在 sink 出口。
+    expect(probe.length).toBeGreaterThan(0); // sanity：探针非空，"没探到"不算"没泄漏"
+    expect(query.length).toBeGreaterThan(0);
+    for (const line of lines) {
+      expect(line).not.toContain(probe);
+      expect(line).not.toContain(query);
+    }
   });
 });
