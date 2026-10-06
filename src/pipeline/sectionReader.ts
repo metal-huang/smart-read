@@ -157,7 +157,7 @@ export interface TruncationResult {
 }
 
 /**
- * §5.2 截断流程：预算字符上限内向前找最近 "\n\n"（段落边界）；
+ * §5.2 截断流程：预算字符上限内向前找最近段间隔（段落边界，LF 为 "\n\n"、CRLF 为 "\r\n\r\n"）；
  * 找不到则硬切（码点对齐：切点落在代理对中间时前进 1 个 code unit）。
  */
 export function truncateAtBudget(full: string, offset: number, budget: number): TruncationResult {
@@ -178,9 +178,14 @@ export function truncateAtBudget(full: string, offset: number, budget: number): 
   }
 
   let cut = fit.cutChars;
-  const paraBoundary = window.lastIndexOf("\n\n", cut - 1);
-  if (paraBoundary !== -1) {
-    cut = paraBoundary + 2;
+  // 段间隔兼容 CRLF（2026-10-06 P0-3 修复，与 router.paragraphStartOffset 同源同改）：
+  // CRLF 文档只找 "\n\n" 永不命中会一路退到硬切
+  const lfBoundary = window.lastIndexOf("\n\n", cut - 1);
+  const crlfBoundary = window.lastIndexOf("\r\n\r\n", cut - 1);
+  if (crlfBoundary > lfBoundary) {
+    cut = crlfBoundary + 4;
+  } else if (lfBoundary !== -1) {
+    cut = lfBoundary + 2;
   } else {
     // 硬切 fallback：码点对齐。切点劈开代理对时前进 1 个 code unit（而非回退——
     // 回退到 0 会让续读 offset 永不前进造成死循环；前进的预算过冲 ≤1 code unit）

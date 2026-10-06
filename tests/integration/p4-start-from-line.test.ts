@@ -19,6 +19,7 @@ import { Runtime } from "../../src/runtime.js";
 const TMP = fileURLToPath(new URL("../.tmp/p4/", import.meta.url));
 const MAIN_DOC = `${TMP}main.md`;
 const PREAMBLE_DOC = `${TMP}preamble.md`;
+const CRLF_DOC = `${TMP}crlf.md`;
 
 // 行号布局（断言依赖，改动内容时同步数行）：
 //  1 # 大节 / 3 首段 / 5-6 第二段 / 8 第三段 / 10 ## 子节A / 13 ## 子节B
@@ -41,6 +42,9 @@ const MAIN_BODY = [
 
 // 1 名片段 / 3 散行第二段 / 5 # 正文（散行区 = 第 1-4 行）
 const PREAMBLE_BODY = ["名片第一段。", "", "散行第二段乙。", "", "# 正文", "正文内容。"].join("\n");
+
+// 与 MAIN_BODY 逐字同内容、仅行尾换 \r\n（2026-10-06 P0-3：CRLF 段间隔 \r\n\r\n 曾永不命中）
+const CRLF_BODY = MAIN_BODY.replace(/\n/g, "\r\n");
 
 async function setup() {
   // 默认给一个不存在的配置文件路径：用例绝不能受开发者本人的 ~/.smartread/config.json 影响
@@ -74,6 +78,7 @@ beforeAll(() => {
   mkdirSync(TMP, { recursive: true });
   writeFileSync(MAIN_DOC, MAIN_BODY, "utf8");
   writeFileSync(PREAMBLE_DOC, PREAMBLE_BODY, "utf8");
+  writeFileSync(CRLF_DOC, CRLF_BODY, "utf8");
 });
 
 afterAll(() => {
@@ -88,6 +93,16 @@ describe("P4：start_from_line 巨节中点入场（2026-10-04）", () => {
     // 落点第 6 行在第 5 行起的一段里：内容从第 5 行段首开始，第一、二段边界不劈开
     expect(contentOf(env).startsWith("第二段乙行五。")).toBe(true);
     expect(contentOf(env)).toContain("第三段丙带尾标。");
+    expect(contentOf(env)).not.toContain("首段内容甲。");
+    expect(textOf(env)).toContain("截的是头侧");
+    expect(textOf(env)).toContain("节首至第 4 行未交付");
+  });
+
+  it("CRLF 文档中点入场：段间隔 \\r\\n\\r\\n 命中段首，截头 notice 照常声明（2026-10-06 P0-3 修复）", async () => {
+    const { client } = await setup();
+    const env = await section(client, { path: CRLF_DOC, line: 1, upto: 14, start_from_line: 6 });
+    expect(env.mode).toBe("structured");
+    expect(contentOf(env).startsWith("第二段乙行五。")).toBe(true);
     expect(contentOf(env)).not.toContain("首段内容甲。");
     expect(textOf(env)).toContain("截的是头侧");
     expect(textOf(env)).toContain("节首至第 4 行未交付");

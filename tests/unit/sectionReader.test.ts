@@ -132,6 +132,29 @@ describe("预算截断与续读闭环", () => {
     expect(payload.remaining_tokens).toBeGreaterThan(0);
   });
 
+  it("CRLF 文档：段间隔 \\r\\n\\r\\n 同样被识别，截断在段落边界收尾（2026-10-06 P0-3 修复）", () => {
+    const crlfSource = giantSource.replace(/\n/g, "\r\n");
+    const { index, lineStarts } = setup(crlfSource);
+    const node = index.get("s-巨型节")!;
+    const { payload } = readSection(node, index, crlfSource, lineStarts, 0, undefined);
+    expect(payload.truncated).toBe(true);
+    // 段落边界收尾 ⇒ 交付内容以完整段间隔 \r\n\r\n 结尾（硬切退路的截点不会恰好落在这里）
+    expect(payload.content.endsWith("\r\n\r\n")).toBe(true);
+    // 段首回退同根：续读从段落边界之后起，拼接无丢无重
+    const expected = sliceLines(crlfSource, lineStarts, node.lineRange[0], node.meta.directEndLine);
+    let offset: number | undefined = undefined;
+    let assembled = "";
+    let guard = 0;
+    for (;;) {
+      const { payload: hop } = readSection(node, index, crlfSource, lineStarts, 0, offset);
+      assembled += hop.content;
+      if (!hop.truncated) break;
+      offset = hop.next_content_offset!;
+      if (++guard > 100) throw new Error("续读未收敛");
+    }
+    expect(assembled).toBe(expected);
+  });
+
   it("用 next_content_offset 循环续读至 EOF，拼接结果与节完整原文全等（无丢失、无重复）", () => {
     const { index, lineStarts } = setup(giantSource);
     const node = index.get("s-巨型节")!;

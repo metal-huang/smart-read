@@ -881,8 +881,10 @@ function paragraphStartOffset(
 ): { offset: number; paraLine: number } {
   const span = sliceLines(source, lineStarts, spanStartLine, spanEndLine);
   const rel = lineStarts[targetLine - 1] - lineStarts[spanStartLine - 1];
-  const boundary = span.lastIndexOf("\n\n", rel - 1);
-  const offset = boundary === -1 ? 0 : boundary + 2;
+  // 段间隔兼容 CRLF（2026-10-06 P0-3 修复）：CRLF 文档的段间隔是 \r\n\r\n，只找 \n\n 永不命中
+  const lfBoundary = span.lastIndexOf("\n\n", rel - 1);
+  const crlfBoundary = span.lastIndexOf("\r\n\r\n", rel - 1);
+  const offset = crlfBoundary > lfBoundary ? crlfBoundary + 4 : lfBoundary === -1 ? 0 : lfBoundary + 2;
   const paraLine = spanStartLine + (span.slice(0, offset).match(/\n/g)?.length ?? 0);
   return { offset, paraLine };
 }
