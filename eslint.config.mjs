@@ -22,6 +22,7 @@ export default tseslint.config(
       ".ref-github/**",
       "tests/.tmp/**",
       ".gitnexus/**", // GitNexus 工具生成物，自带 .gitignore 但 ESLint 不看它——漏列会把 run.cjs 报 9 条 no-undef 卡死所有提交
+      ".session/**", // 本地会话记录目录（2026-10-05 起进 .gitignore）——漏列时任何会话快照里的 TS 都会把 lint 棘轮打红（2026-10-07 实测：审查快照曾把 warn 顶到 247 > 基线 126）
     ],
   },
 

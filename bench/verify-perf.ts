@@ -57,6 +57,8 @@ const TIME_FLOOR_MS = 10;
  * 毫秒级腿的比例地板偏移：上限 = max(base × TIME_BUFFER, base + TIME_MS_TIER_OFFSET_MS)。
  * base=1ms 时上限 1.5ms——退化 2 倍必红；0.5ms 吸收这套测量法（独立子进程 + Date.now）的粒度抖动。
  * 代价写明白：毫秒级腿守得住倍数级退化，亚毫秒级的绝对漂移归稳态腿（tinybench 数千样本）管。
+ * ⚠ 边界（2026-10-07 对抗审查 P2-1）：本档为毫秒级基线设计；将来若引入**亚毫秒**基线，
+ * +0.5 偏移会静默放水（base=0.05 ⇒ 上限 0.55，11 倍余量）——届时须再分档，别复用本档。
  */
 const TIME_MS_TIER_OFFSET_MS = 0.5;
 
