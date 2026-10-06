@@ -85,7 +85,24 @@ function run() {
   const reports = JSON.parse(json);
   const errors = reports.reduce((s, r) => s + r.errorCount, 0);
   const warnings = reports.reduce((s, r) => s + r.warningCount, 0);
-  const { max_warnings: max } = JSON.parse(readFileSync(BASELINE, "utf8"));
+  const baseline = JSON.parse(readFileSync(BASELINE, "utf8"));
+  const { max_warnings: max, tool_version, scan_args } = baseline;
+
+  /**
+   * 基线可比性校验（门禁设计 §4 共同纪律，2026-10-06 补上零实现的那半，门禁假绿面 §二-5）：
+   * 基线数字只在同一工具版本、同一扫描参数下可比。ESLint 升大版本（规则增删、默认级别变化）后
+   * warn 总数与旧上限比的不是同一个东西——不一致即硬报错要求 ratchet:init 重建，不比。
+   */
+  const currentTool = `v${JSON.parse(readFileSync(`${ROOT}node_modules/eslint/package.json`, "utf8")).version}`;
+  const SCAN_ARGS = "eslint .";
+  if (tool_version !== currentTool || scan_args !== SCAN_ARGS) {
+    console.error(
+      `lint 检查：基线测量环境已与当前不符，拒绝比对——` +
+        `tool_version 基线 ${tool_version} / 当前 ${currentTool}；scan_args 基线 "${scan_args}" / 当前 "${SCAN_ARGS}"。` +
+        `请执行 npm run ratchet:init 重建基线。`,
+    );
+    process.exit(1);
+  }
 
   const missingReason = auditDisableComments();
   const failures = [];

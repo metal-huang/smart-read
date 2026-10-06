@@ -75,11 +75,28 @@ function tighten() {
   const lint = JSON.parse(readFileSync(LINT_BASE, "utf8"));
   const dup = JSON.parse(readFileSync(DUP_BASE, "utf8"));
   const now = { ...measureLint(), ...measureDup() };
+  /**
+   * 先校验测量环境再收紧（门禁设计 §4，2026-10-06 补，门禁假绿面 §二-5）：基线数字只在同一
+   * 工具版本、同一扫描参数下可比；且 tighten **不得刷新 tool_version/scan_args 戳**——戳只在
+   * init 时写，否则"基线是在旧版工具下量的"这条信息会被抹平（此前 tighten 主动刷新，已拆）。
+   */
+  const stale = [];
+  if (lint.tool_version !== eslintVersion())
+    stale.push(`lint tool_version 基线 ${lint.tool_version} / 当前 ${eslintVersion()}`);
+  if (lint.scan_args !== "eslint .") stale.push(`lint scan_args 基线 "${lint.scan_args}"`);
+  if (dup.tool_version !== now.tool_version)
+    stale.push(`dup tool_version 基线 ${dup.tool_version} / 当前 ${now.tool_version}`);
+  if (dup.scan_args !== "src --min-tokens 50（排除测试）") stale.push(`dup scan_args 基线 "${dup.scan_args}"`);
+  if (stale.length) {
+    console.error(
+      `棘轮 tighten 中止：基线测量环境已与当前不符——\n  - ${stale.join("\n  - ")}\n请执行 npm run ratchet:init 重建基线。`,
+    );
+    process.exit(1);
+  }
   const next = {
     ...lint,
     max_warnings: Math.min(lint.max_warnings, Math.max(now.warnings, 0)),
     measured_warnings: now.warnings,
-    tool_version: eslintVersion(),
   };
   const nextDup = {
     ...dup,

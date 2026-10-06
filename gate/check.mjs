@@ -41,7 +41,7 @@ const stagedCodeFiles = async () => {
 /** G3：格式只对暂存的新代码较真，绝不做全量格式检查（无全局格式基线，进链即红） */
 const checkFormatStaged = async () => {
   const targets = await stagedCodeFiles();
-  if (!targets.length) return { code: 0, out: "暂存区无代码类文件，跳过格式检查" };
+  if (!targets.length) return { code: 0, out: "暂存区无代码类文件，跳过格式检查", skipped: true };
   return run("npx", ["prettier", "--check", ...targets]);
 };
 
@@ -164,8 +164,10 @@ async function main() {
   const one = async (item) => {
     const r = item.fn ? await item.fn() : await run(item.cmd, item.args);
     const ok = r.code === 0;
-    console.log(`\n${ok ? "✓" : item.advisory ? "⚠（只报告，不拦）" : "✗"} ${item.label}`);
-    if (r.out && (!ok || TIER === "full"))
+    /** 跳过与通过必须长不一样（门禁假绿面 §二-6）：默认档静默跳过曾显示成 ✓，事后无法分辨"没跑"与"跑了通过" */
+    const mark = r.skipped ? "⊘" : ok ? "✓" : item.advisory ? "⚠（只报告，不拦）" : "✗";
+    console.log(`\n${mark} ${item.label}${r.skipped ? "（未触发）" : ""}`);
+    if (r.out && (r.skipped || !ok || TIER === "full"))
       console.log(
         r.out
           .split("\n")
@@ -184,12 +186,13 @@ async function main() {
   process.exit(failed ? 1 : 0);
 }
 
-/** knip 未装时把该项从档位里摘掉，而不是让整个 runner 报错——基线缺失由 lint-count 自己硬报错 */
-if (!existsSync(`${ROOT}node_modules/knip`)) {
-  for (const list of Object.values(TIERS)) {
-    const i = list.indexOf(KNIP);
-    if (i >= 0) list.splice(i, 1);
-  }
+/**
+ * knip 未装时硬报错，绝不把该项从档位里摘掉（2026-10-06，门禁假绿面 §二-4）——此前 splice 掉后
+ * 照常打印"全部 N 项通过"，整项静默蒸发。与 lint-count/dup-count 同一纪律：拒绝以「跳过」冒充通过。
+ */
+if (TIERS[TIER].includes(KNIP) && !existsSync(`${ROOT}node_modules/knip`)) {
+  console.error("检查中止：未安装 knip（G17 死代码检查在全量档）。拒绝以「跳过」冒充通过——请先 npm install。");
+  process.exit(1);
 }
 
 main();

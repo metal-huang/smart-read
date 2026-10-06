@@ -43,11 +43,33 @@ function measure() {
   }
   rmSync(OUT, { recursive: true, force: true });
   mkdirSync(OUT, { recursive: true });
-  execFileSync("npx", ["jscpd", "src", "--reporters", "json", "--output", OUT, "--min-tokens", "50", "--threshold", "0", "--silent"], {
-    cwd: ROOT,
-    encoding: "utf8",
-    shell: process.platform === "win32", // npx 在 Windows 上是 .cmd，直调 ENOENT
-  });
+  /**
+   * --threshold 0 保持不动（报告要装下全部重复块，判定留给基线对账），但必须兜住非零退出
+   * （2026-10-06，门禁假绿面 §二-7）：发现任何一处重复 jscpd 就以非零退出，而 JSON 报告照常
+   * 落盘——此前 execFileSync 直接抛异常崩红，永远走不到三维上限比对，基线里的缓冲名义存在、
+   * 实际够不着。与 lint-count 对 ESLint exit 1 的处置同构：非零退出但报告完整 ⇒ 正常对账路径。
+   */
+  try {
+    execFileSync(
+      "npx",
+      ["jscpd", "src", "--reporters", "json", "--output", OUT, "--min-tokens", "50", "--threshold", "0", "--silent"],
+      {
+        cwd: ROOT,
+        encoding: "utf8",
+        shell: process.platform === "win32", // npx 在 Windows 上是 .cmd，直调 ENOENT
+      },
+    );
+  } catch (e) {
+    try {
+      return readReport(); // 报告落盘了：重复命中导致的非零退出，交三维对账说人话
+    } catch {
+      const detail = (typeof e.stderr === "string" && e.stderr.trim()) || e.message || "";
+      console.error("重复代码检查：jscpd 进程本身失败（不是有重复，是没跑完/没出报告）——");
+      console.error(`  退出码：${e.status ?? e.code ?? "未知"}`);
+      if (detail) console.error(`  stderr：${detail.trim().split("\n").slice(0, 5).join("\n  ")}`);
+      process.exit(1);
+    }
+  }
   return readReport();
 }
 
@@ -62,11 +84,23 @@ function run() {
   }
   const got = measure();
   const want = JSON.parse(readFileSync(BASELINE, "utf8"));
+  /** 基线可比性校验（同 lint-count，门禁设计 §4；2026-10-06 补）：版本/扫描参数不符即硬报错要求重建 */
+  const SCAN_ARGS = "src --min-tokens 50（排除测试）";
+  if (got.tool_version !== want.tool_version || want.scan_args !== SCAN_ARGS) {
+    console.error(
+      `重复代码检查：基线测量环境已与当前不符，拒绝比对——` +
+        `tool_version 基线 ${want.tool_version} / 当前 ${got.tool_version}；scan_args 基线 "${want.scan_args}" / 当前 "${SCAN_ARGS}"。` +
+        `请执行 npm run ratchet:init 重建基线。`,
+    );
+    process.exit(1);
+  }
   const over = [];
   if (got.clones > want.clones) over.push(`块数 ${got.clones} > 上限 ${want.clones}`);
   if (got.lines > want.lines) over.push(`行数 ${got.lines} > 上限 ${want.lines}`);
   if (got.percentage > want.percentage) over.push(`重复率 ${got.percentage}% > 上限 ${want.percentage}%`);
-  console.log(`重复代码：块 ${got.clones}（上限 ${want.clones}）｜行 ${got.lines}（${want.lines}）｜重复率 ${got.percentage}%（${want.percentage}%）`);
+  console.log(
+    `重复代码：块 ${got.clones}（上限 ${want.clones}）｜行 ${got.lines}（${want.lines}）｜重复率 ${got.percentage}%（${want.percentage}%）`,
+  );
   if (over.length) {
     console.error(`重复代码检查失败：${over.join("；")}`);
     process.exit(1);
