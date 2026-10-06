@@ -80,12 +80,31 @@ const GUARD_DET = {
       : { code: 0, out: "暂存改动未触及度量台 import 图覆盖的模块，跳过确定性腿", skipped: true },
 };
 
+/**
+ * 棘轮提醒口（2026-10-07）：基线只拦"超上限"，实测回落后基线留着的松口没人知道——
+ * 从本项已跑出的计数行里抠实测值与上限对比（不重复跑 lint/jscpd），松了就提示收紧。
+ * 返回 null 表示无松口或没抠到（格式变了宁可不提醒，也绝不误报）；只提示不判红。
+ */
+const lintLoose = (out) => {
+  const m = out.match(/warn (\d+)（上限 (\d+)）/);
+  return m && Number(m[1]) < Number(m[2]) ? `lint warn 实测 ${m[1]} < 上限 ${m[2]}` : null;
+};
+const dupLoose = (out) => {
+  const m = out.match(/块 (\d+)（上限 (\d+)）｜行 (\d+)（(\d+)）｜重复率 ([\d.]+)%（([\d.]+)%）/);
+  if (!m) return null;
+  const gaps = [];
+  if (Number(m[1]) < Number(m[2])) gaps.push(`块 实测 ${m[1]} < 上限 ${m[2]}`);
+  if (Number(m[3]) < Number(m[4])) gaps.push(`行 实测 ${m[3]} < 上限 ${m[4]}`);
+  if (Number(m[5]) < Number(m[6])) gaps.push(`重复率 实测 ${m[5]}% < 上限 ${m[6]}%`);
+  return gaps.length ? `重复代码${gaps.join("；")}` : null;
+};
+
 /** 检查项：fn 存在则用它（要读暂存区），否则跑 cmd/args；advisory 只报告不拦；serial 独占串行 */
 const CORE = [
   { label: "脏区守护（冲突标记与行尾空白）", cmd: "git", args: ["diff", "--check", "--cached"] },
   { label: "依赖白名单 R3", cmd: "node", args: ["gate/deps-allowlist.mjs"] },
-  { label: "lint 计数对基线", cmd: "node", args: ["gate/lint-count.mjs"] },
-  { label: "重复代码计数对基线", cmd: "node", args: ["gate/dup-count.mjs"] },
+  { label: "lint 计数对基线", cmd: "node", args: ["gate/lint-count.mjs"], loose: lintLoose },
+  { label: "重复代码计数对基线", cmd: "node", args: ["gate/dup-count.mjs"], loose: dupLoose },
   { label: "fixture 哈希钉死", cmd: "node", args: ["gate/fixture-hashes.mjs"] },
 ];
 const FORMAT = { label: "定向格式检查（仅暂存文件）", fn: checkFormatStaged };
@@ -128,6 +147,9 @@ async function main() {
           .map((l) => `    ${l}`)
           .join("\n"),
       );
+    /** 提醒口：通过但有棘轮松口时提示收紧——不是门禁，不影响退出码 */
+    const gap = ok && !r.skipped && item.loose ? item.loose(r.out) : null;
+    if (gap) console.log(`    ⚠ ${gap}——基线高于实测，可跑 npm run ratchet:tighten 收紧（只提示不判红）`);
     return ok || item.advisory ? 0 : 1;
   };
 
