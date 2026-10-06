@@ -35,11 +35,16 @@ describe("smart-read/no-regex-markdown", () => {
       { code: `const re = /^\\d{4}-\\d{2}-\\d{2}$/;` },
       { code: `const re = new RegExp("^\\\\s+$");` },
       { code: 'const parts = source.split("\\n\\n"); void parts;' }, // 字符串切分不是正则，不属本条扫描面
+      { code: `const lines = /\\r?\\n/; void lines;` }, // 单换行切分是合法操作（规则头注盲区③），有意放行
     ],
     invalid: [
       { code: `const h = /^#{1,6}\\s+(.+)$/;`, errors: [{ messageId: "structural" }] },
       { code: "const fence = /```/;", errors: [{ messageId: "structural" }] },
       { code: `new RegExp("^\\\\s*[-*+]\\\\s");`, errors: [{ messageId: "structural" }] },
+      // 2026-10-06 门禁假绿面 §三-8：绕过写法的负向用例，钉住「能命中」的变体
+      { code: `const blank = /\\r?\\n\\r?\\n/;`, errors: [{ messageId: "structural" }] }, // 空行切段的 CRLF 变体
+      { code: `const blank = /\\n{2,}/;`, errors: [{ messageId: "structural" }] }, // 空行切段的 {2,} 写法
+      { code: `const li = /^\\s*-/;`, errors: [{ messageId: "structural" }] }, // 列表标记的无字符集写法
     ],
   });
 });
@@ -59,6 +64,10 @@ describe("smart-read/no-network", () => {
       { code: `await fetch("https://example.com");`, errors: [{ messageId: "global" }] },
       { code: `new WebSocket("wss://x");`, errors: [{ messageId: "global" }] },
       { code: `const m = "http"; await import("node:" + m);`, errors: [{ messageId: "dynamic" }] },
+      // 2026-10-06 门禁假绿面 §三-8：挂全局对象的成员形态此前直过
+      { code: `await globalThis.fetch("https://example.com");`, errors: [{ messageId: "global" }] },
+      { code: `await window.fetch("https://example.com");`, errors: [{ messageId: "global" }] },
+      { code: `new globalThis.WebSocket("wss://x");`, errors: [{ messageId: "global" }] },
     ],
   });
 });
@@ -91,6 +100,10 @@ describe("smart-read/no-exec", () => {
       { code: `import repl from "node:repl"; void repl;`, errors: [{ messageId: "module" }] },
       { code: `eval("1+1");`, errors: [{ messageId: "eval" }] },
       { code: `new Function("return 1")();`, errors: [{ messageId: "eval" }] },
+      // 2026-10-06 门禁假绿面 §三-8：不带 new 的 Function() 与动态 import 此前直过
+      { code: `Function("return 1")();`, errors: [{ messageId: "eval" }] },
+      { code: `const cp = await import("node:child_process"); void cp;`, errors: [{ messageId: "module" }] },
+      { code: `const m = "vm"; await import("node:" + m);`, errors: [{ messageId: "dynamic" }] },
     ],
   });
 });

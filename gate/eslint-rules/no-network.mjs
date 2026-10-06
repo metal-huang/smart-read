@@ -3,9 +3,16 @@
  * 名单为 2026-09-24 G30⑤ 定下的最终版：八个 Node 内置模块 + 全局 fetch/WebSocket。
  * worker_threads 判为**不纳**（只涉并发）。node:sqlite 与全局 fetch 同属"不装包就能用"的口子。
  * 无豁免通道：命中只能改代码。
+ *
+ * 已知盲区（2026-10-06 门禁假绿面 §三-8 盘点）：
+ * ① 别名形态 `const f = fetch; f()` —— 标识符换名后静态追不到；
+ * ② `require(变量)` —— 说明符取不到字面量时静默放过；
+ * ③ 元编程绕行（`Reflect.get(globalThis, "fetch")`、`Proxy` 等）不在静态视野内。
  */
 const BANNED_MODULES = new Set(["http", "https", "net", "tls", "dgram", "http2", "dns", "sqlite"]);
 const BANNED_GLOBALS = new Set(["fetch", "WebSocket"]);
+/** 挂全局对象的访问形态（globalThis.fetch / window.fetch），2026-10-06 补——此前只拦裸标识符 */
+const GLOBAL_OBJECTS = new Set(["globalThis", "window"]);
 
 const bare = (spec) => (typeof spec === "string" ? spec.replace(/^node:/, "").split("/")[0] : null);
 
@@ -42,9 +49,19 @@ export default {
       ExportNamedDeclaration: (node) => node.source && checkSpec(node.source, node.source.value),
       CallExpression(node) {
         const { callee, arguments: args } = node;
-        if (callee.name === "require" && args.length) checkSpec(args[0], typeof args[0].value === "string" ? args[0].value : null);
+        if (callee.name === "require" && args.length)
+          checkSpec(args[0], typeof args[0].value === "string" ? args[0].value : null);
         if (BANNED_GLOBALS.has(callee.name) && usesGlobalName(context, callee, callee.name)) {
           context.report({ node, messageId: "global", data: { name: callee.name } });
+        }
+        // globalThis.fetch("…") / window.fetch("…")：成员形态挂全局对象，绕过裸标识符判定（2026-10-06 补）
+        if (
+          callee.type === "MemberExpression" &&
+          !callee.computed &&
+          GLOBAL_OBJECTS.has(callee.object.name) &&
+          BANNED_GLOBALS.has(callee.property.name)
+        ) {
+          context.report({ node, messageId: "global", data: { name: callee.property.name } });
         }
       },
       // 动态 import() 在 ESTree 里是 ImportExpression，不是 CallExpression——
@@ -60,6 +77,14 @@ export default {
       NewExpression(node) {
         if (BANNED_GLOBALS.has(node.callee.name) && usesGlobalName(context, node.callee, node.callee.name)) {
           context.report({ node, messageId: "global", data: { name: node.callee.name } });
+        }
+        if (
+          node.callee.type === "MemberExpression" &&
+          !node.callee.computed &&
+          GLOBAL_OBJECTS.has(node.callee.object.name) &&
+          BANNED_GLOBALS.has(node.callee.property.name)
+        ) {
+          context.report({ node, messageId: "global", data: { name: node.callee.property.name } });
         }
       },
     };

@@ -1,31 +1,46 @@
 /**
  * 红线检查 R3：运行时依赖白名单（门禁设计 §5 R3，2026-09-24 G30② 由黑名单翻为白名单）。
  * 判据只有一条——package.json 的 dependencies 必须全部落在名单内；多一个即红。
- * 放行的动作是往名单里加一行，那一行本身就是 AGENTS.md §2.7 要求的裁定留痕，无需例外配置文件。
+ * 名单条目必须带裁定留痕（2026-10-06，门禁假绿面 §三-9）：每个名字记 { name, ruling }，
+ * ruling 指向放行它的裁定——当初 R3 拍的是"例外须写理由 + 指向裁定编号"，裸 Set 里加一行
+ * 机器审不出"这行是谁依据哪条裁定加的"（将来 v2 本地语义模型回归时这个区别就值钱）。
  * 不扫锁定树（MCP SDK 自带 express/cors/hono 等 15+ 网络栈，扫了永久红）；不查开发依赖（G28）。
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-/** 2026-09-24 现测的 6 个运行时直接依赖。M2.5 裁定 23（摘掉精确 token 计量）落地后缩到 5 个：js-tiktoken 已删。 */
-const ALLOWED = new Set([
-  "@modelcontextprotocol/sdk",
-  "remark-frontmatter",
-  "remark-parse",
-  "unified",
-  "zod",
-]);
+/** 2026-09-24 G30② 白名单首版 6 个；裁定 23（2026-09-24 摘掉精确 token 计量）后 js-tiktoken 删除，缩到 5 个 */
+const ALLOWED = [
+  { name: "@modelcontextprotocol/sdk", ruling: "M1 骨架设计（2026-09-14）：MCP 协议栈本体" },
+  { name: "remark-frontmatter", ruling: "M2.5 DESIGN §6.1 D3 依赖裁定（2026-09-22 开发者追认）" },
+  { name: "remark-parse", ruling: "AGENTS.md §2.3：Markdown 结构解析唯一通道（remark-parse + mdast）" },
+  { name: "unified", ruling: "AGENTS.md §2.3 同条：remark 生态底座，随 remark-parse 一体" },
+  { name: "zod", ruling: "M1 骨架设计（2026-09-14）：工具入参 schema 校验" },
+];
+
+const malformed = ALLOWED.filter(
+  (e) => !e || typeof e.name !== "string" || typeof e.ruling !== "string" || !e.ruling.trim(),
+);
+if (malformed.length) {
+  console.error(
+    `R3 依赖白名单：${malformed.length} 个条目缺 name 或 ruling（裁定留痕）。放行动作必须写明依据哪条裁定（AGENTS.md §2.7）。`,
+  );
+  process.exit(1);
+}
+const NAMES = new Set(ALLOWED.map((e) => e.name));
 
 /** 可选参数：被测 package.json 的路径（默认仓库根）。测试注入非法依赖时用得上，免得动真文件。 */
 const target = process.argv[2] ? pathToFileURL(resolve(process.argv[2])) : new URL("../package.json", import.meta.url);
 const { dependencies = {} } = JSON.parse(readFileSync(target, "utf8"));
-const extra = Object.keys(dependencies).filter((name) => !ALLOWED.has(name));
-const missing = [...ALLOWED].filter((name) => !(name in dependencies));
+const extra = Object.keys(dependencies).filter((name) => !NAMES.has(name));
+const missing = [...NAMES].filter((name) => !(name in dependencies));
 
 if (extra.length) {
   console.error(`R3 依赖白名单：出现名单外的运行时依赖 ${extra.join(", ")}`);
-  console.error("新增运行时依赖须先在 DESIGN 补裁定（AGENTS.md §2.7），再把它加进 gate/deps-allowlist.mjs 的名单。");
+  console.error(
+    "新增运行时依赖须先在 DESIGN 补裁定（AGENTS.md §2.7），再把它带 ruling 加进 gate/deps-allowlist.mjs 的名单。",
+  );
   process.exit(1);
 }
 // 名单里空着的项同样要报——否则摘掉一个依赖后，下一个偷偷塞回同名包也不会被察觉
@@ -33,4 +48,4 @@ if (missing.length) {
   console.error(`R3 依赖白名单：名单里有 ${missing.join(", ")} 但 package.json 已无此依赖——请同步删掉名单条目。`);
   process.exit(1);
 }
-console.log(`R3 依赖白名单：${Object.keys(dependencies).length} 个运行时依赖全部在册 ✓`);
+console.log(`R3 依赖白名单：${Object.keys(dependencies).length} 个运行时依赖全部在册（条条带裁定留痕）✓`);

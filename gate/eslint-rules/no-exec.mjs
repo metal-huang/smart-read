@@ -3,6 +3,11 @@
  * 它是 R2/R3 的旁路：spawn 一个 curl 就出了网络，vm / new Function 能让静态扫描的结论作废。
  * repl 归本条（执行入口），不归 R2——此归类由本设计做出，未单独裁定，见 §8 放松轮那条。
  * 名单：child_process / vm / repl 三个内置模块 + eval / new Function 两种写法。无豁免通道。
+ *
+ * 已知盲区（2026-10-06 门禁假绿面 §三-8 盘点）：
+ * ① `require(变量)` —— 说明符取不到字面量时静默放过；
+ * ② 别名形态 `const f = Function; f("…")`、`globalThis.eval("…")` 不判（标识符换名静态追不到）；
+ * ③ 动态 import 的非字面量目标只报"不可判"，判不了它实际指向哪个模块。
  */
 const BANNED_MODULES = new Set(["child_process", "vm", "repl"]);
 
@@ -16,6 +21,7 @@ export default {
     messages: {
       module: "R5 禁任意执行/外部进程：不得使用内置模块 node:{{name}}。",
       eval: "R5 禁任意代码执行：不得使用 {{what}}。",
+      dynamic: "R5：动态 import 的目标不是字面量，无法静态判定是否执行类模块——红线要求可核对，请写成字面量或删掉。",
     },
   },
   create(context) {
@@ -42,9 +48,22 @@ export default {
         if (node.callee.name === "eval" && !localName(node, "eval")) {
           context.report({ node, messageId: "eval", data: { what: "eval()" } });
         }
+        // 不带 new 的 Function("…") 与 new Function 同义（2026-10-06 补，原只拦 NewExpression）
+        if (node.callee.name === "Function" && !localName(node, "Function")) {
+          context.report({ node, messageId: "eval", data: { what: "Function()" } });
+        }
         if (node.callee.name === "require" && node.arguments.length) {
           checkSpec(node.arguments[0], typeof node.arguments[0].value === "string" ? node.arguments[0].value : null);
         }
+      },
+      // 动态 import() 是 ImportExpression 不是 CallExpression——await import("node:child_process") 曾直过
+      ImportExpression(node) {
+        const src = node.source;
+        if (src?.type === "Literal" && typeof src.value === "string") {
+          checkSpec(src, src.value);
+          return;
+        }
+        context.report({ node, messageId: "dynamic" });
       },
       NewExpression(node) {
         if (node.callee.name === "Function" && !localName(node, "Function")) {
