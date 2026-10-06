@@ -343,10 +343,11 @@ export function readPreamble(
       depth_applied: 0,
       content,
       content_tokens: contentTokens,
-      // 散行区无子节：双重量同值，= 该区域整体估算（content+remaining 在常规路径即整窗值；
-      // "已到末尾"路径两者皆 0 时补一次整窗编码，避免谎报 0）
-      direct_tokens: contentTokens + remainingTokens || estimateTokens(full),
-      subtree_tokens: contentTokens + remainingTokens || estimateTokens(full),
+      // 散行区无子节：双重量同值，恒等于该区域整体估算——与截断/续读窗口无关（2026-10-07
+      // 复审 P2-1：曾取 contentTokens+remainingTokens，那是"从 offset 起剩余窗口"的值，
+      // 续读页会随窗口缩水，与字段语义"全量估算"矛盾）。散行区已读入内存，一次编码成本可忽略
+      direct_tokens: estimateTokens(full),
+      subtree_tokens: estimateTokens(full),
       truncated,
       remaining_tokens: remainingTokens,
       next_content_offset: nextContentOffset,
