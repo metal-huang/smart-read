@@ -24,11 +24,12 @@ function defaultConfigPath(): string {
  * 展开配置值里的波浪号（2026-10-06 产品主人拍板：只做展开，不做诊断面）：
  * `~` 本身、`~/`、`~\`（Windows 风格）换成本机主目录后再走规范化；
  * `~user`、`$HOME`、`%USERPROFILE%` 等其余写法原样保留——不做半个 shell，也不报错。
- * 先例：官方 MCP filesystem 服务器的 expandHome。home 可注入，测试不依赖执行机家目录。
+ * 先例：官方 MCP filesystem 服务器的 expandHome。home 可注入，测试不依赖执行机家目录；
+ * 省略时只在命中波浪号分支才现取 homedir()——不含 `~` 的项不碰它（2026-10-06 复审收紧）。
  */
-export function expandHome(input: string, home: string = homedir()): string {
-  if (input === "~") return home;
-  if (input.startsWith("~/") || input.startsWith("~\\")) return join(home, input.slice(2));
+export function expandHome(input: string, home?: string): string {
+  if (input === "~") return home ?? homedir();
+  if (input.startsWith("~/") || input.startsWith("~\\")) return join(home ?? homedir(), input.slice(2));
   return input;
 }
 
