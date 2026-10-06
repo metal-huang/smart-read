@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const LINT_BASE = join(ROOT, "gate/lint_baseline.json");
 const DUP_BASE = join(ROOT, "gate/dup_baseline.json");
-/** G7：警告上限不锁 0，留 10 条缓冲——零容忍曾被产品主人退回 */
+/** G7：警告上限不锁 0，留 10 条缓冲——零容忍曾被开发者退回 */
 const WARN_BUFFER = 10;
 /** 同一偏好的重复代码版：三维各留小缓冲（0 容忍会让"任何两行相似"都拦提交，第一天就被绕过） */
 const DUP_BUFFER = { clones: 2, lines: 30, percentage: 0.5 };
@@ -20,7 +20,12 @@ const shellOpt = { shell: process.platform === "win32" }; // npx 在 Windows 上
 const eslintVersion = () => execFileSync("npx", ["eslint", "-v"], { cwd: ROOT, encoding: "utf8", ...shellOpt }).trim();
 
 function measureLint() {
-  const json = execFileSync("npx", ["eslint", ".", "-f", "json"], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 << 20, ...shellOpt });
+  const json = execFileSync("npx", ["eslint", ".", "-f", "json"], {
+    cwd: ROOT,
+    encoding: "utf8",
+    maxBuffer: 64 << 20,
+    ...shellOpt,
+  });
   const reports = JSON.parse(json);
   return {
     errors: reports.reduce((s, r) => s + r.errorCount, 0),
@@ -28,7 +33,8 @@ function measureLint() {
   };
 }
 
-const measureDup = () => JSON.parse(execFileSync(process.execPath, ["gate/dup-count.mjs", "--print"], { cwd: ROOT, encoding: "utf8" }));
+const measureDup = () =>
+  JSON.parse(execFileSync(process.execPath, ["gate/dup-count.mjs", "--print"], { cwd: ROOT, encoding: "utf8" }));
 
 function init() {
   const { errors, warnings } = measureLint();
@@ -38,7 +44,12 @@ function init() {
   }
   const dup = measureDup();
   const tool = eslintVersion();
-  const lint = { max_warnings: warnings + WARN_BUFFER, measured_warnings: warnings, tool_version: tool, scan_args: "eslint ." };
+  const lint = {
+    max_warnings: warnings + WARN_BUFFER,
+    measured_warnings: warnings,
+    tool_version: tool,
+    scan_args: "eslint .",
+  };
   const dupBase = {
     clones: dup.clones + DUP_BUFFER.clones,
     lines: dup.lines + DUP_BUFFER.lines,
@@ -78,7 +89,9 @@ function tighten() {
   };
   writeFileSync(LINT_BASE, `${JSON.stringify(next, null, 2)}\n`);
   writeFileSync(DUP_BASE, `${JSON.stringify(nextDup, null, 2)}\n`);
-  console.log(`棘轮收紧：warn 上限 ${lint.max_warnings} → ${next.max_warnings}；重复块 ${dup.clones} → ${nextDup.clones}`);
+  console.log(
+    `棘轮收紧：warn 上限 ${lint.max_warnings} → ${next.max_warnings}；重复块 ${dup.clones} → ${nextDup.clones}`,
+  );
 }
 
 const cmd = process.argv[2];

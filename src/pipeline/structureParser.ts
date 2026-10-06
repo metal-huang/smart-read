@@ -37,7 +37,7 @@ export interface ParseResult {
   blocks: BlockSpan[]; // 根级块（段落/列表/代码等），降级分段用
   paragraphs: Span[]; // 根级段落，preview（§6 D4）与评分器衔接度共用
   frontmatter?: Record<string, string>; // 文档头顶层标量键值（§6.1 可选增量）
-  /** 文档头整段原文（不含两侧分隔线）：产品主人 2026-09-22 裁定连原文一起给，出口在 router */
+  /** 文档头整段原文（不含两侧分隔线）：开发者 2026-09-22 裁定连原文一起给，出口在 router */
   frontmatterRaw?: string;
   lineCount: number;
   sourceText: string;

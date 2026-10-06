@@ -96,7 +96,7 @@ const HOT_BASELINE: Record<string, number> = {
 };
 const HOT_BUFFER = 1.5;
 /**
- * 噪声偏移（2026-10-06 校准，替代被产品主人判"过火"的绝对地板 HOT_FLOOR_MS=0.5——它把四条腿
+ * 噪声偏移（2026-10-06 校准，替代被开发者判"过火"的绝对地板 HOT_FLOOR_MS=0.5——它把四条腿
  * 的判定线一律顶成 0.5ms，5~7 倍退化都不报，哨兵被关掉）。判定线形态 (c′)：max(base×HOT_BUFFER,
  * base+HOT_NOISE_OFFSET_MS)——比例项守大步退化，偏移项在 base<0.1ms 的腿上接管
  * （P0-1 治本后 section_full_hot 基线 0.08，偏移项真实接管：上限 0.13 而非 0.12，不是死代码）。
