@@ -154,7 +154,30 @@ describe("双闸（条数 + 字节，先到先停）", () => {
 
 describe("空命中", () => {
   it("空清单 → 空文本、未截断（建议话术由调用方组）", () => {
-    expect(fmt([])).toEqual({ text: "", shownHits: 0, totalHits: 0, truncated: false });
+    expect(fmt([])).toEqual({
+      text: "",
+      shownHits: 0,
+      totalHits: 0,
+      truncated: false,
+      context: { requested: 0, lines: 0, trimmed: false },
+    });
+  });
+});
+
+describe("context 交付统计（2026-10-06 台账 P2-9）", () => {
+  it("未被裁时：requested=请求值、lines=实印上下文行数、trimmed=false", () => {
+    const r = fmt([hit(6, 1)], { context: 2 });
+    expect(r.context.requested).toBe(2);
+    expect(r.context.trimmed).toBe(false);
+    // OPTS 文档行 5/6/7 附近各有内容可印，实印行数 > 0
+    expect(r.context.lines).toBeGreaterThan(0);
+  });
+
+  it("预算裁减时：trimmed=true 且 lines 小于未被裁时的值", () => {
+    const full = fmt([hit(6, 1)], { context: 3 });
+    const cut = fmt([hit(6, 1)], { context: 3, maxBytes: 80 });
+    expect(cut.context.trimmed).toBe(true);
+    expect(cut.context.lines).toBeLessThan(full.context.lines);
   });
 });
 

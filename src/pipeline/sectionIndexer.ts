@@ -138,11 +138,14 @@ function makeNode(
   directEndLine: number,
   lineStarts: number[],
   parse: ParseResult,
-  meta: Omit<SectionMeta, "directEndLine">,
+  meta: Omit<SectionMeta, "directEndLine" | "directTokenEstimate">,
 ): IndexedNode {
   const source = parse.sourceText;
-  // 只编码「直接内容」（标题行至 directEndLine）；子树估算由 build() 自底向上求和（设计 §3.2-1）
+  // 只编码「直接内容」（标题行至 directEndLine）；子树估算由 build() 自底向上求和（设计 §3.2-1）。
+  // 直接口径同时留档 meta.directTokenEstimate（2026-10-06 台账 P1-1：hint 发射判定与 section
+  // 响应双重量都要它，tokenEstimate 求和后就只剩子树口径了）
   const directText = sliceLines(source, lineStarts, startLine, directEndLine);
+  const directTokens = estimateTokens(directText);
   // 段落的"标题行"占一行，故正文从它的下一行算起；段落组的假名字「（段落组 N）」不占源行，
   // 正文首行就是本组起始那一行（2026-09-24 裁定 21③ 要求降级列表也带这句时暴露出来的）
   const bodyStart = Math.min(meta.isChunk ? startLine : startLine + 1, directEndLine);
@@ -152,11 +155,11 @@ function makeNode(
     title,
     level,
     lineRange: [startLine, endLine],
-    tokenEstimate: estimateTokens(directText),
+    tokenEstimate: directTokens,
     preview: preview.text,
     previewLine: preview.line,
     children: [],
-    meta: { ...meta, directEndLine },
+    meta: { ...meta, directEndLine, directTokenEstimate: directTokens },
   };
 }
 

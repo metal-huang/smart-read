@@ -101,6 +101,12 @@ export interface SectionMeta {
   siblingsTotal: number;
   /** 直接内容（不含子节）结束行，1-based inclusive */
   directEndLine: number;
+  /**
+   * 本节自身直接内容（标题行至 directEndLine）的折算 token（2026-10-06 台账 P1-1）：
+   * `tokenEstimate` 是子树口径（含后代），本字段是"depth=0 一跳实际交付量"的同尺估算，
+   * 与 readSection 的 spans（sliceLines(lineRange[0], directEndLine)）同一把尺，不新造第三把尺。
+   */
+  directTokenEstimate: number;
   isChunk?: boolean;
 }
 

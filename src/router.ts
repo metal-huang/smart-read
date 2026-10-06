@@ -1119,6 +1119,10 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
       shown_hits: formatted.shownHits,
       truncated: formatted.truncated,
       results: formatted.text,
+      // context 裁减信号（2026-10-06 台账 P2-9，产品主人拍板双通道之一：机器可读字段；
+      // 另一通道是下方 notices 的人话）。字段恒定回带（口径一致、不玩"有时缺席"）。
+      // requested=钳制后的请求值（每条前后各 N 行），lines=实际印出的上下文行数，trimmed=有行因预算被裁
+      context_delivered: formatted.context,
     };
     const hints: string[] = [];
     if (empty) {
@@ -1126,10 +1130,12 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
     } else {
       // hint 恒指首个命中：散行区命中同样可下钻（2026-09-27 裁定①——section 直接返回该区域原文）。
       // 巨节条件发射（2026-10-04 P4）：属主节超一跳预算时 hint 直接带 start_from_line 中点入场，
-      // 否则修复永不触发（小节照旧整节给）
+      // 否则修复永不触发（小节照旧整节给）。判定用**直接内容**口径（2026-10-06 台账 P1-1）：
+      // depth=0 一跳只交付直接内容，子树口径会让「短引言+巨子树」节过发射——跟 hint 走 sfl
+      // 反而截头丢标题行，普通 section(line=N) 本可整节给全
       const owner = p.search.anchorable.get(hits[0].docId);
       hints.push(
-        owner !== undefined && owner.tokenEstimate > CONFIG.sectionTokenBudget
+        owner !== undefined && owner.meta.directTokenEstimate > CONFIG.sectionTokenBudget
           ? sectionStartHint(p.absPath, hits[0].line, docVersion)
           : sectionLineHint(p.absPath, hits[0].line, docVersion),
       );
@@ -1149,6 +1155,12 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
       );
     } else if (formatted.truncated) {
       notices.push("Refine query for more specific results");
+    }
+    // P2-9 双通道之二：人话说明裁减为什么发生（整次响应 40 KB 主闸），并指路 section 精读
+    if (formatted.context.trimmed) {
+      notices.push(
+        `context=${formatted.context.requested} 的上下文行被整次响应 40 KB 预算裁减（实际交付 ${formatted.context.lines} 行语境，命中行与锚点必保）——要看完整语境用 smart_read_section 精读命中行所在节`,
+      );
     }
     const input: EnvelopeInput = {
       tool: "smart_read_search",
@@ -1188,7 +1200,13 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
   // 终局兜底（与 handleOutline 同款，2026-10-05 backlog §三）：两轮后仍越闸就退化为只给统计不给
   // 命中文本——「首条无条件交付」（hitFormat）在预算 ≤0 时会合法越闸，出口必须有后置断言
   if (Buffer.byteLength(JSON.stringify(built.envelope), "utf8") > CONFIG.searchResponseMaxBytes) {
-    built = build({ ...formatted, text: "", shownHits: 0 });
+    // 命中文本整体从略 ⇒ 上下文实际交付 0 行，context 字段不能照抄撒谎（P2-9）
+    built = build({
+      ...formatted,
+      text: "",
+      shownHits: 0,
+      context: { ...formatted.context, lines: 0, trimmed: formatted.context.requested > 0 },
+    });
     built.envelope.notices = [
       ...(built.envelope.notices ?? []),
       "本次响应的固定开销已占满预算：只交付命中统计，命中文本从略——请收窄查询或减小 context 重试",

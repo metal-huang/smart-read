@@ -15,6 +15,7 @@ import { createSmartReadServer } from "../../src/server.js";
 import { Runtime } from "../../src/runtime.js";
 import type { RequestMetric } from "../../src/metrics.js";
 import { outlineEntries } from "../../tools/csv.js";
+import { CONFIG } from "../../src/config.js";
 import { forwardSlash } from "../helpers/paths.js";
 
 /** 独占子目录：afterAll 整棵删 TMP，不能连带清走平级套件的临时目录 */
@@ -34,6 +35,8 @@ const FM_DOC = `${TMP}frontmatter.md`;
 const FM_ONLY_DOC = `${TMP}frontmatter-only.md`;
 /** 1500 个二层节：大纲整响应超 40 KB 主闸（撞闸遥测的载体） */
 const OUTLINE_BIG = `${TMP}outline-big.md`;
+/** 短直接内容 + 巨子树：P1-1 hint 发射口径（直接内容 vs 子树）的载体 */
+const CONTAINER_DOC = `${TMP}container-giant-child.md`;
 
 /** 超 200 字符的长行（200 码位截断的用例载体）："令牌桶" + 240 字填充 = 243 码位 */
 const LONG_LINE = `令牌桶${"填充文字".repeat(60)}`;
@@ -64,6 +67,8 @@ interface SearchPayload {
   shown_hits: number;
   truncated: boolean;
   results: string;
+  /** 2026-10-06 台账 P2-9：context 裁减的机器可读信号（恒定回带） */
+  context_delivered: { requested: number; lines: number; trimmed: boolean };
 }
 
 const searchPayload = (e: Envelope): SearchPayload => e.payload as SearchPayload;
@@ -157,6 +162,23 @@ beforeAll(() => {
   writeFileSync(
     OUTLINE_BIG,
     ["# 总纲", ...Array.from({ length: 1500 }, (_, i) => `## 节${i + 1}\n正文内容${i + 1}`)].join("\n\n"),
+    "utf8",
+  );
+  // 行号布局（P1-1 断言依赖，改动时同步数行）：
+  //  1 # 容器节 / 3 短引言藏着容器词（属主=容器节，直接内容 ≈25 token）/ 5 ## 巨子节 / 6-65 填充（第 35 行藏「深藏的巨节词」，子树 ≈5.7k token）
+  // 旧口径按子树判发射 ⇒ 命中第 3 行时 hint 误带 start_from_line（跟它走反而截头丢标题行）
+  writeFileSync(
+    CONTAINER_DOC,
+    [
+      "# 容器节",
+      "",
+      "短引言藏着容器词。",
+      "",
+      "## 巨子节",
+      ...Array.from({ length: 60 }, (_, i) =>
+        i === 29 ? `深藏的巨节词在第35行${"垫字".repeat(28)}` : `填充内容${i}号行${"垫字".repeat(28)}`,
+      ),
+    ].join("\n"),
     "utf8",
   );
 });
@@ -464,5 +486,77 @@ describe("P4：search 40 KB 闸与巨节中点入场（2026-10-04）", () => {
     const small = await search(client, "令牌桶", { path: SEARCH_DOC });
     const drillSmall = (small.next_actions_hint ?? []).find((h) => h.startsWith("smart_read_section("))!;
     expect(drillSmall).not.toContain("start_from_line");
+  });
+});
+
+describe("四路台账 P1 批（2026-10-06）：hint 直接内容口径 + 双重量 + context 裁减信号", () => {
+  const section = async (client: Client, path: string, args: Record<string, unknown>): Promise<Envelope> => {
+    const ov = await outline(client, path);
+    return call(client, "smart_read_section", { path, doc_version: ov.doc_version, ...args });
+  };
+
+  it("P1-1：hint 发射判定改直接内容口径——短直接内容+巨子树的属主节不再过发射 sfl", async () => {
+    const { client } = await setup();
+    // 命中在容器节的短直接内容里：旧口径按子树（≈5.7k > 3000）过发射，跟 hint 走 sfl 会截头丢标题行
+    const shallow = await search(client, "容器词", { path: CONTAINER_DOC });
+    const drillShallow = (shallow.next_actions_hint ?? []).find((h) => h.startsWith("smart_read_section("))!;
+    expect(drillShallow).not.toContain("start_from_line");
+    // 对照：命中在巨子节本体（直接内容自身超预算），sfl 照常发射——中点入场能力不退化
+    const deep = await search(client, "深藏的巨节词", { path: CONTAINER_DOC });
+    const drillDeep = (deep.next_actions_hint ?? []).find((h) => h.startsWith("smart_read_section("))!;
+    expect(drillDeep).toContain("line=35");
+    expect(drillDeep).toContain("start_from_line=35");
+  });
+
+  it("P1-1：section 响应回带双重量——direct_tokens 自身直接内容、subtree_tokens 整棵子树", async () => {
+    const { client } = await setup();
+    const env = await section(client, CONTAINER_DOC, { line: 1 });
+    const p = env.payload as {
+      direct_tokens: number;
+      subtree_tokens: number;
+      content_tokens: number;
+      truncated: boolean;
+    };
+    // 纯容器分布：自身直接内容远低于一跳预算，整棵子树远超预算
+    expect(p.direct_tokens).toBeLessThan(100);
+    expect(p.subtree_tokens).toBeGreaterThan(CONFIG.sectionTokenBudget);
+    expect(p.subtree_tokens).toBeGreaterThan(p.direct_tokens);
+    // 叶子节：两重量相等；未截断整节交付时 content_tokens 与 direct_tokens 同尺同值
+    const leaf = await section(client, SEARCH_DOC, { line: 13 }); // ## 附录
+    const lp = leaf.payload as { direct_tokens: number; subtree_tokens: number; content_tokens: number };
+    expect(lp.direct_tokens).toBe(lp.subtree_tokens);
+    expect(lp.content_tokens).toBe(lp.direct_tokens);
+  });
+
+  it("P2-9：context 被预算裁减时双通道——context_delivered 字段（机器可读）+ notices 人话", async () => {
+    const { client } = await setup();
+    const env = await search(client, "独特词", { path: WIDE_CTX_DOC, context: 50 });
+    const p = searchPayload(env);
+    expect(p.context_delivered.requested).toBe(50);
+    expect(p.context_delivered.trimmed).toBe(true);
+    // 字段值与 results 实印一致（机器可读值不许是另一套账）
+    const ctxRows = p.results.split("\n").filter((l) => CONTEXT_ROW.test(l));
+    expect(p.context_delivered.lines).toBe(ctxRows.length);
+    expect(ctxRows.length).toBeGreaterThan(0);
+    expect(ctxRows.length).toBeLessThan(100);
+    // notices 同时给人话：为什么被裁（预算闸）+ 怎么办（section 精读）
+    const notice = (env.notices ?? []).find((n) => n.includes("预算裁减"));
+    expect(notice).toBeDefined();
+    expect(notice).toContain("smart_read_section");
+  });
+
+  it("P2-9：未被裁时字段照常回带（口径一致），trimmed=false 且 lines 与实印一致", async () => {
+    const { client } = await setup();
+    const env = await search(client, "令牌桶", { path: SEARCH_DOC, context: 2 });
+    const p = searchPayload(env);
+    expect(p.context_delivered.requested).toBe(2);
+    expect(p.context_delivered.trimmed).toBe(false);
+    const ctxRows = p.results.split("\n").filter((l) => CONTEXT_ROW.test(l));
+    expect(p.context_delivered.lines).toBe(ctxRows.length);
+    expect(ctxRows.length).toBeGreaterThan(0);
+    expect(env.notices?.some((n) => n.includes("预算裁减")) ?? false).toBe(false);
+    // 默认 context=0：requested/lines 皆 0、trimmed=false（字段不缺席）
+    const bare = searchPayload(await search(client, "令牌桶", { path: SEARCH_DOC }));
+    expect(bare.context_delivered).toEqual({ requested: 0, lines: 0, trimmed: false });
   });
 });

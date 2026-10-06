@@ -17,6 +17,14 @@ export interface ReadSectionPayload {
   depth_applied: number;
   content: string;
   content_tokens: number;
+  /**
+   * 双重量（2026-10-06 台账 P1-1，产品主人拍板）：让调用方看清本节的大小分布——
+   * `direct_tokens` = 本节自身直接内容（标题行至 directEndLine，depth=0 一跳的交付对象）的折算 token；
+   * `subtree_tokens` = 整棵子树（含全部后代）的折算 token。纯容器章节：direct≈标题行、subtree 巨大。
+   * 两值都是解析期的全量估算（与截断无关），与 children[].token_estimate 同尺同源。
+   */
+  direct_tokens: number;
+  subtree_tokens: number;
   truncated: boolean;
   remaining_tokens: number;
   next_content_offset: number | null;
@@ -282,6 +290,8 @@ export function readSection(
       depth_applied: depth,
       content,
       content_tokens: contentTokens,
+      direct_tokens: node.meta.directTokenEstimate,
+      subtree_tokens: node.tokenEstimate,
       truncated,
       remaining_tokens: remainingTokens,
       next_content_offset: nextContentOffset,
@@ -333,6 +343,10 @@ export function readPreamble(
       depth_applied: 0,
       content,
       content_tokens: contentTokens,
+      // 散行区无子节：双重量同值，= 该区域整体估算（content+remaining 在常规路径即整窗值；
+      // "已到末尾"路径两者皆 0 时补一次整窗编码，避免谎报 0）
+      direct_tokens: contentTokens + remainingTokens || estimateTokens(full),
+      subtree_tokens: contentTokens + remainingTokens || estimateTokens(full),
       truncated,
       remaining_tokens: remainingTokens,
       next_content_offset: nextContentOffset,

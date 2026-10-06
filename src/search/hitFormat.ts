@@ -42,6 +42,13 @@ export interface FormattedHits {
   totalHits: number;
   /** shownHits < totalHits 即真（条数闸或字节闸先到） */
   truncated: boolean;
+  /**
+   * context 交付统计（2026-10-06 台账 P2-9）：`requested` 是钳制后的请求值（每条前后各 N 行），
+   * `lines` 是实际印出的上下文行数，`trimmed` = 有候选上下文行因字节预算没装下而被裁。
+   * 注意 trimmed 只在「该行曾被考虑但预算装不下」时为真——因整单元被截断而压根没渲染到的
+   * 命中不进入本统计（那由 truncated 表达）。
+   */
+  context: { requested: number; lines: number; trimmed: boolean };
 }
 
 /** 一次渲染的共享状态（跨命中去重与锚点 run-length 都靠它） */
@@ -113,6 +120,8 @@ export function formatHits(hits: SearchHit[], index: SearchIndex, opts: HitForma
   let bytes = 0;
   let shown = 0;
   let lastAnchorDoc: string | null = null;
+  let contextLines = 0;
+  let contextTrimmed = false;
 
   for (const hit of hits.slice(0, opts.maxHits)) {
     const parts = unitParts(s, hit, lastAnchorDoc);
@@ -128,10 +137,15 @@ export function formatHits(hits: SearchHit[], index: SearchIndex, opts: HitForma
     const keep = new Set<number>();
     for (const c of candidates) {
       const b = rowBytes(c.row);
-      if (b > budgetLeft) continue;
+      if (b > budgetLeft) {
+        // 预算装不下而跳过（2026-10-06 台账 P2-9）：裁减信号由此上抛，不静默
+        contextTrimmed = true;
+        continue;
+      }
       budgetLeft -= b;
       keep.add(c.n);
     }
+    contextLines += keep.size;
     if (parts.anchor !== null) out.push(parts.anchor);
     for (const r of parts.before) if (keep.has(r.n)) out.push(r.row);
     out.push(parts.hitRow);
@@ -143,5 +157,11 @@ export function formatHits(hits: SearchHit[], index: SearchIndex, opts: HitForma
     for (const n of keep) s.printed.add(n);
     lastAnchorDoc = hit.docId;
   }
-  return { text: out.join("\n"), shownHits: shown, totalHits: hits.length, truncated: shown < hits.length };
+  return {
+    text: out.join("\n"),
+    shownHits: shown,
+    totalHits: hits.length,
+    truncated: shown < hits.length,
+    context: { requested: opts.context, lines: contextLines, trimmed: contextTrimmed },
+  };
 }

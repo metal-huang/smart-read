@@ -168,8 +168,8 @@ const CHECKS: Check[] = [
   // 扁平超宽：E 组收敛的面包屑
   {
     id: "wide.single_section_body_tokens",
-    max: 150,
-    why: "E 前 2461（299 条兄弟全枚举），E 后 91；2026-09-27 裁定 25 把手从 id 串换成 {line, upto, title} 对象后实测水位 140——设计变更带来的恒定上移，阈值不动（确定性指标无抖动，余量 10 够用）",
+    max: 165,
+    why: "E 前 2461（299 条兄弟全枚举），E 后 91；2026-09-27 裁定 25 把手从 id 串换成 {line, upto, title} 对象后实测水位 140——设计变更带来的恒定上移；2026-10-06 P1 批 direct_tokens/subtree_tokens 双字段入 payload，水位 140→152，照裁定 25 先例重钉（150→165，新水位+13 余量；确定性指标无抖动）",
   },
   { id: "wide.breadcrumb_fields", max: 4, why: "面包屑字段数恒定，不随同级数增长" },
   { id: "wide.outline_entries", exact: 301, why: "同级节数" },
