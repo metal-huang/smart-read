@@ -6,13 +6,17 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { classifyDisableLine } from "./predicates.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const BASELINE = `${ROOT}gate/lint_baseline.json`;
 
 /**
- * 豁免审计：src 里的任何 `eslint-disable` 注释都必须**点名规则**且带 " -- 理由"（G13/G30④；
- * 2026-10-06 收紧，门禁假绿面 §一-3）。此前只匹配含 smart-read/ 的注释——文件顶一行
+ * 豁免审计：src + tests + bench 里的任何 `eslint-disable` 注释都必须**点名规则**且带
+ * " -- 理由"（G13/G30④；2026-10-06 收紧，门禁假绿面 §一-3；同日复审 P2-2 把扫描面从 src
+ * 扩到 tests/bench——no-bare-runtime 红线的生效面就在那两个目录，只扫 src 会让那里的
+ * blanket disable 关掉红线而审计看不见）。判定逻辑在 predicates.mjs 的 classifyDisableLine。
+ * 此前只匹配含 smart-read/ 的注释——文件顶一行
  * `/* eslint-disable *\/`（不带规则名）不在视野内，而它会把三条红线在该文件整体关掉；
  * `reportUnusedDisableDirectives` 只在文件本来零问题时才咬它，有任一告警它就成"已使用"。
  * 取名必须关 core.quotePath（同 check.mjs listStaged，IMPL 总账 §3.7）：git 默认把非 ASCII
@@ -20,7 +24,10 @@ const BASELINE = `${ROOT}gate/lint_baseline.json`;
  * 不静默跳过——静默跳过的守卫等于没有守卫。
  */
 function auditDisableComments() {
-  const files = execFileSync("git", ["-c", "core.quotePath=false", "ls-files", "src"], { cwd: ROOT, encoding: "utf8" })
+  const files = execFileSync("git", ["-c", "core.quotePath=false", "ls-files", "src", "tests", "bench"], {
+    cwd: ROOT,
+    encoding: "utf8",
+  })
     .split("\n")
     .filter(Boolean);
   const quoted = files.filter((f) => f.startsWith('"'));
@@ -35,15 +42,8 @@ function auditDisableComments() {
     readFileSync(`${ROOT}${rel}`, "utf8")
       .split("\n")
       .forEach((line, i) => {
-        const m = line.match(/eslint-disable(?:-next-line|-line)?\b([^\n]*)/);
-        if (!m) return;
-        const rest = (m[1] ?? "").replace(/\*\/\s*$/, ""); // 剥块注释收尾的星号斜杠
-        const rulesPart = rest.split("--")[0].trim();
-        if (!rulesPart) {
-          bad.push(`${rel}:${i + 1}  未点名规则的 blanket disable  ${line.trim()}`);
-          return;
-        }
-        if (!/--\s*\S/.test(rest)) bad.push(`${rel}:${i + 1}  豁免未写理由  ${line.trim()}`);
+        const reason = classifyDisableLine(line);
+        if (reason) bad.push(`${rel}:${i + 1}  ${reason}  ${line.trim()}`);
       });
   }
   return bad;

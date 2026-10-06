@@ -20,12 +20,21 @@ const shellOpt = { shell: process.platform === "win32" }; // npx 在 Windows 上
 const eslintVersion = () => execFileSync("npx", ["eslint", "-v"], { cwd: ROOT, encoding: "utf8", ...shellOpt }).trim();
 
 function measureLint() {
-  const json = execFileSync("npx", ["eslint", ".", "-f", "json"], {
-    cwd: ROOT,
-    encoding: "utf8",
-    maxBuffer: 64 << 20,
-    ...shellOpt,
-  });
+  // ESLint 有 error 时退出码为 1，但 stdout 仍是合法 JSON 报告——与 lint-count.mjs 同一处置：
+  // 报告在就用它（init 的"errors 先改掉"友好报错才可达），报告不在才算进程本身失败。
+  let json;
+  try {
+    json = execFileSync("npx", ["eslint", ".", "-f", "json"], {
+      cwd: ROOT,
+      encoding: "utf8",
+      maxBuffer: 64 << 20,
+      ...shellOpt,
+    });
+  } catch (e) {
+    const stdout = typeof e.stdout === "string" ? e.stdout : "";
+    if (stdout.trimStart().startsWith("[")) json = stdout;
+    else throw e;
+  }
   const reports = JSON.parse(json);
   return {
     errors: reports.reduce((s, r) => s + r.errorCount, 0),

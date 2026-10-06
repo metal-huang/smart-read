@@ -6,9 +6,9 @@
  * 档位：fast（秒级，钩子的第一层）／check（默认，含类型检查与全量测试）／full（+构建+守卫+knip）。
  */
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, posix } from "node:path";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { guardedSrcModules, isDocsOnlyChange, isGuardTrigger } from "./predicates.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const argv = process.argv.slice(2);
@@ -47,76 +47,29 @@ const checkFormatStaged = async () => {
 
 /**
  * G16：暂存区只含文档时走快速通道——本仓过半提交是 docs，每次等全量测试就没人还会小步提交。
- * 2026-10-06 判据改判（门禁假绿面 §一-1）：不再以 `.md` 后缀为准——`tests/fixtures/*.md` 被测试
- * 真读，后缀判据会让"只改 fixture"跳过全量测试/类型检查/lint（G4 正面失效）。改成按**路径来源**：
- * 只有 `docs/` 目录与仓库根的说明文件（README/AGENTS/LICENSE/CHANGELOG 一类）才算纯文档改动。
+ * 判据在 gate/predicates.mjs（2026-10-06 门禁假绿面 §一-1 改成路径来源；对抗复审 P1-3 提出为
+ * 可测模块，测试在 tests/unit/gateChecks.test.ts）。
  */
-const ROOT_DOC_FILE = /^(?:README|AGENTS|CHANGELOG|LICENSE|CONTRIBUTING)(?:\.[a-z]+)?$/i;
 const docsOnly = async () => {
   if (!STAGED) return false;
   const { out } = await listStaged();
-  const files = out.split("\n").filter(Boolean);
-  return files.length > 0 && files.every((f) => f.startsWith("docs/") || (!f.includes("/") && ROOT_DOC_FILE.test(f)));
+  return isDocsOnlyChange(out.split("\n").filter(Boolean));
 };
 
 /**
  * 性能守卫的确定性腿（G20 第三次拍板：钩子里只放这一条）。
  * 只在改动真能影响它时才跑——文档提交与无关目录的改动不付这 4 秒（G16 同一条理由）；
  * 语料缺失时它自己硬报错（静默跳过的守卫比没有守卫更糟，G25），提示跑 bench:gen。
+ * 触发名单反推在 gate/predicates.mjs（门禁假绿面 §一-2；复审 P1-3 提出为可测模块）。
  */
-const SRC_SPEC_FROM_BENCH = /["']\.\.\/src\/([^"']+)["']/g;
-const REL_SPEC = /(?:from|import)\s*\(?\s*["'](\.[^"']+)["']/g;
-const toSrcRel = (spec) => {
-  const rel = spec.replace(/\.js$/, ".ts");
-  return rel.endsWith(".ts") ? rel : `${rel}.ts`;
-};
-
-/**
- * 触发名单由度量台的 import 图反推（2026-10-06，门禁假绿面 §一-2），不再手写正则——手写名单
- * 曾漏掉 src/router.ts 与 src/tokenEstimator.ts（恰是 M2.5 性能改造的主体）。推导口径：
- * ① 扫 bench/*.ts 里 `../src/…`（含 `.js` 后缀形态）的静态 import/export 说明符，得直接集合；
- * ② 沿 src 内部相对 import 求传递闭包——直接集合里的 router/runtime 一改性能，src/search/*、
- * src/session/parseCache.ts 等经它们间接被测的模块（rss_mb、search 侧成本断言）也跟着变，
- * 只守直接集合等于留洞。本仓 tsconfig 无 paths 别名（2026-10-06 现查），说明符只有相对路径
- * 一种形态，故轻量静态扫描即可，不上 ts 解析。加一个度量入口 ⇒ 其 import 自动进名单。
- */
-function guardedSrcModules() {
-  const seen = new Set();
-  const queue = [];
-  for (const f of readdirSync(join(ROOT, "bench"))) {
-    if (!f.endsWith(".ts")) continue;
-    for (const m of readFileSync(join(ROOT, "bench", f), "utf8").matchAll(SRC_SPEC_FROM_BENCH)) {
-      const rel = toSrcRel(m[1]);
-      if (!seen.has(rel)) {
-        seen.add(rel);
-        queue.push(rel);
-      }
-    }
-  }
-  while (queue.length) {
-    const rel = queue.pop();
-    const abs = join(ROOT, "src", rel);
-    if (!existsSync(abs)) continue;
-    const dir = posix.dirname(rel);
-    for (const m of readFileSync(abs, "utf8").matchAll(REL_SPEC)) {
-      const target = toSrcRel(posix.normalize(posix.join(dir, m[1])));
-      if (!target.startsWith("../") && !seen.has(target)) {
-        seen.add(target);
-        queue.push(target);
-      }
-    }
-  }
-  return seen;
-}
-const GUARDED_SRC = guardedSrcModules();
-const GUARDED_EXTRA = /^bench\/|^tests\/unit\/outlineRender/;
+const GUARDED_SRC = guardedSrcModules(ROOT);
 const guardNeeded = async () => {
   if (!STAGED) return true;
   const { out } = await listStaged();
   return out
     .split("\n")
     .filter(Boolean)
-    .some((f) => GUARDED_EXTRA.test(f) || (f.startsWith("src/") && GUARDED_SRC.has(f.slice(4))));
+    .some((f) => isGuardTrigger(f, GUARDED_SRC));
 };
 const GUARD_DET = {
   label: "性能守卫·确定性腿",

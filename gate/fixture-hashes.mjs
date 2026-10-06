@@ -14,7 +14,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
-const MANIFEST = join(ROOT, "gate/fixture-hashes.json");
+/** --manifest=<path> 供测试注入错哈希/缺失清单（同 deps-allowlist 的 argv 注入先例）；缺省用仓内清单 */
+const MANIFEST =
+  process.argv.find((a) => a.startsWith("--manifest="))?.slice("--manifest=".length) ??
+  join(ROOT, "gate/fixture-hashes.json");
 const ALGORITHM = "sha256";
 const TODAY = new Date().toISOString().slice(0, 10);
 

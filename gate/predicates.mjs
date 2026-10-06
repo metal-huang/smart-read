@@ -1,0 +1,87 @@
+/**
+ * 门禁 runner 层的纯判据（2026-10-06 对抗复审 P1-3：从 check.mjs / lint-count.mjs 提出，
+ * 让判据有可 import 的测试资产——此前它们埋在自执行脚本里，改坏不红、假绿静默复发）。
+ * check.mjs（快速通道/守卫触发）与 lint-count.mjs（豁免审计）都从这里取判据；
+ * 测试在 tests/unit/gateChecks.test.ts。
+ */
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join, posix } from "node:path";
+
+/**
+ * G16 快速通道判据（2026-10-06 门禁假绿面 §一-1 改）：按**路径来源**，不按后缀——
+ * 仅 `docs/` 目录与仓库根说明文件算纯文档改动；`tests/fixtures/*.md` 是测试前提，算代码改动。
+ */
+export const ROOT_DOC_FILE = /^(?:README|AGENTS|CHANGELOG|LICENSE|CONTRIBUTING)(?:\.[a-z]+)?$/i;
+export const isDocsOnlyChange = (files) =>
+  files.length > 0 && files.every((f) => f.startsWith("docs/") || (!f.includes("/") && ROOT_DOC_FILE.test(f)));
+
+const SRC_SPEC_FROM_BENCH = /["']\.\.\/src\/([^"']+)["']/g;
+const REL_SPEC = /(?:from|import)\s*\(?\s*["'](\.[^"']+)["']/g;
+
+const toSrcRel = (spec) => {
+  const rel = spec.replace(/\.js$/, ".ts");
+  return rel.endsWith(".ts") ? rel : `${rel}.ts`;
+};
+
+/**
+ * 性能守卫触发名单反推（门禁假绿面 §一-2）：递归扫 bench 全树 .ts（复审 P2-3②）里
+ * `../src/…`（含 `.js` 后缀形态）的静态 import/export 说明符得直接集合，再沿 src 内部
+ * 相对 import 求传递闭包。本仓 tsconfig 无 paths 别名（2026-10-06 现查），说明符只有相对
+ * 路径一种形态。说明符写错/目录形态 import 导致目标不存在时** stderr 响警**（复审 P2-3③），
+ * 不再静默掉出名单。
+ */
+export function guardedSrcModules(root) {
+  const seen = new Set();
+  const queue = [];
+  for (const f of readdirSync(join(root, "bench"), { recursive: true })) {
+    if (!f.endsWith(".ts")) continue;
+    for (const m of readFileSync(join(root, "bench", f), "utf8").matchAll(SRC_SPEC_FROM_BENCH)) {
+      const rel = toSrcRel(m[1]);
+      if (!seen.has(rel)) {
+        seen.add(rel);
+        queue.push(rel);
+      }
+    }
+  }
+  while (queue.length) {
+    const rel = queue.pop();
+    const abs = join(root, "src", rel);
+    if (!existsSync(abs)) {
+      console.error(`守卫名单反推：src/${rel} 不存在（说明符写错或目录形态 import？），已从名单略过——请人工核对`);
+      continue;
+    }
+    const dir = posix.dirname(rel);
+    for (const m of readFileSync(abs, "utf8").matchAll(REL_SPEC)) {
+      const target = toSrcRel(posix.normalize(posix.join(dir, m[1])));
+      if (!target.startsWith("../") && !seen.has(target)) {
+        seen.add(target);
+        queue.push(target);
+      }
+    }
+  }
+  return seen;
+}
+
+/**
+ * 守卫触发判定：闭包内 src 模块 + `bench/`、`tools/`（度量台经 `../tools/csv.js` 读语料，
+ * 复审 P2-3①）、`tests/unit/outlineRender`（呈现断言的钉板）。
+ */
+export const EXTRA_GUARD_TRIGGER = /^(?:bench\/|tools\/|tests\/unit\/outlineRender)/;
+export const isGuardTrigger = (file, guardedSet) =>
+  EXTRA_GUARD_TRIGGER.test(file) || (file.startsWith("src/") && guardedSet.has(file.slice("src/".length)));
+
+/**
+ * disable 注释合规判定（门禁假绿面 §一-3，G13/G30④）：任何 `eslint-disable` 都必须点名规则
+ * 且带 `--` 理由。返回 null（合规或该行不含 disable）或违规原因字符串。
+ * 扫描面 = src + tests + bench（2026-10-06 复审 P2-2：no-bare-runtime 红线的生效面在 tests/bench，
+ * 只扫 src 会让那里的 blanket disable 关掉红线而审计看不见）。
+ */
+export function classifyDisableLine(line) {
+  const m = line.match(/eslint-disable(?:-next-line|-line)?\b([^\n]*)/);
+  if (!m) return null;
+  const rest = (m[1] ?? "").replace(/\*\/\s*$/, ""); // 剥块注释收尾的星号斜杠
+  const rulesPart = rest.split("--")[0].trim();
+  if (!rulesPart) return "未点名规则的 blanket disable";
+  if (!/--\s*\S/.test(rest)) return "豁免未写理由";
+  return null;
+}

@@ -1,0 +1,162 @@
+/**
+ * 门禁判据层与 runner 的测试资产（2026-10-06 对抗复审 P1-3）：判据此前埋在自执行脚本里，
+ * 改坏不红、假绿静默复发。纯函数直测 gate/predicates.mjs；runner 层（fixture-hashes /
+ * deps-allowlist）走子进程 + argv 注入（--manifest / 目标 package.json 路径）。
+ * 注意：本文件自身也在豁免审计扫描面内，探针字符串一律拼接书写，不得出现连续的禁用指令字样。
+ */
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { classifyDisableLine, guardedSrcModules, isDocsOnlyChange, isGuardTrigger } from "../../gate/predicates.mjs";
+
+const ROOT = fileURLToPath(new URL("../../", import.meta.url));
+/** 探针拼写：审计逐行扫本文件，连续写出指令字样会把自己判成违规 */
+const DISABLE = "eslint" + "-disable";
+
+/** 直调 node 跑门禁脚本（Windows 上 process.execPath 直调无 shell 问题），返回退出码与合并输出 */
+const runGate = (script: string, args: string[] = []) => {
+  try {
+    const out = execFileSync(process.execPath, [join(ROOT, script), ...args], {
+      cwd: ROOT,
+      encoding: "utf8",
+      stdio: "pipe",
+    });
+    return { code: 0, out };
+  } catch (e) {
+    const err = e as { status?: number; stdout?: string; stderr?: string };
+    return { code: err.status ?? -1, out: `${err.stdout ?? ""}${err.stderr ?? ""}` };
+  }
+};
+
+const tmpFile = (name: string, content: string) => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-checks-"));
+  const p = join(dir, name);
+  writeFileSync(p, content);
+  return p;
+};
+
+describe("isDocsOnlyChange（G16 快速通道判据，按路径来源不按后缀）", () => {
+  it("docs/ 目录与仓库根说明文件算纯文档", () => {
+    expect(isDocsOnlyChange(["docs/prd/x.md"])).toBe(true);
+    expect(isDocsOnlyChange(["docs/a.md", "docs/b.md"])).toBe(true);
+    expect(isDocsOnlyChange(["README.md"])).toBe(true);
+    expect(isDocsOnlyChange(["AGENTS.md", "docs/a.md"])).toBe(true);
+  });
+  it("tests/fixtures 的 .md 是测试前提，算代码改动", () => {
+    expect(isDocsOnlyChange(["tests/fixtures/x.md"])).toBe(false);
+    expect(isDocsOnlyChange(["docs/a.md", "src/x.ts"])).toBe(false);
+  });
+  it("大小写与伪后缀不混进快速通道", () => {
+    expect(isDocsOnlyChange(["DOCS/x.md"])).toBe(false);
+    expect(isDocsOnlyChange(["README.tar.gz"])).toBe(false);
+  });
+  it("空清单不算纯文档（保守走全量）", () => {
+    expect(isDocsOnlyChange([])).toBe(false);
+  });
+});
+
+describe("guardedSrcModules（性能守卫触发名单反推）", () => {
+  const set = guardedSrcModules(ROOT);
+  it("覆盖度量台直接触及与其传递闭包", () => {
+    for (const rel of [
+      "config.ts",
+      "types.ts",
+      "tokenEstimator.ts",
+      "router.ts",
+      "pipeline/structureParser.ts",
+      "search/bm25.ts",
+      "session/parseCache.ts",
+    ]) {
+      expect(set.has(rel), `应覆盖 src/${rel}`).toBe(true);
+    }
+  });
+  it("未被度量台触及的模块不在名单", () => {
+    for (const rel of ["index.ts", "server.ts", "rowTable.ts"]) {
+      expect(set.has(rel), `不应覆盖 src/${rel}`).toBe(false);
+    }
+  });
+});
+
+describe("isGuardTrigger（确定性腿触发判定）", () => {
+  const set = guardedSrcModules(ROOT);
+  it("闭包内 src 模块触发，闭包外不触发", () => {
+    expect(isGuardTrigger("src/tokenEstimator.ts", set)).toBe(true);
+    expect(isGuardTrigger("src/index.ts", set)).toBe(false);
+  });
+  it("bench/ 与 tools/ 直接触发（P2-3①：度量台经 tools/csv 读语料）", () => {
+    expect(isGuardTrigger("bench/measure-perf.ts", set)).toBe(true);
+    expect(isGuardTrigger("tools/csv.ts", set)).toBe(true);
+  });
+  it("docs 不触发", () => {
+    expect(isGuardTrigger("docs/prd/x.md", set)).toBe(false);
+  });
+});
+
+describe("classifyDisableLine（豁免审计：须点名规则 + 带理由）", () => {
+  it("不含指令的普通行放行", () => {
+    expect(classifyDisableLine("const x = 1;")).toBe(null);
+    expect(classifyDisableLine("/* 普通注释 */")).toBe(null);
+  });
+  it("blanket 禁用（不点名规则）违规", () => {
+    expect(classifyDisableLine(`/* ${DISABLE} */`)).toContain("blanket");
+    expect(classifyDisableLine(`// ${DISABLE}-next-line`)).toContain("blanket");
+  });
+  it("点名规则但无理由违规", () => {
+    expect(classifyDisableLine(`// ${DISABLE}-next-line smart-read/no-exec`)).toContain("理由");
+    expect(classifyDisableLine(`/* ${DISABLE} smart-read/no-exec */`)).toContain("理由");
+  });
+  it("点名规则且带 -- 理由放行", () => {
+    expect(classifyDisableLine(`// ${DISABLE}-next-line smart-read/no-exec -- 探针用例`)).toBe(null);
+    expect(classifyDisableLine(`/* ${DISABLE} smart-read/no-exec -- 规则自身测试 */`)).toBe(null);
+  });
+});
+
+describe("fixture-hashes 子进程（fixture 内容变了清单没同笔更新 ⇒ 硬拦）", () => {
+  it("仓内清单与 fixture 一致时通过", { timeout: 20000 }, () => {
+    const r = runGate("gate/fixture-hashes.mjs");
+    expect(r.code, r.out).toBe(0);
+  });
+  it("注入错哈希清单（files 空表）⇒ 全数未登记，退出 1", { timeout: 20000 }, () => {
+    const bad = tmpFile("bad-hashes.json", JSON.stringify({ algorithm: "sha256", files: {} }));
+    const r = runGate("gate/fixture-hashes.mjs", [`--manifest=${bad}`]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("未登记");
+  });
+  it("清单路径不存在 ⇒ 硬报错退出 1（不静默跳过）", { timeout: 20000 }, () => {
+    const r = runGate("gate/fixture-hashes.mjs", ["--manifest=" + join(tmpdir(), "no-such-manifest.json")]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("缺清单");
+  });
+});
+
+describe("deps-allowlist 子进程（R3 运行时依赖白名单）", () => {
+  const LEGAL = {
+    "@modelcontextprotocol/sdk": "^1",
+    "remark-frontmatter": "^5",
+    "remark-parse": "^11",
+    unified: "^11",
+    zod: "^3",
+  };
+  it("五个合法依赖 ⇒ 通过", { timeout: 20000 }, () => {
+    const r = runGate("gate/deps-allowlist.mjs", [tmpFile("package.json", JSON.stringify({ dependencies: LEGAL }))]);
+    expect(r.code, r.out).toBe(0);
+  });
+  it("名单外依赖 ⇒ 退出 1", { timeout: 20000 }, () => {
+    const r = runGate("gate/deps-allowlist.mjs", [
+      tmpFile("package.json", JSON.stringify({ dependencies: { ...LEGAL, lodash: "^4" } })),
+    ]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("lodash");
+  });
+  it("名单内依赖缺失 ⇒ 退出 1（摘掉后同名包偷偷塞回才能被察觉）", { timeout: 20000 }, () => {
+    const incomplete = Object.fromEntries(Object.entries(LEGAL).filter(([name]) => name !== "zod"));
+    const r = runGate("gate/deps-allowlist.mjs", [
+      tmpFile("package.json", JSON.stringify({ dependencies: incomplete })),
+    ]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("zod");
+  });
+});

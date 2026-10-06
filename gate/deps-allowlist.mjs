@@ -19,12 +19,16 @@ const ALLOWED = [
   { name: "zod", ruling: "M1 骨架设计（2026-09-14）：工具入参 schema 校验" },
 ];
 
+/** ruling 必须含可追溯的引用标记（日期 / 裁定编号 / 章节号），空泛一句话不算留痕（2026-10-06 复审 P2-5） */
+const RULING_REF = /(?:\d{4}-\d{2}-\d{2}|裁定\s*\d+|§)/;
 const malformed = ALLOWED.filter(
-  (e) => !e || typeof e.name !== "string" || typeof e.ruling !== "string" || !e.ruling.trim(),
+  (e) =>
+    !e || typeof e.name !== "string" || typeof e.ruling !== "string" || !e.ruling.trim() || !RULING_REF.test(e.ruling),
 );
 if (malformed.length) {
   console.error(
-    `R3 依赖白名单：${malformed.length} 个条目缺 name 或 ruling（裁定留痕）。放行动作必须写明依据哪条裁定（AGENTS.md §2.7）。`,
+    `R3 依赖白名单：${malformed.length} 个条目缺 name/ruling 或 ruling 无引用标记（日期、裁定编号、§章节）。` +
+      `放行动作必须写明依据哪条裁定（AGENTS.md §2.7）。`,
   );
   process.exit(1);
 }
