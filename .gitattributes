@@ -11,3 +11,10 @@ gate/*_baseline.json text eol=lf
 
 # 度量台语料是脚本生成的，换行不参与比较，别在 checkout 时改写
 bench/corpus/* -text
+
+# Markdown 全仓锁 LF（2026-10-06 对抗复审复核 P2-2）：此前 `*.md` 无规则，`core.autocrlf=true`
+# 的机器全新 checkout 会把 tests/fixtures/*.md 落成 CRLF，钉逐字内容的测试当场红。
+# docs/ 同锁无副作用（纯文本文档，LF 本来就是仓内形态）。例外：二进制伪装 fixture 绝不能
+# 参与换行规范化（`text` 会对它强转），保持 -text 压过上面的 *.md 通配。
+*.md text eol=lf
+tests/fixtures/binary-as-md.md -text
