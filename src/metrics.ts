@@ -2,7 +2,10 @@
  * 运行时度量钩子 + 本地落盘（裁定 13）。
  *
  * 默认 sink 是空操作——本模块不得成为读取管线的功能依赖（PRD §2.3.6 限定：遥测是旁路观察）。
- * telemetry.ts 通过 setMetricsSink 接入本地 JSONL 落盘（默认关、用户配置开启、写失败静默）。
+ * sink 由 Runtime 按实例持有（2026-10-06 洞 2b 修复）：每个服务实例按自己的配置装或不装，
+ * 关态实例的请求一个字也不进别人的 sink——"关闭时行为完全不变"按实例成立。
+ * （旧实现是模块级单例只装不拆：同进程第二个实例配置关遥测，请求仍落进第一个实例的落盘器。）
+ * telemetry.ts 的 createFileSink 是唯一的落盘实现（默认关、用户配置开启、写失败静默）。
  */
 import type { Mode, ToolName } from "./types.js";
 
@@ -19,11 +22,18 @@ export interface RequestMetric {
   path?: string;
   /** 磁盘字节数（stat） */
   size_bytes?: number;
-  /** 本次响应的续读游标（content_offset 或 outline_from_line），无续读为 0 */
-  continue_offset?: number;
+  /**
+   * 本次响应的续读游标：section 是 content_offset（字符偏移），outline 是 outline_from_line（行号）。
+   * 2026-10-06 由 continue_offset 改名——对外游标已随裁定 22⑤ 换行号语义，旧名会让读日志的人
+   * 把 outline 的行号当字符偏移。无续读时字段缺省（JSONL 里这个键不出现），不是 0。
+   */
+  continue_cursor?: number;
   /** 解析耗时（毫秒），缓存命中时为 0 */
   parse_ms?: number;
-  /** 呈现形态（outline 的 form/encoding，section/status 无此字段） */
+  /**
+   * 呈现形态：outline 印 form/encoding；search 复用此字段印命中条数与 limit/context 的生效值
+   * （2026-10-06，查询词原文永不记——裁定 13"永不记文档内容"）；section 无此字段。
+   */
   presentation?: string;
   /** 结构质量评分 [0,1]（outline 响应回带，其余工具无） */
   score?: number;
@@ -33,14 +43,11 @@ export interface MetricsSink {
   record(metric: RequestMetric): void;
 }
 
-let sink: MetricsSink = { record: () => {} };
+/** 默认空操作：遥测关闭时的 sink，读取行为与"没有遥测"完全一致 */
+export const noopMetricsSink: MetricsSink = { record: () => {} };
 
-export function setMetricsSink(next: MetricsSink): void {
-  sink = next;
-}
-
-export function recordMetric(metric: RequestMetric): void {
-  // 旁路观察不得影响读取：M3 的落盘 sink 抛什么（磁盘满、权限、编码）都在这里吞掉
+export function recordMetric(sink: MetricsSink, metric: RequestMetric): void {
+  // 旁路观察不得影响读取：落盘 sink 抛什么（磁盘满、权限、编码）都在这里吞掉
   try {
     sink.record(metric);
   } catch {

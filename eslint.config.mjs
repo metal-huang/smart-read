@@ -77,5 +77,15 @@ export default tseslint.config(
     },
   },
 
+  // 洞 2 守门（2026-10-06）：tests/bench 禁止裸 createSmartReadServer() / new Runtime()——
+  // 裸构造会读执行机本人的 ~/.smartread/config.json（遥测/白名单/首行开关串进用例）。
+  // src/index.ts 的生产裸构造是正当默认，不在此列。
+  {
+    files: ["tests/**/*.ts", "bench/**/*.ts"],
+    rules: {
+      "smart-read/no-bare-runtime": "error",
+    },
+  },
+
   prettier, // 必须挂末位：关掉与 Prettier 打架的格式类规则
 );

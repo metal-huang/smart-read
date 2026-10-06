@@ -15,11 +15,16 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createSmartReadServer } from "../../src/server.js";
+import { Runtime } from "../../src/runtime.js";
 import type { Envelope } from "../../src/types.js";
 import { forwardSlash } from "../helpers/paths.js";
 
 const ENTRY = fileURLToPath(new URL("../../src/index.ts", import.meta.url));
 const STRUCTURED = fileURLToPath(new URL("../fixtures/structured-3-levels.md", import.meta.url));
+/** 洞 2（2026-10-06）：子进程与 in-process 服务都要与开发者本人的 ~/.smartread 隔离 */
+const TMP = fileURLToPath(new URL("../.tmp/stdio-hook/", import.meta.url));
+const FAKE_HOME = join(TMP, "fake-home");
+const ABSENT_CONFIG = join(TMP, "absent-config.json");
 
 interface StdioSession {
   child: ChildProcess;
@@ -32,7 +37,12 @@ interface StdioSession {
 }
 
 function spawnServer(): StdioSession {
-  const child = spawn(process.execPath, ["--import", "tsx", ENTRY], { stdio: ["pipe", "pipe", "pipe"] });
+  // 子进程跑的是生产入口（裸 createSmartReadServer()，会读家目录配置）：
+  // HOME/USERPROFILE 指到临时假家目录，开发者本人开了遥测也写不到真家目录
+  const child = spawn(process.execPath, ["--import", "tsx", ENTRY], {
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, HOME: FAKE_HOME, USERPROFILE: FAKE_HOME },
+  });
   let stdout = "";
   let stderr = "";
   let exited = false;
@@ -119,7 +129,7 @@ describe("反斜杠静默无响应（backlog 2026-10-05）", () => {
 });
 
 async function assertHintForwardSlash(docPath: string): Promise<void> {
-  const server = createSmartReadServer();
+  const server = createSmartReadServer(new Runtime({ configPath: ABSENT_CONFIG }));
   const client = new Client({ name: "test-client", version: "0.0.1" });
   const [ct, st] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(st), client.connect(ct)]);

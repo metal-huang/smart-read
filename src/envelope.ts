@@ -1,6 +1,6 @@
 /** 信封构造器 + next_actions_hint 生成（设计 §4.1）。 */
 import { estimateTokens } from "./tokenEstimator.js";
-import { recordMetric } from "./metrics.js";
+import { recordMetric, type MetricsSink } from "./metrics.js";
 import type { Envelope, Mode, ToolName } from "./types.js";
 
 export interface EnvelopeInput {
@@ -17,7 +17,8 @@ export interface EnvelopeInput {
   /** 裁定 13 补全字段：路径、文档大小、续读游标、解析耗时、呈现形态、评分 */
   path?: string;
   sizeBytes?: number;
-  continueOffset?: number;
+  /** 续读游标（遥测字段 continue_cursor）：section 是字符偏移、outline 是行号；无续读缺省 */
+  continueCursor?: number;
   parseMs?: number;
   presentation?: string;
   score?: number;
@@ -40,9 +41,10 @@ export function buildEnvelope(input: EnvelopeInput): Envelope {
   return envelope;
 }
 
-/** 遥测记录（裁定 13 旁路）：与构造分家，由 handler 对最终交付的信封调一次——回校的弃用候选不得落账 */
-export function recordEnvelopeMetric(input: EnvelopeInput, envelope: Envelope): void {
-  recordMetric({
+/** 遥测记录（裁定 13 旁路）：与构造分家，由 handler 对最终交付的信封调一次——回校的弃用候选不得落账。
+ * sink 必传（洞 2b，2026-10-06）：遥测归属发起请求的 Runtime 实例，缺省兜空操作会让"漏传"与"关态"不可分辨。 */
+export function recordEnvelopeMetric(input: EnvelopeInput, envelope: Envelope, sink: MetricsSink): void {
+  recordMetric(sink, {
     tool: input.tool,
     doc_version: envelope.doc_version,
     mode: envelope.mode,
@@ -51,16 +53,16 @@ export function recordEnvelopeMetric(input: EnvelopeInput, envelope: Envelope): 
     cache_hit: input.cacheHit ?? false,
     path: input.path,
     size_bytes: input.sizeBytes,
-    continue_offset: input.continueOffset,
+    continue_cursor: input.continueCursor,
     parse_ms: input.parseMs,
     presentation: input.presentation,
     score: input.score,
   });
 }
 
-export function makeEnvelope(input: EnvelopeInput): Envelope {
+export function makeEnvelope(input: EnvelopeInput, sink: MetricsSink): Envelope {
   const envelope = buildEnvelope(input);
-  recordEnvelopeMetric(input, envelope);
+  recordEnvelopeMetric(input, envelope, sink);
   return envelope;
 }
 

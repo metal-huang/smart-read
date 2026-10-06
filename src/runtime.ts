@@ -3,19 +3,32 @@
  * 进程里只有两样共享物——解析缓存（ParseCache，按 docKey+版本材料键控）与访问边界（AccessPolicy，
  * 白名单 + 大小上限）。没有会话、没有 TTL、没有轨迹记账：版本一致性由 doc_version CAS 戳闭环
  * （裁定 30），调用方回传戳即是全部"状态"。
- * 测试一律显式传 configPath，免得开发者本人的 ~/.smartread/config.json 影响用例。
+ * 测试一律显式传 configPath，免得开发者本人的 ~/.smartread/config.json 影响用例
+ * （洞 2，2026-10-06：开了遥测的配置会让裸构造的实例往真实家目录写测试流量；
+ * tests/bench 由 ESLint 规则 smart-read/no-bare-runtime 守门）。
  */
 import { AccessPolicy } from "./accessPolicy.js";
+import { noopMetricsSink, type MetricsSink } from "./metrics.js";
 import { ParseCache } from "./session/parseCache.js";
+import { createFileSink } from "./telemetry.js";
 
 export class Runtime {
   /** 进程级解析缓存（裁定 2）：跨调用共享，TTL + 字节预算双闸 */
   readonly parseCache = new ParseCache();
   /** G3：访问边界（目录白名单 + 大小上限） */
   readonly policy: AccessPolicy;
+  /**
+   * 遥测 sink 按实例持有（2026-10-06 洞 2b）：本实例的配置开才装落盘器、关即是空操作——
+   * 旧实现是模块级单例只装不拆，同进程第二个实例（配置关）的请求会继续写进第一个实例的 sink。
+   */
+  readonly metricsSink: MetricsSink;
 
-  constructor(options: { configPath?: string } = {}) {
+  constructor(options: { configPath?: string; metricsDir?: string; metricsSink?: MetricsSink } = {}) {
     this.policy = new AccessPolicy(options.configPath);
+    // metricsDir 是测试隔离缝（落点改到临时目录）；生产不传，落点仍是 ~/.smartread/metrics（裁定 13）
+    this.metricsSink =
+      options.metricsSink ??
+      (this.policy.convenience.telemetryEnabled ? createFileSink(options.metricsDir) : noopMetricsSink);
   }
 
   /** 每请求入口顺带回收空闲解析条目（惰性清扫，无后台定时器） */

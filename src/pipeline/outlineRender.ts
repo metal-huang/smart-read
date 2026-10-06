@@ -86,16 +86,19 @@ function flatten(roots: IndexedNode[], keepLevels: number | null, tags: Readonly
  * @param totalTokens 全文折算 token，用于判断"导航是否比正文还贵"（裁定 12③）
  * @param present.degraded 降级模式的段落组列表本身就是平铺形态（设计 §5.2-5）
  * @param present.firstLineInToc 裁定 21 的开关：真源在 config，由调用方传入以便两态都能测
+ * @param present.firstLineChars 首行截断长度（必传，2026-10-06 洞 1 修复）：compact 满配成本判据
+ *   与渲染截断都用它——曾是带 CONFIG 兜底的默认参数，"漏传"与"故意用默认"不可分辨，
+ *   建缓存支因此静默回退 40 长达十天（同一 bug 的第二次断链）
  * @param tagsBySection 批 B 裁定 4 的高频词 tags（节 id → 词表）；缺省 = 无 tags（测试与旧调用点两态）
  */
 export function renderOutline(
   roots: IndexedNode[],
   score: StructureScore | undefined,
   totalTokens: number,
-  present: { degraded: boolean; firstLineInToc: boolean; firstLineChars?: number },
+  present: { degraded: boolean; firstLineInToc: boolean; firstLineChars: number },
   tagsBySection?: ReadonlyMap<string, string[]>,
 ): RenderedOutline {
-  const { degraded, firstLineInToc: firstLineOn, firstLineChars = CONFIG.outlineFirstLineChars } = present;
+  const { degraded, firstLineInToc: firstLineOn, firstLineChars } = present;
   const totalEntries = countNodes(roots);
   const keepLevels = foldLine(score, totalEntries, degraded);
   const full = flatten(roots, keepLevels, tagsBySection ?? new Map());
@@ -181,16 +184,13 @@ function firstLineRow(entry: OutlineEntry, maxChars: number): string {
 }
 
 /** 一个条目渲染出的物理行：标题行；开关开态且该条给了正文首行时再多一行 */
-function outlineBlock(entry: OutlineEntry, maxChars: number = CONFIG.outlineFirstLineChars): string[] {
+function outlineBlock(entry: OutlineEntry, maxChars: number): string[] {
   const line = outlineLine(entry);
   return entry.summary_preview.length > 0 ? [line, firstLineRow(entry, maxChars)] : [line];
 }
 
 /** 本窗的目录文本（文档序；开关关时一行一条，开态下叶子节占两行） */
-export function renderOutlineLines(
-  entries: OutlineEntry[],
-  firstLineChars: number = CONFIG.outlineFirstLineChars,
-): string {
+export function renderOutlineLines(entries: OutlineEntry[], firstLineChars: number): string {
   return entries.flatMap((e) => outlineBlock(e, firstLineChars)).join("\n");
 }
 
@@ -198,10 +198,7 @@ export function renderOutlineLines(
  * 一条目录块的字节与物理行数。字节按**渲染出的行**用 Buffer.byteLength 精确算（裁定 22 换口径，
  * 折算估算从此只管信封的 token_estimate 与节级规模）。每行各多算一个换行字节，整窗保守多算 1 字节。
  */
-function blockFootprint(
-  entry: OutlineEntry,
-  firstLineChars: number = CONFIG.outlineFirstLineChars,
-): { bytes: number; lines: number } {
+function blockFootprint(entry: OutlineEntry, firstLineChars: number): { bytes: number; lines: number } {
   const block = outlineBlock(entry, firstLineChars);
   return {
     bytes: block.reduce((sum, line) => sum + Buffer.byteLength(line, "utf8") + 1, 0),
@@ -219,7 +216,7 @@ export function paginateOutline(
   entries: OutlineEntry[],
   fromLine: number | undefined,
   limits: OutlineLimits,
-  firstLineChars: number = CONFIG.outlineFirstLineChars,
+  firstLineChars: number,
 ): OutlineWindow {
   let start = entries.length; // fromLine 越过所有起始行 ⇒ 空窗（router 报 notice，不报错）
   for (let i = 0; i < entries.length; i++) {

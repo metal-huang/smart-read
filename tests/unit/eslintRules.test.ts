@@ -8,6 +8,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import noExec from "../../gate/eslint-rules/no-exec.mjs";
 import noNetwork from "../../gate/eslint-rules/no-network.mjs";
 import noRegexMarkdown from "../../gate/eslint-rules/no-regex-markdown.mjs";
+import noBareRuntime from "../../gate/eslint-rules/no-bare-runtime.mjs";
 
 /** ESLint 10 的类型里没声明这几个静态挂钩（运行时必须赋值，否则 RuleTester 去找 mocha 直接炸） */
 type TesterHooks = typeof RuleTester & {
@@ -90,6 +91,22 @@ describe("smart-read/no-exec", () => {
       { code: `import repl from "node:repl"; void repl;`, errors: [{ messageId: "module" }] },
       { code: `eval("1+1");`, errors: [{ messageId: "eval" }] },
       { code: `new Function("return 1")();`, errors: [{ messageId: "eval" }] },
+    ],
+  });
+});
+
+describe("smart-read/no-bare-runtime（洞 2 守门，2026-10-06）", () => {
+  ruleTester.run("no-bare-runtime", asRule(noBareRuntime), {
+    valid: [
+      { code: `const s = createSmartReadServer(new Runtime({ configPath: "/tmp/absent.json" })); void s;` },
+      { code: `const rt = new Runtime({ configPath: "/tmp/absent.json" }); void rt;` },
+      // 带参但不含 configPath 不在本条扫描面（metricsSink 注入等测试缝照样合法；configPath 的"必须给"
+      // 由规则套用的目录范围（tests/bench）+ 本条共同表达，src 的生产裸构造不由本条拦）
+      { code: `const rt = new Runtime({ metricsSink: sink }); void rt;` },
+    ],
+    invalid: [
+      { code: `const s = createSmartReadServer(); void s;`, errors: [{ messageId: "bare" }] },
+      { code: `const rt = new Runtime(); void rt;`, errors: [{ messageId: "bare" }] },
     ],
   });
 });

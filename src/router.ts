@@ -29,6 +29,7 @@ import {
 import { cwdAnchor, type PathAnchor } from "./roots.js";
 import { identityFromStat } from "./pathIdentity.js";
 import { type Runtime } from "./runtime.js";
+import { type MetricsSink } from "./metrics.js";
 import { makeDocVersion, parseCacheKey, parsedWeight } from "./session/parseCache.js";
 import { parseStructure } from "./pipeline/structureParser.js";
 import { detect } from "./pipeline/formatDetector.js";
@@ -89,15 +90,24 @@ function deriveTitle(roots: IndexedNode[], absPath: string, mode: Mode): string 
 const STALE_STAMP_NOTICE =
   "你带的版本戳与当前版本不符（文件在你取戳后很可能被改过，也不排除戳来自别份文档）。已按当前版本照读；你手里的目录和已读内容可能过期，建议重取目录";
 
-function businessFailure(tool: ToolName, reason: string, hints: string[], docVersion?: string): Envelope {
-  return makeEnvelope({
-    tool,
-    docVersion,
-    mode: "plain_text",
-    modeReason: reason,
-    payload: null,
-    nextActionsHint: hints,
-  });
+function businessFailure(
+  tool: ToolName,
+  reason: string,
+  hints: string[],
+  sink: MetricsSink,
+  docVersion?: string,
+): Envelope {
+  return makeEnvelope(
+    {
+      tool,
+      docVersion,
+      mode: "plain_text",
+      modeReason: reason,
+      payload: null,
+      nextActionsHint: hints,
+    },
+    sink,
+  );
 }
 
 /** 出口统一收尾：裁定 29 的锚定 notice（cwd 回退声明）是信封组装后的旁路追加 */
@@ -110,6 +120,7 @@ function withNotice(envelope: Envelope, notice: string | undefined): Envelope {
 function unresolvedFailure(
   tool: "smart_read_section" | "smart_read_search",
   reason: string,
+  sink: MetricsSink,
   opts: { requested?: string; docVersion?: string; path?: string } = {},
 ): Envelope {
   const hintPath = opts.path ?? "<markdown 文件路径>";
@@ -117,14 +128,17 @@ function unresolvedFailure(
     outlineHint(hintPath),
     tool === "smart_read_search" ? searchHint(hintPath) : sectionRetryHint(hintPath, opts.docVersion),
   ];
-  return makeEnvelope({
-    tool,
-    docVersion: opts.docVersion,
-    mode: "plain_text",
-    modeReason: reason,
-    payload: { requested: opts.requested },
-    nextActionsHint: hints,
-  });
+  return makeEnvelope(
+    {
+      tool,
+      docVersion: opts.docVersion,
+      mode: "plain_text",
+      modeReason: reason,
+      payload: { requested: opts.requested },
+      nextActionsHint: hints,
+    },
+    sink,
+  );
 }
 
 type Loaded =
@@ -140,6 +154,7 @@ function buildParsedDoc(
   sizeBytes: number,
   source: string,
   firstLineInToc: boolean,
+  firstLineChars: number,
 ): { doc: ParsedDoc; parseMs: number } {
   const t0 = performance.now();
   const empty = source.trim().length === 0;
@@ -170,7 +185,9 @@ function buildParsedDoc(
     frontmatter: parse.frontmatter,
     frontmatterRaw: parse.frontmatterRaw,
     // 折叠后的呈现序列随文档版本缓存：翻页请求因此只付窗口成本（设计 §4.2-6）
-    // 呈现序列随文档缓存：开关（裁定 21）取的是进程启动时读定的 config，故缓存不会跨开关串味
+    // 呈现序列随文档缓存：开关与首行长度（裁定 21）取的是 Runtime 构造时读定的 config，
+    // 而解析缓存也按 Runtime 实例持有，故缓存不会跨配置串味（2026-10-06 洞 1 修复：
+    // 建缓存这一支此前根本没有长度形参，compact 满配成本静默按默认 40 算）
     outline: renderOutline(
       indexed.roots,
       score,
@@ -178,6 +195,7 @@ function buildParsedDoc(
       {
         degraded: mode === "degraded_summary",
         firstLineInToc,
+        firstLineChars,
       },
       tags,
     ),
@@ -202,10 +220,11 @@ async function resolveInputPath(
   anchor: PathAnchor,
   rawPath: string,
   tool: ToolName,
+  sink: MetricsSink,
 ): Promise<{ absPath: string; notice?: string; envelope?: never } | { envelope: Envelope; absPath?: never }> {
   const resolved = await anchor.resolvePath(rawPath);
   if (!resolved.ok) {
-    return { envelope: businessFailure(tool, resolved.reason, [outlineHint("<绝对路径>")]) };
+    return { envelope: businessFailure(tool, resolved.reason, [outlineHint("<绝对路径>")], sink) };
   }
   return { absPath: resolved.absPath, notice: resolved.notice };
 }
@@ -218,7 +237,7 @@ async function openTarget(
   tool: ToolName,
 ): Promise<{ ok: true; absPath: string; notice?: string } | { ok: false; envelope: Envelope }> {
   rt.sweep();
-  const target = await resolveInputPath(anchor, args.path, tool);
+  const target = await resolveInputPath(anchor, args.path, tool, rt.metricsSink);
   if (target.envelope) return { ok: false, envelope: target.envelope };
   return { ok: true, absPath: target.absPath, notice: target.notice };
 }
@@ -242,12 +261,15 @@ async function loadDocByPath(
   // G3 白名单先于任何磁盘动作：越界路径连"存在与否"都不去探测
   const denied = rt.policy.checkPath(absPath);
   if (denied) {
-    return { ok: false, envelope: businessFailure(tool, denied, [outlineHint("<markdown 文件路径>")]) };
+    return { ok: false, envelope: businessFailure(tool, denied, [outlineHint("<markdown 文件路径>")], rt.metricsSink) };
   }
   // G1 扩展名闸门同样在 stat 之前：非 Markdown 不必碰文件系统（.env / .py / .pdf 一律 Level 2）
   const byName = detect(absPath);
   if (!byName.ok) {
-    return { ok: false, envelope: businessFailure(tool, byName.reason, [outlineHint("<markdown 文件路径>")]) };
+    return {
+      ok: false,
+      envelope: businessFailure(tool, byName.reason, [outlineHint("<markdown 文件路径>")], rt.metricsSink),
+    };
   }
   let statResult;
   try {
@@ -256,7 +278,12 @@ async function loadDocByPath(
   } catch {
     return {
       ok: false,
-      envelope: businessFailure(tool, `文件不存在或不可访问: ${absPath}`, [outlineHint("<markdown 文件路径>")]),
+      envelope: businessFailure(
+        tool,
+        `文件不存在或不可访问: ${absPath}`,
+        [outlineHint("<markdown 文件路径>")],
+        rt.metricsSink,
+      ),
     };
   }
   // G2 大小上限：用 stat 的字节数判定，超限**不读入内存**
@@ -267,6 +294,7 @@ async function loadDocByPath(
         tool,
         `文件 ${statResult.size} 字节，超过上限 ${rt.policy.maxFileSizeBytes} 字节：${absPath}。已拒读（不载入内存）；请拆分成小文件，或在 ${rt.policy.configPath} 调大 maxFileSizeBytes`,
         [outlineHint("<更小的 markdown 文件路径>")],
+        rt.metricsSink,
       ),
     };
   }
@@ -289,7 +317,7 @@ async function loadDocByPath(
     } catch {
       return {
         ok: false,
-        envelope: businessFailure(tool, `文件读取失败: ${absPath}`, [outlineHint(absPath)]),
+        envelope: businessFailure(tool, `文件读取失败: ${absPath}`, [outlineHint(absPath)], rt.metricsSink),
       };
     }
     material = `content:${createHash("sha256").update(bytes).digest("hex")}`;
@@ -315,7 +343,7 @@ async function loadDocByPath(
       } catch {
         return {
           ok: false,
-          envelope: businessFailure(tool, `文件读取失败: ${absPath}`, [outlineHint(absPath)]),
+          envelope: businessFailure(tool, `文件读取失败: ${absPath}`, [outlineHint(absPath)], rt.metricsSink),
         };
       }
     }
@@ -324,7 +352,7 @@ async function loadDocByPath(
     if (!sniffed.ok) {
       return {
         ok: false,
-        envelope: businessFailure(tool, sniffed.reason, [outlineHint("<markdown 文件路径>")]),
+        envelope: businessFailure(tool, sniffed.reason, [outlineHint("<markdown 文件路径>")], rt.metricsSink),
       };
     }
     const built = buildParsedDoc(
@@ -335,6 +363,7 @@ async function loadDocByPath(
       Number(statResult.size),
       bytes.toString("utf8").replace(/^\uFEFF/, ""),
       rt.policy.convenience.outlineFirstLineEnabled,
+      rt.policy.convenience.outlineFirstLineChars,
     );
     parsed = built.doc;
     parseMs = built.parseMs;
@@ -384,6 +413,7 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
       "smart_read_outline",
       `目录续读游标作废：你带的版本戳与当前版本不符（文件在你取戳后很可能被改过，也不排除戳来自别份文档），跨页目录可能来自不同版本、拼起来就是撕裂的。已拒绝本页——从第一页重取目录（不带 outline_from_line）`,
       [outlineHint(p.absPath)],
+      rt.metricsSink,
     );
   }
 
@@ -428,7 +458,7 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
       "本次响应的固定开销已占满预算：只交付信封与元信息，目录文本从略",
     ];
   }
-  recordEnvelopeMetric(built.input, built.envelope);
+  recordEnvelopeMetric(built.input, built.envelope, rt.metricsSink);
   return finalizeEnvelope(built.envelope, opened.notice);
 }
 
@@ -439,7 +469,7 @@ interface OutlineResponseInput {
   cacheHit: boolean;
   window: OutlineWindow;
   fromLine?: number;
-  firstLineChars?: number;
+  firstLineChars: number;
   parseMs?: number;
 }
 
@@ -524,7 +554,7 @@ function outlineEnvelope({
     cacheHit,
     path: p.absPath,
     sizeBytes: p.sizeBytes,
-    continueOffset: window.next_outline_from_line ?? undefined,
+    continueCursor: window.next_outline_from_line ?? undefined,
     parseMs,
     presentation: `${rendered.presentation.form}/${rendered.presentation.encoding}`,
     score: p.score?.score,
@@ -802,7 +832,7 @@ function locateSection(p: ParsedDoc, args: SectionArgs, docVersion: string): Loc
   return { node, notices };
 }
 
-/** section 两个出口（散行区 / 正常节）共用的信封骨架：两路的差异只在 payload/hints/notices/continueOffset */
+/** section 两个出口（散行区 / 正常节）共用的信封骨架：两路的差异只在 payload/hints/notices/continueCursor */
 function sectionEnvelope(
   p: ParsedDoc,
   opts: {
@@ -812,25 +842,29 @@ function sectionEnvelope(
     notices: string[];
     truncated: boolean;
     cacheHit: boolean;
-    continueOffset?: number;
+    continueCursor?: number;
     parseMs?: number;
   },
+  sink: MetricsSink,
 ): Envelope {
-  return makeEnvelope({
-    tool: "smart_read_section",
-    docVersion: opts.docVersion,
-    mode: p.mode,
-    modeReason: p.modeReason,
-    payload: opts.payload,
-    nextActionsHint: opts.hints,
-    notices: opts.notices.length > 0 ? opts.notices : undefined,
-    truncated: opts.truncated,
-    cacheHit: opts.cacheHit,
-    path: p.absPath,
-    sizeBytes: p.sizeBytes,
-    continueOffset: opts.continueOffset,
-    parseMs: opts.parseMs,
-  });
+  return makeEnvelope(
+    {
+      tool: "smart_read_section",
+      docVersion: opts.docVersion,
+      mode: p.mode,
+      modeReason: p.modeReason,
+      payload: opts.payload,
+      nextActionsHint: opts.hints,
+      notices: opts.notices.length > 0 ? opts.notices : undefined,
+      truncated: opts.truncated,
+      cacheHit: opts.cacheHit,
+      path: p.absPath,
+      sizeBytes: p.sizeBytes,
+      continueCursor: opts.continueCursor,
+      parseMs: opts.parseMs,
+    },
+    sink,
+  );
 }
 
 /**
@@ -878,6 +912,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
           : "已在当前版本重新定位到那一节：用 hint 里不带 content_offset 的调用从头读它"
       }`,
       hints,
+      rt.metricsSink,
       docVersion,
     );
   }
@@ -900,6 +935,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
           "smart_read_section",
           `start_from_line=${args.start_from_line} 落出了散行区（第 1-${preambleEnd} 行）——它只接受落在所读区域内的行号`,
           [outlineHint(p.absPath)],
+          rt.metricsSink,
           docVersion,
         );
       } else {
@@ -925,25 +961,29 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     );
     const firstRoot = p.roots[0];
     return finalizeEnvelope(
-      sectionEnvelope(p, {
-        docVersion,
-        payload,
-        hints: payload.truncated
-          ? [sectionOffsetHint(p.absPath, payload.line_range, payload.next_content_offset ?? 0, docVersion)]
-          : [sectionHint(p.absPath, firstRoot.lineRange, 0, docVersion), searchHint(p.absPath)],
-        notices,
-        truncated: payload.truncated,
-        cacheHit,
-        continueOffset: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
-        parseMs,
-      }),
+      sectionEnvelope(
+        p,
+        {
+          docVersion,
+          payload,
+          hints: payload.truncated
+            ? [sectionOffsetHint(p.absPath, payload.line_range, payload.next_content_offset ?? 0, docVersion)]
+            : [sectionHint(p.absPath, firstRoot.lineRange, 0, docVersion), searchHint(p.absPath)],
+          notices,
+          truncated: payload.truncated,
+          cacheHit,
+          continueCursor: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
+          parseMs,
+        },
+        rt.metricsSink,
+      ),
       opened.notice,
     );
   }
 
   const located = locateSection(p, args, docVersion);
   if ("miss" in located) {
-    return unresolvedFailure("smart_read_section", located.miss, {
+    return unresolvedFailure("smart_read_section", located.miss, rt.metricsSink, {
       requested: args.heading ?? String(args.line ?? ""),
       docVersion,
       path: p.absPath,
@@ -967,6 +1007,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
         "smart_read_section",
         `start_from_line=${sfl} 落出了《${node.title}》的范围（第 ${node.lineRange[0]}-${node.lineRange[1]} 行）——它只接受落在本节直接内容内的行号`,
         [sectionHint(p.absPath, node.lineRange, 0, docVersion), outlineHint(p.absPath)],
+        rt.metricsSink,
         docVersion,
       );
     } else if (sfl > node.meta.directEndLine) {
@@ -1023,16 +1064,20 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
   // 漂移不拒读（裁定 24）：正文照给，偏移与新坐标写在 notices 里，重不重取大纲由调用方判
   const allNotices = [...locateNotices, ...startNotices, ...notices];
   return finalizeEnvelope(
-    sectionEnvelope(p, {
-      docVersion,
-      payload,
-      hints,
-      notices: allNotices,
-      truncated: payload.truncated,
-      cacheHit,
-      continueOffset: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
-      parseMs,
-    }),
+    sectionEnvelope(
+      p,
+      {
+        docVersion,
+        payload,
+        hints,
+        notices: allNotices,
+        truncated: payload.truncated,
+        cacheHit,
+        continueCursor: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
+        parseMs,
+      },
+      rt.metricsSink,
+    ),
     opened.notice,
   );
 }
@@ -1105,6 +1150,9 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
       path: p.absPath,
       sizeBytes: p.sizeBytes,
       parseMs,
+      // 遥测维度（2026-10-06 §三-8）：命中条数与 limit/context 的**生效值**（钳制后）复用 presentation
+      // 字段印出；查询词原文永不记（裁定 13"永不记文档内容"——查询词常是正文里抄出的一句），只记码位数
+      presentation: `hits=${formatted.shownHits}/${formatted.totalHits} limit=${maxHits} context=${context} qchars=${Array.from(args.query).length}`,
     };
     return { input, envelope: buildEnvelope(input) };
   };
@@ -1133,6 +1181,6 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
       "本次响应的固定开销已占满预算：只交付命中统计，命中文本从略——请收窄查询或减小 context 重试",
     ];
   }
-  recordEnvelopeMetric(built.input, built.envelope);
+  recordEnvelopeMetric(built.input, built.envelope, rt.metricsSink);
   return finalizeEnvelope(built.envelope, opened.notice);
 }

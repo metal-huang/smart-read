@@ -183,7 +183,8 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 - 有文件但读不出来（JSON 语法错、字段类型错）= **拒绝一切读取并说明原因**：白名单是你显式划的边界，静默失效比报错危险。
 - 比对前先 `realpath` 解析，符号链接逃不出去；Windows 下大小写与正反斜杠已归一。
 - `allowedDirs` 里 `~` 可指主目录：`~/docs`、`~\docs`、`~` 本身都会展开；`~user`、`$HOME`、`%USERPROFILE%` 不展开也不报错（请写绝对路径）。展开只是写法便利、不圈禁在主目录内——`~/../etc` 与直接写绝对路径等价（配置文件本身就是信任根）。
-- 便利字段（`telemetry` / `outlineFirstLineEnabled` / `outlineFirstLineChars`）解读失败只回退默认，不牵连读取。
+- 便利字段（`telemetry` / `outlineFirstLineEnabled` / `outlineFirstLineChars`）解读失败只回退默认，不牵连读取。`telemetry` 必须写成 `{ "enabled": true }` 这种对象形态，写成 `"telemetry": true` 会静默不生效。
+- 遥测开了之后日志落在 **`~/.smartread/metrics/YYYYMMDD.jsonl`**（按日切分，只记元数据、永不记文档内容，写失败静默）。回读出周级轨迹报告：`npm run analyze:metrics [天数=7]`。
 
 **开关：正文首行进不进目录（默认关）**
 

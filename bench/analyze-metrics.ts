@@ -20,6 +20,8 @@ interface MetricRow {
   cache_hit: boolean;
   path?: string;
   size_bytes?: number;
+  /** 2026-10-06 起叫 continue_cursor（section=字符偏移 / outline=行号）；旧日志里的行仍可能带 continue_offset */
+  continue_cursor?: number;
   continue_offset?: number;
   parse_ms?: number;
   presentation?: string;

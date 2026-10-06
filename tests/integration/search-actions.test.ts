@@ -13,7 +13,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Envelope, OutlineEntry, ToolName } from "../../src/types.js";
 import { createSmartReadServer } from "../../src/server.js";
 import { Runtime } from "../../src/runtime.js";
-import { setMetricsSink, type RequestMetric } from "../../src/metrics.js";
+import type { RequestMetric } from "../../src/metrics.js";
 import { outlineEntries } from "../../tools/csv.js";
 import { forwardSlash } from "../helpers/paths.js";
 
@@ -38,9 +38,9 @@ const OUTLINE_BIG = `${TMP}outline-big.md`;
 /** 超 200 字符的长行（200 码位截断的用例载体）："令牌桶" + 240 字填充 = 243 码位 */
 const LONG_LINE = `令牌桶${"填充文字".repeat(60)}`;
 
-async function setup() {
+async function setup(rt?: Runtime) {
   // 默认给一个不存在的配置文件路径：用例绝不能受开发者本人的 ~/.smartread/config.json 影响
-  const server = createSmartReadServer(new Runtime({ configPath: join(TMP, "absent-config.json") }));
+  const server = createSmartReadServer(rt ?? new Runtime({ configPath: join(TMP, "absent-config.json") }));
   const client = new Client({ name: "test-client", version: "0.0.1" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
@@ -390,25 +390,26 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
   });
 
   it("撞闸响应遥测只记一条且 truncated 如实（search 双记 + outline 恒 false 的存量缺口）", async () => {
+    // 遥测 sink 按 Runtime 实例持有（2026-10-06 洞 2b）：注入 capture sink 即“开遥测”
     const records: RequestMetric[] = [];
-    setMetricsSink({ record: (m) => records.push(m) });
-    try {
-      const { client } = await setup();
-      const env = await search(client, "洪水", { path: LONG_DOC });
-      const searchRecords = records.filter((r) => r.tool === "smart_read_search");
-      expect(searchRecords).toHaveLength(1); // 修复前回校路径记两条，第一条还带被丢弃信封的值
-      expect(searchRecords[0].truncated).toBe(true);
-      expect(searchRecords[0].response_tokens).toBe(env.token_estimate);
+    const { client } = await setup(
+      new Runtime({
+        configPath: join(TMP, "absent-config.json"),
+        metricsSink: { record: (m) => records.push(m) },
+      }),
+    );
+    const env = await search(client, "洪水", { path: LONG_DOC });
+    const searchRecords = records.filter((r) => r.tool === "smart_read_search");
+    expect(searchRecords).toHaveLength(1); // 修复前回校路径记两条，第一条还带被丢弃信封的值
+    expect(searchRecords[0].truncated).toBe(true);
+    expect(searchRecords[0].response_tokens).toBe(env.token_estimate);
 
-      records.length = 0;
-      const ov = await outline(client, OUTLINE_BIG);
-      expect((ov.payload as { structure: { truncated: boolean } }).structure.truncated).toBe(true);
-      const outlineRecords = records.filter((r) => r.tool === "smart_read_outline");
-      expect(outlineRecords).toHaveLength(1);
-      expect(outlineRecords[0].truncated).toBe(true); // 存量缺口：outline 此前从不传 truncated
-    } finally {
-      setMetricsSink({ record: () => {} });
-    }
+    records.length = 0;
+    const ov = await outline(client, OUTLINE_BIG);
+    expect((ov.payload as { structure: { truncated: boolean } }).structure.truncated).toBe(true);
+    const outlineRecords = records.filter((r) => r.tool === "smart_read_outline");
+    expect(outlineRecords).toHaveLength(1);
+    expect(outlineRecords[0].truncated).toBe(true); // 存量缺口：outline 此前从不传 truncated
   });
 });
 

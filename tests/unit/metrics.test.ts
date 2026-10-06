@@ -1,29 +1,30 @@
 /**
  * 度量钩子契约（裁定 13 的 M2.5 侧义务）：预算账本处每次响应记一条元数据，
  * sink 抛异常绝不影响读取（PRD §2.3.6「功能依赖 vs 旁路观察」）。
+ * 2026-10-06 洞 2b 起 sink 按 Runtime 实例持有：本文件全部显式传 configPath（洞 2 隔离）。
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { fileURLToPath } from "node:url";
 import { handleOutline, handleSection } from "../../src/router.js";
-import { setMetricsSink, type RequestMetric } from "../../src/metrics.js";
+import { noopMetricsSink, type MetricsSink, type RequestMetric } from "../../src/metrics.js";
 import { Runtime } from "../../src/runtime.js";
 import { outlineEntries } from "../../tools/csv.js";
 
 const STRUCTURED = fileURLToPath(new URL("../fixtures/structured-3-levels.md", import.meta.url));
-const NOOP = { record: () => {} };
+/** 不存在的配置文件路径：用例绝不能读开发者本人的 ~/.smartread/config.json */
+const ABSENT_CONFIG = fileURLToPath(new URL("../.tmp/metrics/absent-config.json", import.meta.url));
 
-function capture(): RequestMetric[] {
+const capture = (): { sink: MetricsSink; rows: RequestMetric[] } => {
   const rows: RequestMetric[] = [];
-  setMetricsSink({ record: (m) => rows.push(m) });
-  return rows;
-}
+  return { sink: { record: (m) => rows.push(m) }, rows };
+};
 
-afterEach(() => setMetricsSink(NOOP));
+const rtWith = (sink: MetricsSink): Runtime => new Runtime({ configPath: ABSENT_CONFIG, metricsSink: sink });
 
 describe("metrics 钩子", () => {
   it("outline / section 各记一条：工具名、响应 token、缓存命中、截断位", async () => {
-    const rows = capture();
-    const rt = new Runtime();
+    const { sink, rows } = capture();
+    const rt = rtWith(sink);
     const opened = await handleOutline({ path: STRUCTURED }, rt);
     // 裁定 24 之后把手是目录那一行；这里仍走行号腿（单把手写法之一），doc_version 是必填的版本戳
     const entries = outlineEntries((opened.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure);
@@ -48,20 +49,35 @@ describe("metrics 钩子", () => {
   });
 
   it("默认 sink 为空操作：未接入遥测时读取行为不变", async () => {
-    const rt = new Runtime();
+    const rt = new Runtime({ configPath: ABSENT_CONFIG });
+    expect(rt.metricsSink).toBe(noopMetricsSink);
     const before = await handleOutline({ path: STRUCTURED }, rt);
     const after = await handleOutline({ path: STRUCTURED }, rt);
     expect(after.mode).toBe(before.mode);
   });
 
   it("sink 抛异常被吞掉，不影响读取", async () => {
-    setMetricsSink({
+    const rt = rtWith({
       record() {
         throw new Error("磁盘写失败");
       },
     });
-    const rt = new Runtime();
     const opened = await handleOutline({ path: STRUCTURED }, rt);
     expect(opened.mode).toBe("structured");
+  });
+
+  it("洞 2b 守门：遥测按实例隔离——关态实例的请求不进开态实例的 sink，也拆不掉它", async () => {
+    // 旧实现是模块级单例只装不拆：第二个实例配置关遥测，请求仍落进第一个实例装的 sink
+    // （2026-10-06 复现：关态实例的 outline 在 A 的 sink 里留了 1 条记录）
+    const a = capture();
+    const rtOn = rtWith(a.sink);
+    const rtOff = new Runtime({ configPath: ABSENT_CONFIG }); // 无配置文件 ⇒ 遥测关
+
+    await handleOutline({ path: STRUCTURED }, rtOff);
+    expect(a.rows).toHaveLength(0); // 关闭时行为完全不变：一条都不记
+
+    await handleOutline({ path: STRUCTURED }, rtOn);
+    expect(a.rows).toHaveLength(1); // 开态实例照常记自己的——没被关态实例拆掉
+    expect(a.rows[0].tool).toBe("smart_read_outline");
   });
 });

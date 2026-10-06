@@ -1009,6 +1009,40 @@ describe("§7.3 G 组安全边界（M2 之前任意文件皆可读）", () => {
     }
   });
 
+  it("洞 1 回归（2026-10-06）：outlineFirstLineChars 必须进建缓存支——compact 满配成本按配置值算，不是默认 40", async () => {
+    // 复发根因：同一常量有两个消费点（建缓存算 compact 成本、翻页渲染截断），2026-09-25 只接了渲染支。
+    // 修复前 buildParsedDoc 从签名起就没有长度形参，renderOutline 的默认参数把它静默兜成 40：
+    // 配了 120 也按 40 算满配成本，本该降 compact 的文档停在 tree 档，且随解析缓存烧住。
+    // 载体构造：10 个叶子节、每节只有一句 150 字正文——满配成本按 40 算 ≈0.31（不降档），
+    // 按 120 算 ≈0.83（应降 compact 并整句收掉追加行）。
+    const docPath = `${TMP}first-line-chars.md`;
+    writeFileSync(
+      docPath,
+      Array.from({ length: 10 }, (_, i) => `## 节${i}\n\n${"填".repeat(150)}`).join("\n\n") + "\n",
+      "utf8",
+    );
+    const wide = await setup(
+      new Runtime({
+        configPath: writeConfig(
+          "first-line-120",
+          JSON.stringify({ outlineFirstLineEnabled: true, outlineFirstLineChars: 120 }),
+        ),
+      }),
+    );
+    const e = await outline(wide.client, docPath);
+    const st = structureOf(e);
+    expect(st.presentation.form).toBe("compact"); // 修复前是 tree（红）
+    expect(st.outline.includes("\n- ")).toBe(false); // compact 档把那句正文首行整句收掉
+    // 同一文档换个配置走默认 40：满配成本低估消失，停在 tree 档且追加行在——证明驱动因素是配置值本身
+    const narrow = await setup(
+      new Runtime({ configPath: writeConfig("first-line-40", JSON.stringify({ outlineFirstLineEnabled: true })) }),
+    );
+    const e2 = await outline(narrow.client, docPath);
+    const st2 = structureOf(e2);
+    expect(st2.presentation.form).toBe("tree");
+    expect(st2.outline.includes("\n- ")).toBe(true);
+  });
+
   it("BOM 不污染标题保真与行号（D 组保真的连带面）", async () => {
     const { client } = await setup();
     const e = await outline(client, `${TMP}bom.md`);

@@ -8,19 +8,24 @@
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { fileURLToPath } from "node:url";
 import type { Envelope, ToolName } from "../../src/types.js";
 import { createSmartReadServer, SERVER_INFO } from "../../src/server.js";
+import { Runtime } from "../../src/runtime.js";
 import { outlineEntries } from "../../tools/csv.js";
 import { forwardSlash } from "../helpers/paths.js";
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
 const STRUCTURED = `${FIXTURES}structured-3-levels.md`;
+/** 洞 2（2026-10-06）：冒烟入口同样显式给不存在的配置路径——裸构造会读开发者本人的
+ * ~/.smartread/config.json，开了遥测就往真实家目录写 fixture 流量 */
+const ABSENT_CONFIG = join(fileURLToPath(new URL("../.tmp/handshake/", import.meta.url)), "absent-config.json");
 
 async function setup() {
-  const server = createSmartReadServer();
+  const server = createSmartReadServer(new Runtime({ configPath: ABSENT_CONFIG }));
   const client = new Client({ name: "test-client", version: "0.0.1" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
@@ -111,7 +116,7 @@ describe("S8 三工具集红线（裁定 9 反转旧「单工具」红线；2026
 
 describe("S3 未握手调用", () => {
   it("未连接就调用工具被拒绝", async () => {
-    const server = createSmartReadServer();
+    const server = createSmartReadServer(new Runtime({ configPath: ABSENT_CONFIG }));
     const client = new Client({ name: "test-client", version: "0.0.1" });
     // 不连接，直接调用
     await expect(client.callTool({ name: "smart_read_outline", arguments: { path: "x.md" } })).rejects.toThrow();

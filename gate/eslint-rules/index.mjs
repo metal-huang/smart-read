@@ -5,6 +5,7 @@
 import noRegexMarkdown from "./no-regex-markdown.mjs";
 import noNetwork from "./no-network.mjs";
 import noExec from "./no-exec.mjs";
+import noBareRuntime from "./no-bare-runtime.mjs";
 
 export default {
   meta: { name: "smart-read", version: "0.0.0" },
@@ -12,5 +13,6 @@ export default {
     "no-regex-markdown": noRegexMarkdown,
     "no-network": noNetwork,
     "no-exec": noExec,
+    "no-bare-runtime": noBareRuntime,
   },
 };

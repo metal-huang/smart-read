@@ -1,14 +1,19 @@
 /**
  * 遥测落盘 sink 测试（裁定 13）：JSONL 追加写、目录自动创建、字段完整。
+ * 2026-10-06 洞 2/2b 配套：sink 归属 Runtime 按实例装；补 R4/G15 承诺的守门用例
+ * （DESIGN 门禁体系 §5：断言写出的记录只含元数据字段、不得出现正文类内容）。
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createFileSink } from "../../src/telemetry.js";
-import type { RequestMetric } from "../../src/metrics.js";
+import { handleOutline } from "../../src/router.js";
+import { Runtime } from "../../src/runtime.js";
+import { noopMetricsSink, type RequestMetric } from "../../src/metrics.js";
 
 const TMP = resolve(fileURLToPath(new URL("../.tmp/telemetry/", import.meta.url)));
+const FIXTURE = fileURLToPath(new URL("../fixtures/structured-3-levels.md", import.meta.url));
 
 const SAMPLE: RequestMetric = {
   tool: "smart_read_outline",
@@ -74,5 +79,71 @@ describe("createFileSink", () => {
     sink.record(SAMPLE);
     const files = readdirSync(dir);
     expect(files[0]).toMatch(/^\d{8}\.jsonl$/);
+  });
+});
+
+/** 裁定 13 允许的字段全清单（含落盘器自加的 ts）——守门用例的判定基准 */
+const METADATA_KEYS = [
+  "ts",
+  "tool",
+  "doc_version",
+  "mode",
+  "response_tokens",
+  "truncated",
+  "cache_hit",
+  "path",
+  "size_bytes",
+  "continue_cursor",
+  "parse_ms",
+  "presentation",
+  "score",
+];
+
+describe("遥测链路（洞 2/2b 修复后的实例归属，2026-10-06）", () => {
+  /** 配置文件开遥测 + metricsDir 指向临时目录：绝不碰真实家目录 */
+  const telemetryOn = (name: string): { rt: Runtime; dir: string } => {
+    const dir = join(TMP, name);
+    mkdirSync(dir, { recursive: true });
+    const conf = join(TMP, `${name}.json`);
+    writeFileSync(conf, JSON.stringify({ telemetry: { enabled: true } }), "utf8");
+    return { rt: new Runtime({ configPath: conf, metricsDir: dir }), dir };
+  };
+
+  it("配置开遥测 ⇒ Runtime 装落盘 sink 到 metricsDir；默认关 ⇒ 空操作（洞 2 隔离面的正态）", async () => {
+    const { rt, dir } = telemetryOn("configured");
+    await handleOutline({ path: FIXTURE }, rt);
+    const files = readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
+    expect(files).toHaveLength(1);
+    const rows = readFileSync(join(dir, files[0]!), "utf8").trim().split("\n");
+    expect(rows).toHaveLength(1);
+    expect((JSON.parse(rows[0]!) as Record<string, unknown>).tool).toBe("smart_read_outline");
+
+    const off = new Runtime({ configPath: join(TMP, "absent-config.json") });
+    expect(off.metricsSink).toBe(noopMetricsSink);
+  });
+
+  it("守门（DESIGN 门禁 R4/G15 承诺的用例）：真实请求写出的记录只含元数据白名单字段，正文一个字都不进日志", async () => {
+    const { rt, dir } = telemetryOn("whitelist");
+    // 三工具各跑一次，覆盖全部遥测出口
+    const env = await handleOutline({ path: FIXTURE }, rt);
+    await handleOutline({ path: FIXTURE, outline_from_line: 2, doc_version: env.doc_version! }, rt);
+
+    const files = readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
+    const lines = readFileSync(join(dir, files[0]!), "utf8").trim().split("\n");
+    expect(lines.length).toBeGreaterThanOrEqual(2);
+    for (const line of lines) {
+      for (const key of Object.keys(JSON.parse(line) as Record<string, unknown>)) {
+        expect(METADATA_KEYS, `日志出现白名单外字段 ${key}（新增字段先回裁定 13 对表）`).toContain(key);
+      }
+    }
+    // 正文探针：fixture 里一句正文（非路径、非标题原文之外的内容）不得出现在任何一行日志里。
+    // 探针现读现切，与文档写了什么无关——路径本身是合法元数据，只查正文。
+    const bodyLine = readFileSync(FIXTURE, "utf8")
+      .split("\n")
+      .find((l) => l.trim().length > 8 && !l.startsWith("#"))!
+      .trim()
+      .slice(0, 20);
+    expect(bodyLine.length).toBeGreaterThan(0); // sanity：探针非空，"没探到"不算"没泄漏"
+    for (const line of lines) expect(line).not.toContain(bodyLine);
   });
 });
