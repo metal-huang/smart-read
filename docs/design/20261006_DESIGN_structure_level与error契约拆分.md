@@ -190,3 +190,32 @@ Agent 读到 `mode: "plain_text"` 的合理推断是"这文件不是 Markdown / 
 ### 6.5 参数面影响面（并入 §4 一起过）
 
 `src/server.ts` section schema 与描述、`src/router.ts:819-822`（坐标核对分支删 upto 支）、`src/envelope.ts` 各 hint 生成（不再印 `upto=`）、`src/types.ts:229` `SectionHandle` 注释、breadcrumb 组装处（`src/pipeline/sectionReader.ts:41-43` 注释同步）、6 个测试文件中断言 hint/把手处、README 与 PRD §3.4 的入参表。
+
+---
+
+## 7. 版本戳不符一律报错（2026-10-06 对齐期拍板，**改判裁定 30 的第三分叉**）
+
+### 7.1 拍板原文与改判范围
+
+产品主人原话：**"doc_version 不匹配都直接返回版本不匹配错误。"**
+
+裁定 30 原口径是三分叉（AGENTS.md §2.4 成文）：戳一致 ⇒ 才有资格说"文件版本没变"；戳不符 + 定位 ⇒ **软照读 + 不归因 notice**；戳不符 + 续读游标 ⇒ 游标作废。**本裁定砍掉中间那支**：`smart_read_section` 的 `doc_version` 与当前版本不符时，无论带的是定位把手还是任何游标参数，**一律回业务失败信封**——`error` 载"版本戳与当前版本不符"（不归因措辞保留：文件可能改了，也不排除戳来自别份文档），hint 给"重取目录"的可抄路径；`structure_level` 按 §3.1 填当前版本的真实档位（当前版本已解析在手）。
+
+### 7.2 随之了结与删除的东西
+
+- **待裁定 D 了结**（[20261005 hint 那份 §二](../backlog/20261005_BACKLOG_照抄即失败的hint与作废族漏项.md)）：`start_from_line` 无需单独立族——戳不符在定位阶段就被拒，根本走不到它。比"入族"更彻底。
+- **删除软照读机制**：`src/router.ts:91` 的 `STALE_STAMP_NOTICE`、`locateSection` 里的 `staleStamp` 分叉（`:800-803`）、措辞二分叉 notice（`:826-830` 中戳不符那支）整体删除。
+- **保留**：戳一致时的"坐标对不上 ⇒ 照读 + notices 报新范围"（同戳 = 内容相同，只可能是调用方抄错，那不是版本问题，裁定 24 的这支不动）；outline 带 `outline_from_line` 的戳不符作废（文案统一为新口径）；search 不收 `doc_version`，无影响。
+
+### 7.3 改判回改点（实现 commit 同步做，AGENTS §4.1-6）
+
+| 文档 | 位置 | 回写 |
+| :--- | :--- | :--- |
+| `AGENTS.md` | §2 第 4 条的措辞三分叉句 | 改为两态：戳一致 ⇒ 照读；戳不符 ⇒ 一律版本不匹配失败信封。标注裁定 32 改判与日期 |
+| PRD | §4.2 版本戳闭环段 | 同上口径改写 |
+| [IMPL 裁定 30](../tech/impl/20261002_IMPL_裁定30CAS版本戳闭环.md) | 三分叉描述小节 | 标"2026-10-06 裁定 32 改判"+ 指针，不抹历史 |
+| `tests/integration/ruling30-cas-stamp.test.ts` | 断言软照读行为的用例 | 改断失败信封（§4.2 内一并过） |
+
+### 7.4 验收补充（并入 §5）
+
+5. `doc_version` 不符的 section 调用（带 heading/section_line/content_offset/start_from_line 任意组合）一律回 `error` 信封，全仓 grep `STALE_STAMP` → 0。
