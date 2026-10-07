@@ -228,7 +228,7 @@ describe("S4 用法错误 → -32602（各工具按动作必填）", () => {
     expect(err.message).toContain("outline_from_line");
   });
 
-  it("arguments 整个不是对象（null/数组/字符串）→ -32602 说人话，不是 -32603 假内部错误（backlog F 条，2026-10-02）", async () => {
+  it("arguments 整个不是对象（null/数组/字符串）→ -32602 说人话，不是 -32603 假内部错误（本地工程台账『F 条』（不入库），2026-10-02）", async () => {
     const { client } = await setup();
     for (const args of [null, [1, 2], "x"]) {
       const err = await client

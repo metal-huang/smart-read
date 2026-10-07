@@ -177,7 +177,7 @@ const TOOLS: Array<{
 /**
  * SDK 的 `Server.setRequestHandler` 对 tools/call 会先拿严格的 `CallToolRequestSchema` parse 一遍请求：
  * `arguments` 整个不是对象（null/数组/字符串——LLM 高发形态）时裸 ZodError 冒到协议层被映射成 -32603
- * （假「内部错误」，backlog F 条）。绕开它：直接调基类 Protocol 的 setRequestHandler 注册一把宽松 schema，
+ * （假「内部错误」，本地工程台账『F 条』（不入库））。绕开它：直接调基类 Protocol 的 setRequestHandler 注册一把宽松 schema，
  * arguments 的形态校验收进我们自己的 handler，形态错误由我们抛 -32602 说人话。
  * 代价：SDK 顺带做的 CallToolResult 出站校验一并跳过——出参是我们自己构造的信封，本来就可信。
  */
@@ -190,7 +190,7 @@ const LooseCallToolRequestSchema = z
 
 /**
  * 协议错误：带 `code` 属性的普通 Error，而不是 McpError——McpError 构造时会把「MCP error <code>: 」前缀
- * 烙进 message，客户端收到响应后再烙一次（backlog H 条双前缀）；普通 Error + code 让前缀只在客户端出现一次。
+ * 烙进 message，客户端收到响应后再烙一次（本地工程台账『H 条』（不入库）双前缀）；普通 Error + code 让前缀只在客户端出现一次。
  * 协议层取码逻辑只看 `error.code`（protocol.js 的 errorResponse 分支），不查 instanceof。
  */
 function protocolError(code: number, message: string): Error {
