@@ -104,20 +104,29 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     }
   });
 
-  it("工具级 description ≤ 1500 字符（2026-10-07 拍板）：客户端存在 2048 字符静默截断帽，预算 1500 留缓冲——涨破须先瘦身或裁定", async () => {
+  it("工具级 description 双闸：≤ 1500 码元 且 ≤ 2048 UTF-8 字节（2026-10-07 拍板）：客户端存在 2048 静默截断帽，预算 1500 留缓冲——涨破须先瘦身或裁定", async () => {
     // 断的是 tools/list 真实输出（src/server.ts TOOLS 注册表），不维护第二份描述文本。
     // 只守工具级描述；参数级 description 是否同守是另一件未拍板的事，本条不碰。
-    const BUDGET = 1500;
+    // 口径（2026-10-07 对抗审查 P1-1 钉死）：码元闸守"描述膨胀"（拍板预算 1500）；字节闸守"截断帽本身"——
+    // 「2048 字符」出处是竞品教训、未证实客户端按字符还是字节计数，描述约半数为中文（1 码元 = 3 UTF-8 字节），
+    // 只守码元会在客户端按字节截断时静默失效，故双闸并立。
+    const BUDGET_CODE_UNITS = 1500;
+    const BUDGET_BYTES = 2048;
     const { client } = await setup();
     const { tools } = await client.listTools();
     expect(tools).toHaveLength(3);
     for (const tool of tools) {
       expect(
         tool.description!.length,
-        `${tool.name} 的 description 长 ${tool.description!.length} 字符，超过预算 ${BUDGET}：` +
-          `有客户端在 2048 字符处静默截断工具描述（截掉的后半 Agent 永远看不到），${BUDGET} 是留缓冲后的拍板预算——` +
+        `${tool.name} 的 description 长 ${tool.description!.length} 码元，超过预算 ${BUDGET_CODE_UNITS}：` +
+          `有客户端在 2048 处静默截断工具描述（截掉的后半 Agent 永远看不到），${BUDGET_CODE_UNITS} 是留缓冲后的拍板预算——` +
           `要么给描述瘦身，要么先拍板提高预算再改本断言`,
-      ).toBeLessThanOrEqual(BUDGET);
+      ).toBeLessThanOrEqual(BUDGET_CODE_UNITS);
+      expect(
+        Buffer.byteLength(tool.description!, "utf8"),
+        `${tool.name} 的 description 占 ${Buffer.byteLength(tool.description!, "utf8")} UTF-8 字节，超过 ${BUDGET_BYTES}：` +
+          `截断帽的计数口径未证实（可能按字节），字节一涨破帽就可能被静默截断——必须瘦身`,
+      ).toBeLessThanOrEqual(BUDGET_BYTES);
     }
   });
 });
