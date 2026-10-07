@@ -2,7 +2,8 @@
  * 裁定 24 的定位器契约（DESIGN 章节定位把手改判 §6）：把手是目录那一行本身。
  *
  * 断言口径（2026-09-26 变异测试后定下的规矩）：**钉机器可读的值，不钉文案**——坐标一律断
- * `payload.line_range` 与回复里的 `section_line=N, upto=M` 数字，措辞只断关键词。改文案不该动测试，
+ * `payload.line_range` 与回复里的 `section_line=N` 数字（裁定 32 §6.2 起hint 不再印 `upto=`，
+ * 结束行只在目录尾注与 breadcrumb 里作导航），措辞只断关键词。改文案不该动测试，
  * 但新坐标报错一个数字就必须误红（变异测试里有两条"把新坐标报错值"的变异就是这样活下来的）。
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";

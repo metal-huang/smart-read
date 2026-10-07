@@ -63,7 +63,7 @@ const TOOLS: Array<{
   {
     name: "smart_read_section",
     description:
-      "读取大纲某一节的内容，入参照抄目录那一行即可：那一行的标题文本，和行尾注 {起-止 子节数 规模} 里的起始行号（给section_line）。标题与行号至少给一个；两个都给时以标题定位、行号当核对。注意目录那一行不含文档坐标，所以 path 必填：这次读的是哪份文档由它锚定。doc_version 必填（原样回传 outline/search 给的戳）；**戳与当前版本不符时本次调用直接失败**，请重取目录拿新戳重试，不要拿旧坐标继续试。行号落在首标题前的散行区（含frontmatter 名片）时直接返回该区域整体原文——它不是章节，此时 section_id 与 section_path 为 null。depth 控制展开子节层级（0=只给本节正文，1/2=连子节一起给，3-6 同理继续递归展开更深子节，受总预算约束）；内容超预算按文档顺序截断并提供 content_offset 续读；响应 payload 里的 direct_tokens 是本节自身直接内容的折算 token 量、subtree_tokens 是含全部后代的整棵子树总量（纯容器章节：direct≈0、subtree 巨大——据此判断该直下钻还是先读本体）；响应自带 breadcrumb（父节与前后兄弟节的可抄把手 {line, upto, title}，其中 line 照抄给 section_line 即可接着读；upto 只是这节的结束行、供导航，不是入参）与续读提示；读完叶子节时下一步提示指向文档顺序上的下一节。每个响应都带 structure_level 字段说明结构提取程度（full=章节树可用 / paragraphs=无标题结构按段落分组 / none=没有任何结构），失败时另带error 字段说明失败原因——两者各说各的，structure_level 不代表这次调用失败了。",
+      "读取大纲某一节的内容，入参照抄目录那一行即可：那一行的标题文本，和行尾注 {起-止 子节数 规模} 里的起始行号（给section_line）。标题与行号至少给一个；两个都给时以标题定位、行号当核对。注意目录那一行不含文档坐标，所以 path 必填：这次读的是哪份文档由它锚定。doc_version 必填（原样回传 outline/search 给的戳）；**戳与当前版本不符时本次调用直接失败**，请重取目录拿新戳重试，不要拿旧坐标继续试。行号落在首标题前的散行区（含frontmatter 名片）时直接返回该区域整体原文——它不是章节，此时 section_id 与 section_path 为 null。depth 控制展开子节层级（0=只给本节正文，1/2=连子节一起给，3-6 同理继续递归展开更深子节，受总预算约束）；内容超预算按文档顺序截断并提供 content_offset 续读；响应 payload 里的 direct_tokens 是本节自身直接内容的折算 token 量、subtree_tokens 是含全部后代的整棵子树总量（纯容器章节：direct≈0、subtree 巨大——据此判断该直下钻还是先读本体）；响应自带 breadcrumb（父节与前后兄弟节的可抄把手 {line, upto, title}，其中 line 照抄给 section_line 即可接着读；upto 只是这节的结束行、供导航，不是入参）与续读提示；读完叶子节时下一步提示指向文档顺序上的下一节。每个响应都带 structure_level 字段说明结构提取程度（full=章节树可用 / paragraphs=未检测到标题结构、按段落分组 / none=没有任何结构），档位非 full 时另带 structure_level_reason 说明原因；失败时另带error 字段说明失败原因——两者各说各的，structure_level 不代表这次调用失败了。",
     properties: {
       heading: {
         type: "string",
@@ -126,7 +126,7 @@ const TOOLS: Array<{
   {
     name: "smart_read_search",
     description:
-      "在文档内做结构感知搜索（对标 Grep 的定位工具）：关键词/自然语言均可，返回 grep 式命中清单——一行一条 `行号 方式: 原文`、按相关度降序，每条命中的所属节以锚点（`## 标题 {起-止}`）在节变化处标出；命中行号本身就是合法把手，配同一 path 抄给 smart_read_section(section_line=<命中行>) 即可下钻精读（首标题前的散行命中下钻时返回该区域整体原文）。想粗看命中前后语境用 context=N（前后各 N 行，上限 50）；context 不够看就转 smart_read_section 精读那一节。词法三层检索（BM25 + CJK bigram + 英文拼写编辑距离兜底；CJK 词不做模糊扩展，零命中即如实给空），零网络；同义改写召回由 v2 本地语义模型提供。搜索范围就是 path 指定的这一份文档，跨文档搜索 v1 不提供。响应回带 doc_version 版本戳：把它原样回传给 smart_read_section（那里必填）就是并发校验，对不上说明文件变了或戳拿错了。",
+      "在文档内做结构感知搜索（对标 Grep 的定位工具）：关键词/自然语言均可，返回 grep 式命中清单——一行一条 `行号 方式: 原文`、按相关度降序，每条命中的所属节以锚点（`## 标题 {起-止}`）在节变化处标出；命中行号本身就是合法把手，配同一 path 抄给 smart_read_section(section_line=<命中行>) 即可下钻精读（首标题前的散行命中下钻时返回该区域整体原文）。想粗看命中前后语境用 context=N（前后各 N 行，上限 50）；context 不够看就转 smart_read_section 精读那一节。词法三层检索（BM25 + CJK bigram + 英文拼写编辑距离兜底；CJK 词不做模糊扩展，零命中即如实给空），零网络；同义改写召回由 v2 本地语义模型提供。搜索范围就是 path 指定的这一份文档，跨文档搜索 v1 不提供。响应回带 doc_version 版本戳：把它原样回传给 smart_read_section（那里必填）就是并发校验，对不上说明文件变了或戳拿错了。每个响应都带 structure_level 字段说明结构提取程度（full=章节树可用 / paragraphs=未检测到标题结构、按段落分组 / none=没有任何结构），档位非 full 时另带 structure_level_reason 说明原因；失败时另带 error 字段说明失败原因（如文件不存在、非 .md、被白名单拒读、超出大小上限）——两者各说各的，structure_level 不代表这次调用失败了。",
     properties: {
       query: {
         type: "string",

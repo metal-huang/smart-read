@@ -101,7 +101,7 @@ describe("hint 回放：outline 一族", () => {
     expect(next2.structure_level).not.toBe("none");
   });
 
-  it("目录首窗的下钻 hint（section line/upto/depth）原样回放成功", async () => {
+  it("目录首窗的下钻 hint（section_line/depth）原样回放成功", async () => {
     const client = await setup();
     const first = await call(client, "smart_read_outline", { path: BIG_OUTLINE_DOC });
     const drill = (first.next_actions_hint ?? []).find((h) => h.startsWith("smart_read_section("));

@@ -97,8 +97,9 @@ Agent 读到 `mode: "plain_text"` 的合理推断是"这文件不是 Markdown / 
 | 3 | 目录续读游标作废（`outline_from_line` + 戳不符） | `businessFailure`，`src/router.ts:412` |
 | 4 | `start_from_line` 落出本节范围 | `businessFailure`，`src/router.ts:1006` |
 | 5 | `start_from_line` 落出文头零散行 | `businessFailure`，`src/router.ts:934` |
+| 6 | `doc_version` 与当前版本不符（§7 改判后新增的一类，2026-10-07 实施时回填本表） | `businessFailure`，`handleSection` 开头的戳校验 |
 
-这五种失败时文档已解析在手，档位是已知事实，填实况。查无响应包装（#1）尤其重要：它正是冷启动误判的案发场景，今后结构完好的文档查无时回 `structure_level: "full"` + `error`（内含可抄坐标），Agent 不会再把"坐标没对上"读成"文档没结构"。
+这六种失败时文档已解析在手，档位是已知事实，填实况。查无响应包装（#1）尤其重要：它正是冷启动误判的案发场景，今后结构完好的文档查无时回 `structure_level: "full"` + `error`（内含可抄坐标），Agent 不会再把"坐标没对上"读成"文档没结构"。
 
 ### 3.2 没读到文件 ⇒ 一律 `none`
 
