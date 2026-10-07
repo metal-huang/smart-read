@@ -39,7 +39,7 @@
 ## 3. 降级路径
 
 - 降级（无标题）文档：散行归 PREAMBLE 桶照常可搜，命中行不印锚点（裁定 2：不硬凑）。
-- 二进制/超限/不存在文件：走既有读文件降级链，search 不新增异常面；`session_id`/`path` 解析失败照常 in-band 信封。
+- 二进制/超限/不存在文件：走既有读文件降级链，search 不新增异常面；`session_id`/`path` 解析失败照常 in-band 错误响应。
 - 空命中、fuzzy 零扩展、查询全功能词：均返回 `total_hits: 0` + hints，不抛。
 
 ## 4. 测试
@@ -74,9 +74,9 @@ tags 进大纲行使首窗变大，守卫确定性腿按既有协议重标（202
 ### 7.1 高/中：已修
 
 1. **context 无上限可击穿 40 KB 整响应闸**（三路独立命中，审查实测响应 105-157KB）：新增 `searchMaxContext: 50`，router 与 limit 同款只往下钳，超上限不报错。
-2. **字节回校在截断翻转带不收敛**：pass1 未截断时 hint/notice 按"未截断集"生成，截断后翻转成更长的一套（约 +110B）却未进 reserve——审查实测交付 41046B 超闸。search 与 outline 同步改**迭代回校**（至多 3 轮，每轮按当前信封实算 reserve，收敛即出）。配套：`envelope.ts` 拆 `buildEnvelope`（纯构造函数）与 `recordEnvelopeMetric`，回校路径只在最终信封记一次遥测（消除"先记被丢弃信封、再记最终信封"的双记）；outline 顺补 `truncated` 透传（存量缺口：此前恒 false）。
+2. **字节回校在截断翻转带不收敛**：pass1 未截断时 hint/notice 按"未截断集"生成，截断后翻转成更长的一套（约 +110B）却未进 reserve——审查实测交付 41046B 超闸。search 与 outline 同步改**迭代回校**（至多 3 轮，每轮按当前响应包装实算 reserve，收敛即出）。配套：`envelope.ts` 拆 `buildEnvelope`（纯构造函数）与 `recordEnvelopeMetric`，回校路径只在最终响应包装记一次遥测（消除"先记被丢弃响应包装、再记最终响应包装"的双记）；outline 顺补 `truncated` 透传（存量缺口：此前恒 false）。
 3. **tokenizer 非 BMP 字符切半**：CJK 滑窗按 UTF-16 码元走，`𠀀` 类代理对被切成孤儿 surrogate 且漏进大纲 tags。滑窗改 `Array.from` 按码位；索引侧新导出 `tokenizeForIndex`（bigram + 每字一次 unigram），顺带消除"unigram tf 同一字位双计"（tf 注水导致单字相关度虚高）。
-4. **query 回声不入闸**：payload 逐字回带 query，一个 100KB 查询能把响应顶到 300KB。新增 `searchQueryMaxChars: 1000`，zod `.max()` + JSON schema `maxLength` 双卡口——超限是**用法错误 -32602**（协议层拒），不走业务信封。
+4. **query 回声不入闸**：payload 逐字回带 query，一个 100KB 查询能把响应顶到 300KB。新增 `searchQueryMaxChars: 1000`，zod `.max()` + JSON schema `maxLength` 双卡口——超限是**用法错误 -32602**（协议层拒），不走业务响应包装。
 5. **PREAMBLE/frontmatter 命中的下钻 hint 指死路**：首标题前散行归 PREAMBLE 桶（无属主节），`section(line=<那行>)` 必然失败。hint 改指首个有属主节的命中；命中全在 PREAMBLE 时改给 outlineHint。server 描述同步补"首标题前散行无节可落除外"。
 6. **空查询 notice 谎称"拼写变体兜底已自动试过"**：查询零可检索词（全标点/空白）时兜底根本没跑。按 tokenize 是否零词分两套措辞。
 
@@ -89,7 +89,7 @@ tags 进大纲行使首窗变大，守卫确定性腿按既有协议重标（202
 
 ### 7.3 留产品裁定（未改代码，等拍板）
 
-1. ~~**frontmatter 是否参与检索**~~ **已裁定（2026-09-27 开发者拍板）**：维持可搜；配套协议——search 印出的行号恒为有效把手，section 直读首标题前散行区原文（不造伪节抽象，`section_id`/`section_path` 可空）。方案与否决项见 DESIGN M4 search 裁定 5，实现见 §8。
+1. ~~**frontmatter 是否参与检索**~~ **已裁定（2026-09-27 开发者拍板）**：维持可搜；配套协议——search 印出的行号恒为有效定位凭据，section 直读首标题前文头零散行原文（不造伪节抽象，`section_id`/`section_path` 可空）。方案与否决项见 DESIGN M4 search 裁定 5，实现见 §8。
 2. ~~**CJK fuzzy 语义**~~ **已裁定（2026-09-27 开发者拍板，选项 c）**：CJK 词不进 fuzzy，编辑距离兜底只留 ASCII；否决 (b) unigram 语素召回（更宽更泛、与定位职责有张力，且对"界湖"类 case 并不更准）。实现见 §9。
 
 ### 7.4 只记档的行为边界（审查命中，裁定不改）
@@ -99,19 +99,19 @@ tags 进大纲行使首窗变大，守卫确定性腿按既有协议重标（202
 - **组合字符（e + ́）按码位切半**：与 200 码位截断同尺，能接受，不改。
 - **跨节 context 印在上节锚点下**：context 行不带锚点归属（grep 同款），不为此重印锚点。
 
-## 8. 追补裁定落地：散行区读取通路（2026-09-27，裁定 5）
+## 8. 追补裁定落地：文头零散行读取通路（2026-09-27，裁定 5）
 
-frontmatter 维持可搜的配套协议：**search 印出的行号恒为有效把手**。行号落在首标题前散行区时 `section(line=N)` 直读该区域原文，不再吃查无信封（[DESIGN 定位把手改判](../../design/20260925_DESIGN_章节定位把手改判.md) §3.3 的"查无"定义同步收窄，已回改原文）。
+frontmatter 维持可搜的配套协议：**search 印出的行号恒为有效定位凭据**。行号落在首标题前文头零散行时 `section(line=N)` 直读该区域原文，不再吃查无响应包装（[DESIGN 定位定位凭据改判](../../design/20260925_DESIGN_章节定位把手改判.md) §3.3 的"查无"定义同步收窄，已回改原文）。
 
 | 文件 | 改了什么 |
 | :--- | :--- |
 | `src/pipeline/sectionReader.ts` | `ReadSectionPayload.section_id`/`section_path` 改可空（wire 破坏性变更，v1 未发布不留兼容层）；新增 `readPreamble`：`sliceLines(1, 首标题行-1)` + `truncateAtBudget` 复用预算截断与 `content_offset` 续读，children/breadcrumb 恒空 |
-| `src/router.ts` | `handleSection` 加散行区分支：仅在**纯行号定位**（不带 heading）且 `1 ≤ line ≤ 首标题行-1` 时进入——带 heading 时 line 退回顾有的校验角色；`upto` 自证（不符报真实范围照读）、`document_id` 漂移 notice 复用现有措辞；**不进已读列表、不动焦点**（它不是章节）；hint 指第一个真节继续往后读。`handleSearch` hint 拆掉审查返修里的 PREAMBLE 岔路，恒指首个命中 |
-| `src/server.ts` | section 描述补散行区行为（`section_id`/`section_path` 为 null 的语义）；search 描述把"散行命中无节可落除外"改为"下钻返回该区域整体原文" |
+| `src/router.ts` | `handleSection` 加文头零散行分支：仅在**纯行号定位**（不带 heading）且 `1 ≤ line ≤ 首标题行-1` 时进入——带 heading 时 line 退回顾有的校验角色；`upto` 自证（不符报真实范围照读）、`document_id` 漂移 notice 复用现有措辞；**不进已读列表、不动焦点**（它不是章节）；hint 指第一个真节继续往后读。`handleSearch` hint 拆掉审查返修里的 PREAMBLE 岔路，恒指首个命中 |
+| `src/server.ts` | section 描述补文头零散行行为（`section_id`/`section_path` 为 null 的语义）；search 描述把"散行命中无节可落除外"改为"下钻返回该区域整体原文" |
 | `tests/integration/ruling24-locator.test.ts` | 旧"查无（行号落在首标题之前）"**就是钉旧行为的测试**，改写为直读断言（坐标钉 `[1, 首标题行-1]`、id/路径 null、hint 指第一节）+ upto 自证一条 |
-| `tests/integration/search-actions.test.ts` | 两条返修回归改新行为：散行命中 hint 直指首个命中 + 下钻闭环（内容含名片行、id 为 null） |
+| `tests/integration/search-actions.test.ts` | 两条返修回归改新行为：散行命中 hint 直指首个命中 + 下钻闭环（内容含frontmatter 信息区行、id 为 null） |
 
-判断记录：伪节抽象（保留 id/title/breadcrumb 的完整节形态）被开发者否掉——"别搞额外抽象"；就近吸附（给最近一节 + notice）给的不是 Agent 要的内容（名片行不在响应里），否。散行区**不进大纲、不产锚点**（裁定 19 与批 B 裁定 2 不动）：它是读取通路不是导航条目。套件 380 passed / 1 skipped（2026-09-27 工作区实测）。
+判断记录：伪节抽象（保留 id/title/breadcrumb 的完整节形态）被开发者否掉——"别搞额外抽象"；就近吸附（给最近一节 + notice）给的不是 Agent 要的内容（frontmatter 信息区行不在响应里），否。文头零散行**不进大纲、不产锚点**（裁定 19 与批 B 裁定 2 不动）：它是读取通路不是导航条目。套件 380 passed / 1 skipped（2026-09-27 工作区实测）。
 
 ## 9. 追补裁定落地：CJK 词不进 fuzzy（2026-09-27，裁定 6）
 

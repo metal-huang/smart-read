@@ -7,7 +7,7 @@
 
 | 件 | 内容 | 主落点 |
 | :-- | :-- | :-- |
-| ① | `smart_read_section` 新增可选入参 `start_from_line`：超长节中途入场 | `src/router.ts`（handleSection 主路径 + 散行区路径）、`src/server.ts`（schema/zod）、`src/types.ts` |
+| ① | `smart_read_section` 新增可选入参 `start_from_line`：超长节中途入场 | `src/router.ts`（handleSection 主路径 + 文头零散行路径）、`src/server.ts`（schema/zod）、`src/types.ts` |
 | ② | 修 search 40 KB 主闸被顶穿：`context` + 宽行时首命中单元整体豁免字节闸 | `src/search/hitFormat.ts`（formatHits 重写） |
 | ③ | search 工具描述补 context 引导（粗看语境用 context=N，不够看转 section 精读） | `src/server.ts` search description |
 
@@ -17,9 +17,9 @@
 
 1. **截头 notices**：偏移 > 0 时 notice「落在第 N 行起的一段：从该段起点给，节首至第 N-1 行未交付（截的是头侧）」；落点就在节首段（偏移算得 0）则静默等同不带参。**注意**：标题行本身就是片段第一段——落点在首个正文段时标题行属未交付头侧，notice 如实报「节首至第 2 行未交付」，这是机械一致的行为不是特例（调用方手里本来就有标题）。
 2. **children omitted 头侧判定**：`readSection` 的 children 标注加 `(!atEnd && piece.startOffset < startGlobal)` 一支。`atEnd` 时不触发，避免既有「已到节末尾」路径的 children 判定翻转。实际上落子节会被前提 ③ 分流，本支是防御性的（depth>0 且未来出现更宽松的入场语义时兜住）。
-3. **落点只许在本节直接内容**：`sfl > directEndLine` ⇒ 找包含该行的最深子节，**不截头**从头给本节，notice 递该子节可抄把手（`sectionHint`），hint 分支优先用 `startHints`；`sfl` 落出 `lineRange` ⇒ in-band 失败信封（`businessFailure`），附本节把手与 outline hint。
+3. **落点只许在本节直接内容**：`sfl > directEndLine` ⇒ 找包含该行的最深子节，**不截头**从头给本节，notice 递该子节可直接抄回的定位参数（`sectionHint`），hint 分支优先用 `startHints`；`sfl` 落出 `lineRange` ⇒ in-band 失败响应（`businessFailure`），附本节定位凭据与 outline hint。
 4. **与 content_offset 同给**：offset 胜，notice 声明 start_from_line 未生效。
-5. **散行区穿线**：`readPreamble` 路径同一套判定（落出散行区 ⇒ 失败信封；落点行 → 段首偏移），复用 `paragraphStartOffset`。
+5. **文头零散行穿线**：`readPreamble` 路径同一套判定（落出文头零散行 ⇒ 失败响应；落点行 → 段首偏移），复用 `paragraphStartOffset`。
 6. **search 下钻 hint 条件发射**：`handleSearch` 里属主节 `tokenEstimate > CONFIG.sectionTokenBudget` 时才用新增的 `sectionStartHint`（`line=N, start_from_line=N`），否则照旧 `sectionLineHint`——小节整节一跳拿全，不该教中途入场。
 
 zod 校验 `int().min(1)`；JSON schema 属性顺序插在 `content_offset` 与 `path` 之间（handshake 冒烟按精确数组断言，已同步）。
@@ -39,7 +39,7 @@ zod 校验 `int().min(1)`；JSON schema 属性顺序插在 `content_offset` 与 
 
 ## 4. 测试
 
-- 新增 `tests/integration/p4-start-from-line.test.ts`（8 条）：基本中点入场（段首回退 + 截头 notice + 前段不交付）、落点在节首（无截头）、落点在首个正文段（标题行属头侧未交付）、落出本节（plain_text 信封 + 可抄坐标）、落进子节（不截头 + 子节把手 hint 真可调）、与 content_offset 同给（offset 胜）、散行区穿线（直读 + 落出散行区信封）、depth=1 中点入场（子节照常交付不标 omitted）。
+- 新增 `tests/integration/p4-start-from-line.test.ts`（8 条）：基本中点入场（段首回退 + 截头 notice + 前段不交付）、落点在节首（无截头）、落点在首个正文段（标题行属头侧未交付）、落出本节（plain_text 响应包装 + 可抄坐标）、落进子节（不截头 + 子节定位凭据 hint 真可调）、与 content_offset 同给（offset 胜）、文头零散行穿线（直读 + 落出文头零散行响应包装）、depth=1 中点入场（子节照常交付不标 omitted）。
 - `search-actions.test.ts` 新增 P4 describe（2 条）：40 KB 闸修复复现（上节）、hint 条件发射（巨节带 start_from_line、小节不带）。
 - `handshake.test.ts` S2：section 属性精确断言同步加 `start_from_line`。
 - 全量：`npm test` 403 passed / 3 skipped；`npm run check` 8/8；`npm run check:perf` 全绿（动了 `src/search/` 呈现逻辑，条件门禁必跑）。
@@ -55,5 +55,5 @@ zod 校验 `int().min(1)`；JSON schema 属性顺序插在 `content_offset` 与 
 
 1. **「hitFormat 被裁行误标 printed」洞 —— 复核否了（死变异，场景不可达）**。推导：字节预算单调递减，行 r 在单元 1 被裁 ⟹ `rowBytes(r) > 当时剩余预算 ≥ 后续任何单元的可用上下文预算`，故被裁行在后续单元同样装不下，`printed` 标不标都不改变任何可达输出。实证：写一次性对照脚本（原实现 vs「被裁也标 printed」变异体，用完即删），3 份文档 × 1-3 条命中组合 × context 0-5 × maxBytes 1-400 共 **669,320 例，输出零差异**（2026-10-04 本机）。审查变异打不红不是测试洞，是变异本身不可观察。不补无法区分变异的摆设测试；改补该区域**可达且此前没钉**的去重承诺：相邻命中共享的上下文行只印一次（`tests/unit/hitFormat.test.ts`「相邻命中共享的上下文行只印一次」）。
 2. **children omitted 头侧判定反方向 —— 坐实**。补 `tests/unit/sectionReader.test.ts`「续读切进子节之后：起点在截点之前的子节 omitted=true」：depth=1 + content_offset 落在子节一片段内部，断言子节一 omitted=true、子节二 omitted=false。变异验证：删掉 `piece.startOffset < startGlobal` 条件 → 该测试红；还原 → 绿。
-3. **散行区 offset 优先 —— 坐实**。补 `tests/integration/p4-start-from-line.test.ts`「散行区 offset 优先」：preamble 文档 start_from_line 与 content_offset 同给，断言内容从头给（名片段在）+「以 content_offset 为准」notice + 无截头 notice。变异验证：删掉 preamble 分支的 offset 优先判断 → 红；还原 → 绿。
+3. **文头零散行 offset 优先 —— 坐实**。补 `tests/integration/p4-start-from-line.test.ts`「文头零散行 offset 优先」：preamble 文档 start_from_line 与 content_offset 同给，断言内容从头给（frontmatter 信息区段在）+「以 content_offset 为准」notice + 无截头 notice。变异验证：删掉 preamble 分支的 offset 优先判断 → 红；还原 → 绿。
 4. **过时注释清扫**：`tests/unit/hitFormat.test.ts` 头注释与「首单元无条件交付」用例名改为新口径（首单元锚点+命中行必保、上下文按预算裁），用例本体升级为钉新行为（maxBytes=1 + context=2 ⇒ 只剩锚点+命中行）。
