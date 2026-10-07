@@ -12,7 +12,7 @@ smart_read_outline ──目录（一行一节）──▶ 你挑一行
                                    smart_read_section ──▶ 只有那一节的正文
 ```
 
-> **下钻只需照抄目录那一行**（裁定 24，2026-09-25 落地）：`heading`（那一行的标题文本）+ `line`/`upto`（同一行尾注的 `{起-止}`），**标题与行号至少给一个**；再带上响应回带的 `doc_version` 版本戳（2026-10-02 裁定 30 起必填，照抄回传即是并发校验）。文件改过导致坐标漂移时不拒读，而是在 `notices` 里告诉你它现在在哪几行。理由与三态细则见 [DESIGN 定位定位凭据改判](docs/design/20260925_DESIGN_章节定位把手改判.md)。
+> **下钻只需照抄目录那一行**（裁定 24，2026-09-25 落地）：`heading`（那一行的标题文本）+ `section_line`（同一行尾注 `{起-止}` 的起始行，2026-10-06 裁定 32 §6.1 由 `line` 改名），**标题与行号至少给一个**；再带上响应回带的 `doc_version` 版本戳（2026-10-02 裁定 30 起必填，照抄回传即是并发校验）。`upto` 入参已删（裁定 32 §6.2，结束行照常印在尾注与面包屑里供导航，但不是入参）。同一戳内坐标对不上时不拒读，而是在 `notices` 里告诉你它现在在哪几行；**戳与当前版本不符时本次调用直接失败**（裁定 32 §7），请重取目录拿新戳。理由与三态细则见 [DESIGN 定位定位凭据改判](docs/design/20260925_DESIGN_章节定位把手改判.md)。
 
 ---
 
@@ -59,7 +59,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 ```jsonc
 {
   "doc_version": "0cf1b7351f09",           // 版本戳，响应回带；下钻时必带（照抄回传即是并发校验，裁定 30）
-  "mode": "structured",
+  "structure_level": "full",   // 结构提取程度：full=章节树可用 / paragraphs=无标题结构按段落分组 / none=没有任何结构
   "token_estimate": 1551,                  // 仅"这次响应多大"的估算，不是计费数字
   "payload": {
     "file_meta": { "size_bytes": 62345, "total_tokens_estimate": 28219 },
@@ -73,7 +73,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
       "metrics": { "heading_density": 1.24, "avg_paragraph_tokens": 867, "lexical_cohesion": 0.111, "top_term_dispersion": 0.53 } }
   },
   "next_actions_hint": [
-    "smart_read_section(line=1, upto=410, depth=0, path=\"<文档路径>\", doc_version=\"0cf1b7351f09\")",   // 行号来自目录第一行的尾注，path 与 doc_version 必填（裁定 28/30），照抄即用
+    "smart_read_section(section_line=1, depth=0, path=\"<文档路径>\", doc_version=\"0cf1b7351f09\")",   // 起始行来自目录第一行的尾注，path 与 doc_version 必填（裁定 28/30），照抄即用
     "smart_read_search(query='<关键词或问题>', path=\"<文档路径>\")"   // 在文档内定位关键词，见第 3 步
   ]
 }
@@ -93,7 +93,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 - 标题**不美化**：闭合井号 `## 标题 ##`、多余空格、行内标记一律原样保留，setext 标题（下面压 `====` 那种）就没有井号——因为"这一行逐字等于源文件那一行"比好看值钱。唯一的例外是**超长标题**：超过 2000 字符只留前 2000，并加 `...(超 2000 字符已截)`。
 - 层级看井号，我们**不按深度补写**；`{}` 从**行尾往前**剥，所以标题里自己写成一串 `{5-24 4 2.6k}` 也能完整还原。
 
-**2）取那一节的正文：**`smart_read_section({ path: "docs/prd/....md", line: 11, upto: 22, doc_version: "<第 1 步回带的戳>" })`——或者只把标题抄回来 `smart_read_section({ path: "docs/prd/....md", heading: "### 1.1 要解决的问题", doc_version: "..." })`，标题与行号至少给一个，两个都给时以标题定位、行号当核对。**要从这里学两句**：目录那一行里不含文档坐标，所以 **`path` 必填**（2026-09-28 裁定 28）——它就是这次读哪份文档的锚；**`doc_version` 同必填**（2026-10-02 裁定 30）——它就是"你手里坐标取自哪个版本"的戳，outline/search 响应回带，照抄即可。戳对不上不拒读（正文照给、notices 说破），但带 `content_offset` 续读时戳不符会作废旧游标、请你不带 offset 重读那一节。
+**2）取那一节的正文：**`smart_read_section({ path: "docs/prd/....md", section_line: 11, doc_version: "<第 1 步回带的戳>" })`——或者只把标题抄回来 `smart_read_section({ path: "docs/prd/....md", heading: "### 1.1 要解决的问题", doc_version: "..." })`，标题与行号至少给一个，两个都给时以标题定位、行号当核对。**要从这里学两句**：目录那一行里不含文档坐标，所以 **`path` 必填**（2026-09-28 裁定 28）——它就是这次读哪份文档的锚；**`doc_version` 同必填**（2026-10-02 裁定 30）——它就是"你手里坐标取自哪个版本"的戳，outline/search 响应回带，照抄即可。戳对不上时本次调用直接失败（裁定 32 §7），请重取目录拿当前版本的戳重试。
 
 返回 `content`（含标题行原文）、`section_id`、`line_range`、`breadcrumb`（父/前/后 + 同级总数）、`children`。正文超过 3000 token 就切在段落边界并给 `next_content_offset`，回传即续读——**绝不会截了就算**。
 
@@ -109,33 +109,35 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 
 ```jsonc
 {
-  "mode": "structured",
+  "structure_level": "full",   // 结构提取程度：full=章节树可用 / paragraphs=无标题结构按段落分组 / none=没有任何结构
   "token_estimate": 229,
   "payload": {
     "query": "反向 RAG",
     "total_hits": 8, "shown_hits": 3, "truncated": true,   // limit=3 之外的 5 条不印，总数如实报
     "results": "### 1.2 产品定位：反向 RAG {23-41}\n23 bm25: ### 1.2 产品定位：反向 RAG\n25 bm25: RAG 与 SmartRead 是同一问题的两种相反时序——...\n27 bm25: - **RAG 在写入时切**：..."
   },
-  "next_actions_hint": ["smart_read_section(line=23, path=\"<文档路径>\", doc_version=\"0cf1b7351f09\")", "smart_read_search(query='<关键词或问题>', path=\"<文档路径>\")"],
+  "next_actions_hint": ["smart_read_section(section_line=23, path=\"<文档路径>\", doc_version=\"0cf1b7351f09\")", "smart_read_search(query='<关键词或问题>', path=\"<文档路径>\")"],
   "notices": ["Refine query for more specific results"]
 }
 ```
 
-词法三层：先 BM25（中文按 bigram 切），全文档零命中再用编辑距离兜底（**仅英文拼写变体**——中文的编辑距离邻域是"另一个词"不是变体，CJK 词零命中就如实给空），命中行的 `方式` 列标 `bm25`/`fuzzy`、两层不混合。命中行号本身就是定位凭据——`smart_read_section(path, line=23)` 一次调用拿回那节正文与全局位置（面包屑、行区间）。默认只给命中行，要看前后文传 `context=N`（每条前后各 N 行，上限 50）；`limit` 上限 100、只往下调，与整次响应 40 KB 双闸先到先停。查无命中给空清单加换词建议，不报错；首标题前的散行（含 frontmatter 信息区）不印锚点，但命中行号照样能下钻——section 直接返回该区域整体原文（它不是章节，`section_id` 为 null）。
+词法三层：先 BM25（中文按 bigram 切），全文档零命中再用编辑距离兜底（**仅英文拼写变体**——中文的编辑距离邻域是"另一个词"不是变体，CJK 词零命中就如实给空），命中行的 `方式` 列标 `bm25`/`fuzzy`、两层不混合。命中行号本身就是定位凭据——`smart_read_section(path, section_line=23)` 一次调用拿回那节正文与全局位置（面包屑、行区间）。默认只给命中行，要看前后文传 `context=N`（每条前后各 N 行，上限 50）；`limit` 上限 100、只往下调，与整次响应 40 KB 双闸先到先停。查无命中给空清单加换词建议，不报错；首标题前的散行（含 frontmatter 信息区）不印锚点，但命中行号照样能下钻——section 直接返回该区域整体原文（它不是章节，`section_id` 为 null）。
 
-**4）没有结构的文档也照样给地图**（`mode` 换成 `degraded_summary`，原因写在 `mode_reason`）：
+**4）没有结构的文档也照样给地图**（`structure_level` 换成 `paragraphs`，原因写在 `structure_level_reason`）：
 
 ```jsonc
-{ "mode": "degraded_summary", "mode_reason": "未检测到标题结构，已按段落分组",
+{ "structure_level": "paragraphs", "structure_level_reason": "未检测到标题结构，已按段落分组",
   "payload": { "structure": { "outline": "（段落组 1） {1-9 0 381}\n..." } } }   // 节选：响应包装其余字段与上方完整示例同形
 ```
 
 **5）不该读的文件，它明确拒绝且不发内容**（`payload: null`，走业务响应包装，协议层不报错）：
 
 ```jsonc
-{ "mode": "plain_text",
-  "mode_reason": "v1 仅支持 Markdown（.md / .markdown），当前扩展名 .json：...。请转换为 .md 或改用原生 Read/Grep 工具" }
+{ "structure_level": "none",                                    // 没读到文件 ⇒ 没有提取出任何结构（真话）
+  "error": "v1 仅支持 Markdown（.md / .markdown），当前扩展名 .json：...。请转换为 .md 或改用原生 Read/Grep 工具" }
 ```
+
+**看失败响应只认 `error` 有没有**（2026-10-06 裁定 32）：`structure_level` 只说"提取出多少结构"，与成败无关——查无一份结构完好的文档会回 `structure_level: "full"` + `error`，别把前者读成"这份文档没结构"（那正是旧口径硬填 `plain_text` 的害处）。
 
 ---
 
@@ -144,14 +146,14 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 | 工具 | 必填 | 可选 | 干什么 |
 | :--- | :--- | :--- | :--- |
 | `smart_read_outline` | `path`（续读时 + `doc_version`） | `outline_from_line`、`doc_version` | 打开/刷新文档，给目录、元信息、结构质量建议。**任何文件的第一次调用都走它。** |
-| `smart_read_section` | `path`、`doc_version`；`heading` 与 `line` 至少一个 | `upto`、`depth`、`content_offset`、`start_from_line` | 取那一节；`depth=1/2` 连子节一起给（受 8000 token 总预算约束）；节太长可带 `start_from_line` 从节内某行所在段落起读。坐标漂移时照读并在 `notices` 报新坐标 |
-| `smart_read_search` | `path`、`query`（≤1000 码位） | `limit`、`context` | 文档内定位关键词：BM25 + CJK bigram + 编辑距离兜底（仅英文拼写变体），grep 式命中清单按相关度降序、带章节锚点；命中行号可直接 `section(path, line=...)` 下钻；粗看语境用 `context=N`（≤50），不够看转 section 精读。搜索范围就是 `path` 指定的这一份 |
+| `smart_read_section` | `path`、`doc_version`；`heading` 与 `section_line` 至少一个 | `depth`、`content_offset`、`start_from_line` | 取那一节；`depth=1/2` 连子节一起给（3-6 同理继续递归展开更深子节，受 8000 token 总预算约束）；节太长可带 `start_from_line` 从节内某行所在段落起读。同戳内坐标对不上时照读并在 `notices` 报新坐标；戳不符则本次调用失败 |
+| `smart_read_search` | `path`、`query`（≤1000 码位） | `limit`、`context` | 文档内定位关键词：BM25 + CJK bigram + 编辑距离兜底（仅英文拼写变体），grep 式命中清单按相关度降序、带章节锚点；命中行号可直接 `section(path, section_line=...)` 下钻；粗看语境用 `context=N`（≤50），不够看转 section 精读。搜索范围就是 `path` 指定的这一份 |
 
 三条一定要记住的语义：
 
-1. **定位凭据是目录那一行，版本靠戳说话。** 抄标题或抄尾注里的行号（至少给一个）就能读；`doc_version` 是响应回带的版本戳，照抄回传即是并发校验（裁定 30 起 section 必填）。行号是源文件里真实印出来、你也能拿去 Grep 的坐标，不是数组下标。文件被改过时我们照读你要的那一节，同时把新坐标写进 `notices`——**绝不静默给错内容**，但也不逼你重取目录。
-2. **`mode` 不是闸门。** structured 还是降级只改变默认呈现，`content_offset` 与行号下钻在任何模式下都能用，不会因为"这文档烂"就把你锁死。
-3. **业务失败全在响应体里**（`mode` + `mode_reason` + `payload: null`），只有用法错误（缺必填、参数非法、传了不认识的参数）才会在协议层被拒。
+1. **定位凭据是目录那一行，版本靠戳说话。** 抄标题或抄尾注里的起始行号（至少给一个）就能读；`doc_version` 是响应回带的版本戳，照抄回传即是并发校验（裁定 30 起 section 必填）。行号是源文件里真实印出来、你也能拿去 Grep 的坐标，不是数组下标。同一戳内你抄错了坐标，我们照读你要的那一节并把新坐标写进 `notices`——**绝不静默给错内容**；戳与当前版本不符则本次调用直接失败，请重取目录拿新戳（裁定 32 §7 删除了软照读：拿过期坐标读新文件本就不该允许）。
+2. **`structure_level` 不是闸门。** `full` 还是 `paragraphs` 只改变默认呈现，`content_offset` 与行号下钻在任何档位下都能用，不会因为"这文档烂"就把你锁死。它也**不代表这次调用成功了**——成败看 `error` 有没有。
+3. **业务失败全在响应体里**（`error` + `structure_level` + `payload: null`），只有用法错误（缺必填、参数非法、传了不认识的参数）才会在协议层被拒。失败响应的 `structure_level` 照实填：读到过文档就填它的真实档位（查无 ⇒ `full`），没读到文件才填 `none`。
 
 ---
 
