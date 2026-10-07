@@ -90,7 +90,7 @@ const RUNS_ARG = process.argv.find((a) => a.startsWith("--runs="))?.split("=")[1
 const RUNS = Number(RUNS_ARG ?? (DETERMINISTIC_ONLY ? 2 : 3));
 if (!Number.isInteger(RUNS) || RUNS < 2) {
   console.error(
-    `--runs=${RUNS_ARG} 无效：轮间极差探针至少需要 2 轮——单轮时每个指标只有 1 个样本，极差恒 0，` +
+    `--runs=${RUNS_ARG === "" ? "(空串)" : RUNS_ARG} 无效：轮间极差探针至少需要 2 轮——单轮时每个指标只有 1 个样本，极差恒 0，` +
       `确定性哨兵形同关闭。请传 ≥2 的整数，或不传走默认值（确定性档 2 / 全档 3）。`,
   );
   process.exit(1);

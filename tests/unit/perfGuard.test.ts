@@ -12,13 +12,16 @@ import { describe, expect, it } from "vitest";
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const VERIFY = join(ROOT, "bench", "verify-perf.ts");
 
-/** 直调 node 跑守卫脚本，返回退出码与合并输出 */
+/** 直调 node 跑守卫脚本，返回退出码与合并输出；timeout 兜底——execFileSync 是同步阻塞，vitest 的
+ *  timeout 定时器抢不过它，子进程若在 tsx 启动阶段挂死，没这个超时整个测试进程挂住而非判红
+ *  （2026-10-07 对抗审查 P2-1）。超时抛异常走 catch：status undefined ⇒ code=-1，断言方向不变 */
 const runVerify = (args: string[] = []) => {
   try {
     const out = execFileSync(process.execPath, ["--import", "tsx", VERIFY, ...args], {
       cwd: ROOT,
       encoding: "utf8",
       stdio: "pipe",
+      timeout: 15_000,
     });
     return { code: 0, out };
   } catch (e) {
