@@ -130,7 +130,7 @@ async function measureOne(key: Key): Promise<void> {
     process.exit(1);
   }
   // 度量必须确定性：显式给不存在的配置路径，开发者本人的 ~/.smartread/config.json
-  // （白名单/首行开关/遥测）一律影响不了测量（洞 2 同款隔离，2026-10-06）
+  // （白名单/首行开关/遥测）一律影响不了测量（缺陷 2 同款隔离，2026-10-06）
   const rt = new Runtime({ configPath: `${CORPUS}absent-config.json` });
 
   if (key === "structured") {

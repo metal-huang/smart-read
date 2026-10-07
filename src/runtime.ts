@@ -4,7 +4,7 @@
  * 白名单 + 大小上限）。没有会话、没有 TTL、没有轨迹记账：版本一致性由 doc_version CAS 戳闭环
  * （裁定 30），调用方回传戳即是全部"状态"。
  * 测试一律显式传 configPath，免得开发者本人的 ~/.smartread/config.json 影响用例
- * （洞 2，2026-10-06：开了遥测的配置会让裸构造的实例往真实家目录写测试流量；
+ * （缺陷 2，2026-10-06：开了遥测的配置会让裸构造的实例往真实家目录写测试流量；
  * tests/bench 由 ESLint 规则 smart-read/no-bare-runtime 守门）。
  */
 import { AccessPolicy } from "./accessPolicy.js";
@@ -18,7 +18,7 @@ export class Runtime {
   /** G3：访问边界（目录白名单 + 大小上限） */
   readonly policy: AccessPolicy;
   /**
-   * 遥测 sink 按实例持有（2026-10-06 洞 2b）：本实例的配置开才装落盘器、关即是空操作——
+   * 遥测 sink 按实例持有（2026-10-06 缺陷 2b）：本实例的配置开才装落盘器、关即是空操作——
    * 旧实现是模块级单例只装不拆，同进程第二个实例（配置关）的请求会继续写进第一个实例的 sink。
    */
   readonly metricsSink: MetricsSink;

@@ -20,7 +20,7 @@ import { forwardSlash } from "../helpers/paths.js";
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
 const STRUCTURED = `${FIXTURES}structured-3-levels.md`;
-/** 洞 2（2026-10-06）：冒烟入口同样显式给不存在的配置路径——裸构造会读开发者本人的
+/** 缺陷 2（2026-10-06）：冒烟入口同样显式给不存在的配置路径——裸构造会读开发者本人的
  * ~/.smartread/config.json，开了遥测就往真实家目录写 fixture 流量 */
 const ABSENT_CONFIG = join(fileURLToPath(new URL("../.tmp/handshake/", import.meta.url)), "absent-config.json");
 

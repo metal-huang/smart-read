@@ -1,6 +1,6 @@
 /**
  * 遥测落盘 sink 测试（裁定 13）：JSONL 追加写、目录自动创建、字段完整。
- * 2026-10-06 洞 2/2b 配套：sink 归属 Runtime 按实例装；补 R4/G15 承诺的守门用例
+ * 2026-10-06 缺陷 2/2b 配套：sink 归属 Runtime 按实例装；补 R4/G15 承诺的守门用例
  * （DESIGN 门禁体系 §5：断言写出的记录只含元数据字段、不得出现正文类内容）。
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -99,7 +99,7 @@ const METADATA_KEYS = [
   "score",
 ];
 
-describe("遥测链路（洞 2/2b 修复后的实例归属，2026-10-06）", () => {
+describe("遥测链路（缺陷 2/2b 修复后的实例归属，2026-10-06）", () => {
   /** 配置文件开遥测 + metricsDir 指向临时目录：绝不碰真实家目录 */
   const telemetryOn = (name: string): { rt: Runtime; dir: string } => {
     const dir = join(TMP, name);
@@ -109,7 +109,7 @@ describe("遥测链路（洞 2/2b 修复后的实例归属，2026-10-06）", () 
     return { rt: new Runtime({ configPath: conf, metricsDir: dir }), dir };
   };
 
-  it("配置开遥测 ⇒ Runtime 装落盘 sink 到 metricsDir；默认关 ⇒ 空操作（洞 2 隔离面的正态）", async () => {
+  it("配置开遥测 ⇒ Runtime 装落盘 sink 到 metricsDir；默认关 ⇒ 空操作（缺陷 2 隔离面的正态）", async () => {
     const { rt, dir } = telemetryOn("configured");
     await handleOutline({ path: FIXTURE }, rt);
     const files = readdirSync(dir).filter((f) => f.endsWith(".jsonl"));

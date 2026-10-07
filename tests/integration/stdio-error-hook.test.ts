@@ -21,7 +21,7 @@ import { forwardSlash } from "../helpers/paths.js";
 
 const ENTRY = fileURLToPath(new URL("../../src/index.ts", import.meta.url));
 const STRUCTURED = fileURLToPath(new URL("../fixtures/structured-3-levels.md", import.meta.url));
-/** 洞 2（2026-10-06）：子进程与 in-process 服务都要与开发者本人的 ~/.smartread 隔离 */
+/** 缺陷 2（2026-10-06）：子进程与 in-process 服务都要与开发者本人的 ~/.smartread 隔离 */
 const TMP = fileURLToPath(new URL("../.tmp/stdio-hook/", import.meta.url));
 const FAKE_HOME = join(TMP, "fake-home");
 const ABSENT_CONFIG = join(TMP, "absent-config.json");

@@ -28,7 +28,7 @@ const GOOD: StructureScore = {
 const POOR: StructureScore = { ...GOOD, score: 0.2 };
 
 /** 呈现选项：开关两态是本文件的主变量之一，故每个用例都把它写明（默认态 = 关）。
- * firstLineChars 必传（2026-10-06 洞 1 修复：默认参数曾让"漏传"静默兜成 40） */
+ * firstLineChars 必传（2026-10-06 缺陷 1 修复：默认参数曾让"漏传"静默兜成 40） */
 const FLC = CONFIG.outlineFirstLineChars;
 const OFF = { degraded: false, firstLineInToc: false, firstLineChars: FLC };
 const ON = { degraded: false, firstLineInToc: true, firstLineChars: FLC };

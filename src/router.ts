@@ -201,7 +201,7 @@ function buildParsedDoc(
     frontmatterRaw: parse.frontmatterRaw,
     // 折叠后的呈现序列随文档版本缓存：翻页请求因此只付窗口成本（设计 §4.2-6）
     // 呈现序列随文档缓存：开关与首行长度（裁定 21）取的是 Runtime 构造时读定的 config，
-    // 而解析缓存也按 Runtime 实例持有，故缓存不会跨配置串味（2026-10-06 洞 1 修复：
+    // 而解析缓存也按 Runtime 实例持有，故缓存不会跨配置串味（2026-10-06 缺陷 1 修复：
     // 建缓存这一支此前根本没有长度形参，compact 满配成本静默按默认 40 算）
     outline: renderOutline(
       indexed.roots,

@@ -426,7 +426,7 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
   });
 
   it("撞闸响应遥测只记一条且 truncated 如实（search 双记 + outline 恒 false 的存量缺口）", async () => {
-    // 遥测 sink 按 Runtime 实例持有（2026-10-06 洞 2b）：注入 capture sink 即“开遥测”
+    // 遥测 sink 按 Runtime 实例持有（2026-10-06 缺陷 2b）：注入 capture sink 即“开遥测”
     const records: RequestMetric[] = [];
     const { client } = await setup(
       new Runtime({

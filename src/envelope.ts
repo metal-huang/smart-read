@@ -47,7 +47,7 @@ export function buildEnvelope(input: EnvelopeInput): Envelope {
 }
 
 /** 遥测记录（裁定 13 旁路）：与构造分家，由 handler 对最终交付的信封调一次——回校的弃用候选不得落账。
- * sink 必传（洞 2b，2026-10-06）：遥测归属发起请求的 Runtime 实例，缺省兜空操作会让"漏传"与"关态"不可分辨。 */
+ * sink 必传（缺陷 2b，2026-10-06）：遥测归属发起请求的 Runtime 实例，缺省兜空操作会让"漏传"与"关态"不可分辨。 */
 export function recordEnvelopeMetric(input: EnvelopeInput, envelope: Envelope, sink: MetricsSink): void {
   recordMetric(sink, {
     tool: input.tool,

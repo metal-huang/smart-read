@@ -1,7 +1,7 @@
 /**
  * 度量钩子契约（裁定 13 的 M2.5 侧义务）：预算账本处每次响应记一条元数据，
  * sink 抛异常绝不影响读取（PRD §2.3.6「功能依赖 vs 旁路观察」）。
- * 2026-10-06 洞 2b 起 sink 按 Runtime 实例持有：本文件全部显式传 configPath（洞 2 隔离）。
+ * 2026-10-06 缺陷 2b 起 sink 按 Runtime 实例持有：本文件全部显式传 configPath（缺陷 2 隔离）。
  */
 import { describe, expect, it } from "vitest";
 import { fileURLToPath } from "node:url";
@@ -66,7 +66,7 @@ describe("metrics 钩子", () => {
     expect(opened.structure_level).toBe("full");
   });
 
-  it("洞 2b 守门：遥测按实例隔离——关态实例的请求不进开态实例的 sink，也拆不掉它", async () => {
+  it("缺陷 2b 守门：遥测按实例隔离——关态实例的请求不进开态实例的 sink，也拆不掉它", async () => {
     // 旧实现是模块级单例只装不拆：第二个实例配置关遥测，请求仍落进第一个实例装的 sink
     // （2026-10-06 复现：关态实例的 outline 在 A 的 sink 里留了 1 条记录）
     const a = capture();

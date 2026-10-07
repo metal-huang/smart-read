@@ -1050,7 +1050,7 @@ describe("§7.3 G 组安全边界（M2 之前任意文件皆可读）", () => {
     }
   });
 
-  it("洞 1 回归（2026-10-06）：outlineFirstLineChars 必须进建缓存支——compact 满配成本按配置值算，不是默认 40", async () => {
+  it("缺陷 1 回归（2026-10-06）：outlineFirstLineChars 必须进建缓存支——compact 满配成本按配置值算，不是默认 40", async () => {
     // 复发根因：同一常量有两个消费点（建缓存算 compact 成本、翻页渲染截断），2026-09-25 只接了渲染支。
     // 修复前 buildParsedDoc 从签名起就没有长度形参，renderOutline 的默认参数把它静默兜成 40：
     // 配了 120 也按 40 算满配成本，本该降 compact 的文档停在 tree 档，且随解析缓存烧住。

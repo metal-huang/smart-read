@@ -117,7 +117,7 @@ describe("smart-read/no-exec", () => {
   });
 });
 
-describe("smart-read/no-bare-runtime（洞 2 守门，2026-10-06）", () => {
+describe("smart-read/no-bare-runtime（缺陷 2 守门，2026-10-06）", () => {
   ruleTester.run("no-bare-runtime", asRule(noBareRuntime), {
     valid: [
       { code: `const s = createSmartReadServer(new Runtime({ configPath: "/tmp/absent.json" })); void s;` },

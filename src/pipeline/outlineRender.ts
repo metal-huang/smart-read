@@ -86,7 +86,7 @@ function flatten(roots: IndexedNode[], keepLevels: number | null, tags: Readonly
  * @param totalTokens 全文折算 token，用于判断"导航是否比正文还贵"（裁定 12③）
  * @param present.degraded 降级模式的段落组列表本身就是平铺形态（设计 §5.2-5）
  * @param present.firstLineInToc 裁定 21 的开关：真源在 config，由调用方传入以便两态都能测
- * @param present.firstLineChars 首行截断长度（必传，2026-10-06 洞 1 修复）：compact 满配成本判据
+ * @param present.firstLineChars 首行截断长度（必传，2026-10-06 缺陷 1 修复）：compact 满配成本判据
  *   与渲染截断都用它——曾是带 CONFIG 兜底的默认参数，"漏传"与"故意用默认"不可分辨，
  *   建缓存支因此静默回退 40 长达十天（同一 bug 的第二次断链）
  * @param tagsBySection 批 B 裁定 4 的高频词 tags（节 id → 词表）；缺省 = 无 tags（测试与旧调用点两态）
