@@ -5,7 +5,7 @@
  * 注意：本文件自身也在豁免审计扫描面内，探针字符串一律拼接书写，不得出现连续的禁用指令字样。
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -129,6 +129,35 @@ describe("fixture-hashes 子进程（fixture 内容变了清单没同笔更新 �
     const r = runGate("gate/fixture-hashes.mjs", ["--manifest=" + join(tmpdir(), "no-such-manifest.json")]);
     expect(r.code).toBe(1);
     expect(r.out).toContain("缺清单");
+  });
+});
+
+describe("doc-links 子进程（2026-10-07 台账 P2 #5：BACKLOG 链接禁令的机器把守）", () => {
+  it("仓内受控 .md 无 backlog 链接 ⇒ 通过", { timeout: 20000 }, () => {
+    const r = runGate("gate/doc-links.mjs");
+    expect(r.code, r.out).toBe(0);
+  });
+  it("带 ](…backlog/…) 死链 ⇒ 退出 1，消息点名禁令与正确写法", { timeout: 20000 }, () => {
+    const dead = tmpFile("dead-link.md", "背景见[复审报告](docs/backlog/some-entry.md)一节。\n");
+    const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("AGENTS.md §3");
+    expect(r.out).toContain("不入库");
+  });
+  it("纯文字台账表述（无 markdown 链接）放行", { timeout: 20000 }, () => {
+    const ok = tmpFile("ok.md", "见本地工程台账『复审报告』（不入库）。\n");
+    const r = runGate("gate/doc-links.mjs", [`--files=${ok}`]);
+    expect(r.code, r.out).toBe(0);
+  });
+});
+
+describe("knip 转严钉死（2026-10-07 台账 P2 #12：谁把 advisory 加回去谁红）", () => {
+  const src = readFileSync(join(ROOT, "gate/check.mjs"), "utf8");
+  it("KNIP 定义不带 advisory，且在 full 档名单里", () => {
+    const def = src.split("\n").find((l) => l.includes("const KNIP"));
+    expect(def, "gate/check.mjs 里应找到 KNIP 定义").toBeDefined();
+    expect(def).not.toContain("advisory");
+    expect(src).toMatch(/full:\s*\[[^\]]*\bKNIP\b/);
   });
 });
 

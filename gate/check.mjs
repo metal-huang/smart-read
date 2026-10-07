@@ -100,12 +100,18 @@ const dupLoose = (out) => {
 };
 
 /** 检查项：fn 存在则用它（要读暂存区），否则跑 cmd/args；advisory 只报告不拦；serial 独占串行 */
+/**
+ * 文档死链守卫（2026-10-07 台账 P2 #5）：AGENTS.md §3 BACKLOG 链接禁令的机器把守。挂 CORE 的同时
+ * 也进 G16 文档快速通道——死链恰好都长在 docs 提交里，快速通道漏了它等于禁令没有牙。
+ */
+const DOCLINKS = { label: "文档死链守卫（禁链 backlog）", cmd: "node", args: ["gate/doc-links.mjs"] };
 const CORE = [
   { label: "脏区守护（冲突标记与行尾空白）", cmd: "git", args: ["diff", "--check", "--cached"] },
   { label: "依赖白名单 R3", cmd: "node", args: ["gate/deps-allowlist.mjs"] },
   { label: "lint 计数对基线", cmd: "node", args: ["gate/lint-count.mjs"], loose: lintLoose },
   { label: "重复代码计数对基线", cmd: "node", args: ["gate/dup-count.mjs"], loose: dupLoose },
   { label: "fixture 哈希钉死", cmd: "node", args: ["gate/fixture-hashes.mjs"] },
+  DOCLINKS,
 ];
 const FORMAT = { label: "定向格式检查（仅暂存文件）", fn: checkFormatStaged };
 const TYPED = { label: "类型检查（含 tests/bench）", cmd: "npm", args: ["run", "--silent", "typecheck"] };
@@ -124,7 +130,7 @@ const TIERS = {
 
 async function main() {
   const docs = await docsOnly();
-  const plan = docs ? [CORE[0], FORMAT] : TIERS[TIER];
+  const plan = docs ? [CORE[0], DOCLINKS, FORMAT] : TIERS[TIER];
   const parallel = plan.filter((p) => !p.serial);
   const serial = plan.filter((p) => p.serial);
   console.log(
