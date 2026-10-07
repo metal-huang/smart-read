@@ -4,18 +4,18 @@
  *
  * 三条纪律（§8 H3 + 门禁方案 G20/G25 同源）：
  * 1. **确定性指标锁死**：token 数、条目数、窗数、占比这类逐次全等的值按精确值/紧区间断言；
- * 2. **耗时分两条腿**：冷启动腿取 3 次中位数再乘 1.3（同一指标跨日波动可达 2.5 倍，54–135ms，
- *    单次测量的 1.3 倍会把机器噪声判成回归）；稳态腿判定线取 max(基线×1.5, 基线+噪声偏移)
+ * 2. **耗时分两类检查项**：冷启动那类检查项取 3 次中位数再乘 1.3（同一指标跨日波动可达 2.5 倍，54–135ms，
+ *    单次测量的 1.3 倍会把机器噪声判成回归）；稳态测试项判定线取 max(基线×1.5, 基线+噪声偏移)
  *    （比例地板 (c′)，依据见 HOT_NOISE_OFFSET_MS 注释）且信任 tinybench 的样本收敛，
  *    但**额外判离散度**——rme 超 5% 就当本轮数不可信并报错，不拿噪声数去比对基线；
  * 3. **每语料独立子进程**：共用进程被前序用例的 JIT 预热污染，数字不可信（度量台头注同此）。
  *
  * 语料缺失 ⇒ 明确报错退出，绝不静默跳过（跳过会让守卫长期假绿）。
- * 档位：全档（默认，含耗时与稳态两条腿）挂 `check:full`；`--deterministic` 只跑确定性断言，
+ * 档位：全档（默认，含耗时与稳态两类检查项）挂 `check:full`；`--deterministic` 只跑确定性断言，
  * 给 pre-commit 用（G20 第三次拍板：钩子里只放不会因机器忙而误红的那类判定）。
  *
  * 用法：npm run check:perf            全档（3 轮 + 耗时 + 稳态）
- *      npm run check:guard           确定性腿（2 轮，钩子实跑的就是这条）
+ *      npm run check:guard           确定性检查项（2 轮，钩子实跑的就是这条）
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -47,22 +47,22 @@ const TIME_BASELINE: Record<MetricId, number> = {
 };
 const TIME_BUFFER = 1.3;
 /**
- * 绝对下限（只对非毫秒级腿生效）：重量级指标的测量法是"每轮独立子进程取 Date.now 差"，
+ * 绝对下限（只对非毫秒级检查项生效）：重量级指标的测量法是"每轮独立子进程取 Date.now 差"，
  * 邻居进程抖动能把个位数毫秒顶成十几毫秒，10ms 下限吸收这层噪声（误报一次的守卫，之后没人再信）。
- * 毫秒级腿（base < 10ms）**不吃**这个下限：2026-09-24 实测三条腿中位 1~2ms，一律被顶成
+ * 毫秒级检查项（base < 10ms）**不吃**这个下限：2026-09-24 实测三项中位 1~2ms，一律被顶成
  * 10ms 上限，退化 2 倍都不红，哨兵形同关闭（2026-10-06 台账「守卫与度量五条恒绿」条 2 治本）。
  */
 const TIME_FLOOR_MS = 10;
 /**
- * 毫秒级腿的比例地板偏移：上限 = max(base × TIME_BUFFER, base + TIME_MS_TIER_OFFSET_MS)。
+ * 毫秒级检查项的比例地板偏移：上限 = max(base × TIME_BUFFER, base + TIME_MS_TIER_OFFSET_MS)。
  * base=1ms 时上限 1.5ms——退化 2 倍必红；0.5ms 吸收这套测量法（独立子进程 + Date.now）的粒度抖动。
- * 代价写明白：毫秒级腿守得住倍数级退化，亚毫秒级的绝对漂移归稳态腿（tinybench 数千样本）管。
+ * 代价写明白：毫秒级检查项守得住倍数级退化，亚毫秒级的绝对漂移归稳态测试项（tinybench 数千样本）管。
  * ⚠ 边界（2026-10-07 对抗审查 P2-1）：本档为毫秒级基线设计；将来若引入**亚毫秒**基线，
  * +0.5 偏移会静默放水（base=0.05 ⇒ 上限 0.55，11 倍余量）——届时须再分档，别复用本档。
  */
 const TIME_MS_TIER_OFFSET_MS = 0.5;
 
-/** 耗时腿上限：毫秒级腿走比例地板，其余走 10ms 绝对下限（分档依据见两个常量注释） */
+/** 耗时类检查项上限：毫秒级检查项走比例地板，其余走 10ms 绝对下限（分档依据见两个常量注释） */
 function timeLimit(base: number): { limit: number; floorNote: string } {
   const buffered = base * TIME_BUFFER;
   if (base < TIME_FLOOR_MS) {
@@ -79,7 +79,7 @@ function timeLimit(base: number): { limit: number; floorNote: string } {
  * 档位开关（2026-09-24 G20 第三次拍板的落点）：
  *   --deterministic 只跑确定性断言——给 pre-commit 用。这类判定逐次全等，不会因为机器忙而误红；
  *   --runs=N        自定义轮数，默认全档 3 轮、确定性档 2 轮（2 轮是"轮间极差"探针的最低轮数）。
- * 耗时与稳态两条腿**不进钩子**：它们现在落在 1~2ms，与别的检查抢 CPU 就会被自己的噪声判红。
+ * 耗时与稳态两类检查项**不进钩子**：它们现在落在 1~2ms，与别的检查抢 CPU 就会被自己的噪声判红。
  *
  * RUNS 下限硬校验（2026-10-07，台账 runs=1 条，方案 a 拒绝）：显式传 --runs=1/0/负数/非数字时
  * 每个指标只剩 ≤1 个样本，轮间极差恒 0，"逐字全等"哨兵永不触发却照样打印全绿——与缺语料
@@ -97,49 +97,49 @@ if (!Number.isInteger(RUNS) || RUNS < 2) {
 }
 
 /**
- * 稳态腿（裁定 18 的第二条腿，`bench/measure-hot.ts` 用 tinybench 原生 API 出数）。
- * 基线的日期逐条见行内注释（不止一批：09-24 首钉、10-06 治本后重钉，标题腿 09-26 首钉已下修）；
- * 判定线 = max(基线×1.5, 基线+HOT_NOISE_OFFSET_MS)：×1.5 比冷启动腿的 1.3 宽，
+ * 稳态测试项（裁定 18 的第二类检查项，`bench/measure-hot.ts` 用 tinybench 原生 API 出数）。
+ * 基线的日期逐条见行内注释（不止一批：09-24 首钉、10-06 治本后重钉，标题匹配那条测试项 09-26 首钉已下修）；
+ * 判定线 = max(基线×1.5, 基线+HOT_NOISE_OFFSET_MS)：×1.5 比冷启动那类检查项的 1.3 宽，
  * 因为这条测的是 0.1ms 量级、更容易被邻居进程与 GC 撞到；偏移项是比例地板，
- * 只在基线低于 0.1ms 的腿上接管，取代 2026-10-05 被判"过火"的绝对地板 0.5ms。
+ * 只在基线低于 0.1ms 的那些项上接管，取代 2026-10-05 被判"过火"的绝对地板 0.5ms。
  * `HOT_RME_CEILING_PCT` 不是性能判定而是**测量有效性**判定：样本离散度超 5% 说明这台机器
  * 当时的数不可信，判红并说明原因，好过拿一个噪声数去比对基线。
  */
 const HOT_BASELINE: Record<string, number> = {
   // 2026-10-06 第二档重钉（复审 P0-1 治本后水位）：对抗审查逐提交 bisect 证明 10-06 第一档把
-  // f1154d9（10-02，每请求新增 identityKey→realpathSync ≈0.03ms，六腿一致 +0.05~0.1ms）这笔
+  // f1154d9（10-02，每请求新增 identityKey→realpathSync ≈0.03ms，六项一致 +0.05~0.1ms）这笔
   // **实现层开销**误当设计漂移吸收了；治本（identityFromStat 改取 stat 的 dev+ino，零增量系统调用，
   // 见 pathIdentity.ts）后回落：section_full 0.10~0.11→0.060~0.075、chunk 0.20~0.25→0.099~0.148、
-  // degraded 0.14~0.16→0.111~0.127、标题腿 0.167~0.194→0.125~0.170（09-26 那枚 0.194 钉本身就是
+  // degraded 0.14~0.16→0.111~0.127、标题匹配那条测试项 0.167~0.194→0.125~0.170（09-26 那枚 0.194 钉本身就是
   // 负载机上的虚高——同代码今日复测 0.125~0.13，故一并下修重钉）。outline 两条残留 1.16~1.26x
   // 是 tags 上大纲行（5cf7400，09-26）的真实设计成本，不回落是对的。
   // 当日实测（本机 8 连跑，CPU ~6% 安静段，剔除 rme>5% 的无效跑，mean 向上取整）：
   //   struct 0.392~0.433 / paged 0.381~0.415 / degraded 0.111~0.127 / full 0.060~0.075 /
   //   heading 0.125~0.170 / chunk 0.099~0.148
-  // 上一档 2026-09-24 裁定 22 落地后重标（当日实测 mean 向上取整）：两条 outline 腿各涨约五成——
+  // 上一档 2026-09-24 裁定 22 落地后重标（当日实测 mean 向上取整）：两条 outline 检查项各涨约五成——
   // 字节主闸之下首窗从 137 条涨到 240 条（整份骨架一趟给完），装配量随之变大，不是变慢。
-  // 再上一档（裁定 23 摘编码器，同日）：section 两条腿掉了一个数量级——截断二分原先每挪一步
+  // 再上一档（裁定 23 摘编码器，同日）：section 两类检查项掉了一个数量级——截断二分原先每挪一步
   // 重跑一次全文 BPE，现在只走折算；取点方式也同步改成"候选里取中位"，不再写死 token 区间。
   outline_structured_hot: 0.44,
-  // 2026-10-06 换载体重钉（0.42 → 0.66）：旧腿因 structured 首窗装完整份骨架、游标恒 null
-  // 而空转（与上一腿同路径，台账「五条恒绿」条 3），0.42 这个钉作废；现载体是 measure-hot 自建的
+  // 2026-10-06 换载体重钉（0.42 → 0.66）：旧的那项因 structured 首窗装完整份骨架、游标恒 null
+  // 而空转（与上一项同路径，台账「五条恒绿」条 3），0.42 这个钉作废；现载体是 measure-hot 自建的
   // 2500 节多窗文档（bench/corpus/paged-skeleton.md），量的是真翻页。当日 4 跑 mean 0.61~0.66
   // （rme 0.7~2.2%），向上取整钉 0.66——载体变了必须重钉，这不是"改阈值修绿"
   outline_paged_hot: 0.66,
   outline_degraded_hot: 0.13,
   section_full_hot: 0.08,
-  // 裁定 24 的标题腿：`heading` 要把全量节点各归一一次形态再比对，是 O(节数) 的——这条腿守住它，
+  // 裁定 24 的标题匹配那条测试项：`heading` 要把全量节点各归一一次形态再比对，是 O(节数) 的——这一项守住它，
   // 别再靠"读起来应该不慢"过日（钉值史：09-26 首钉 0.194 为负载机虚高，10-06 下修为 0.17）
   section_heading_hot: 0.17,
   section_chunk_hot: 0.15,
 };
 const HOT_BUFFER = 1.5;
 /**
- * 噪声偏移（2026-10-06 校准，替代被开发者判"过火"的绝对地板 HOT_FLOOR_MS=0.5——它把四条腿
+ * 噪声偏移（2026-10-06 校准，替代被开发者判"过火"的绝对地板 HOT_FLOOR_MS=0.5——它把四条检查项
  * 的判定线一律顶成 0.5ms，5~7 倍退化都不报，哨兵被关掉）。判定线形态 (c′)：max(base×HOT_BUFFER,
- * base+HOT_NOISE_OFFSET_MS)——比例项守大步退化，偏移项在 base<0.1ms 的腿上接管
+ * base+HOT_NOISE_OFFSET_MS)——比例项守大步退化，偏移项在 base<0.1ms 的那些项上接管
  * （P0-1 治本后 section_full_hot 基线 0.08，偏移项真实接管：上限 0.13 而非 0.12，不是死代码）。
- * 取值依据：当日两批连跑中，安静段（CPU 4~8%）各腿轮间 mean 极差 0.011~0.049ms（rme 有效、
+ * 取值依据：当日两批连跑中，安静段（CPU 4~8%）各项轮间 mean 极差 0.011~0.049ms（rme 有效、
  * 即未触 5% 质检闸的样本）；取 0.05 覆盖该漂移上限。
  * 边界如实写（复审 P1-4）：本偏移只覆盖**安静环境**的轮间漂移。机器持续负载会抬高整轮 mean
  * 而 rme 未必超 5%——这种形态两边都不管：rme 质检闸抓不到它，偏移也不吸收它（吸收等于把
@@ -251,7 +251,7 @@ function collect(): Record<string, number[]> {
   return acc;
 }
 
-/** 稳态腿：一次 spawn 即含数千样本（tinybench 自己收敛），故不重复三轮 */
+/** 稳态测试项：一次 spawn 即含数千样本（tinybench 自己收敛），故不重复三轮 */
 function checkHot(): { rows: string[]; failures: string[] } {
   const out = execFileSync(process.execPath, ["--import", "tsx", MEASURE_HOT, "--json"], { encoding: "utf8" });
   const results = JSON.parse(out) as Record<string, { mean_ms: number; rme_pct: number }>;
@@ -260,7 +260,7 @@ function checkHot(): { rows: string[]; failures: string[] } {
   for (const [id, base] of Object.entries(HOT_BASELINE)) {
     const got = results[id];
     if (!got) {
-      failures.push(`${id}：稳态腿未输出该任务（脚本或任务名被改）`);
+      failures.push(`${id}：稳态测试项未输出该任务（脚本或任务名被改）`);
       continue;
     }
     const limit = Math.max(base * HOT_BUFFER, base + HOT_NOISE_OFFSET_MS);
@@ -296,7 +296,7 @@ function main(): void {
   );
   const samples = collect();
   const failures: string[] = [];
-  // 反向自检（与确定性腿同款，2026-10-06 台账「五条恒绿」条 1 补）：基线表里的每个 id 度量台
+  // 反向自检（与确定性检查项同款，2026-10-06 台账「五条恒绿」条 1 补）：基线表里的每个 id 度量台
   // 必须真吐出来——否则度量台把 outline_cold_ms 改个名，这条带宽就静默不跑了。改名与否是
   // 确定性事实（不随机器忙闲抖动），故两档都查，钩子档也拦。
   for (const id of Object.keys(TIME_BASELINE)) {
@@ -340,7 +340,7 @@ function main(): void {
       failures.push(`${check.id}：${med} < 下限 ${check.min}｜${check.why}`);
   }
 
-  /** 确定性档不碰两条耗时腿（钩子里不许出现"本轮数不可信"这种解释不清的红） */
+  /** 确定性档不碰两条耗时类检查项（钩子里不许出现"本轮数不可信"这种解释不清的红） */
   const hot = DETERMINISTIC_ONLY ? { rows: [] as string[], failures: [] as string[] } : checkHot();
   failures.push(...hot.failures);
 

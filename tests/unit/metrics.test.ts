@@ -26,7 +26,7 @@ describe("metrics 钩子", () => {
     const { sink, rows } = capture();
     const rt = rtWith(sink);
     const opened = await handleOutline({ path: STRUCTURED }, rt);
-    // 裁定 24 之后把手是目录那一行；这里仍走行号腿（单把手写法之一），doc_version 是必填的版本戳
+    // 裁定 24 之后把手是目录那一行；这里仍走行号那一条（单把手写法之一），doc_version 是必填的版本戳
     const entries = outlineEntries((opened.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure);
     const rs = await handleSection(
       {

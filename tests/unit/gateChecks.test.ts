@@ -80,7 +80,7 @@ describe("guardedSrcModules（性能守卫触发名单反推）", () => {
   });
 });
 
-describe("isGuardTrigger（确定性腿触发判定）", () => {
+describe("isGuardTrigger（确定性检查项触发判定）", () => {
   const set = guardedSrcModules(ROOT);
   it("闭包内 src 模块触发，闭包外不触发", () => {
     expect(isGuardTrigger("src/tokenEstimator.ts", set)).toBe(true);

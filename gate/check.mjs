@@ -57,7 +57,7 @@ const docsOnly = async () => {
 };
 
 /**
- * 性能守卫的确定性腿（G20 第三次拍板：钩子里只放这一条）。
+ * 性能守卫的确定性检查项（G20 第三次拍板：钩子里只放这一条）。
  * 只在改动真能影响它时才跑——文档提交与无关目录的改动不付这 4 秒（G16 同一条理由）；
  * 语料缺失时它自己硬报错（静默跳过的守卫比没有守卫更糟，G25），提示跑 bench:gen。
  * 触发名单反推在 gate/predicates.mjs（门禁假绿面 §一-2；复审 P1-3 提出为可测模块）。
@@ -72,12 +72,12 @@ const guardNeeded = async () => {
     .some((f) => isGuardTrigger(f, GUARDED_SRC));
 };
 const GUARD_DET = {
-  label: "性能守卫·确定性腿",
+  label: "性能守卫·确定性检查项",
   serial: true,
   fn: async () =>
     (await guardNeeded())
       ? run("npx", ["tsx", "bench/verify-perf.ts", "--deterministic"])
-      : { code: 0, out: "暂存改动未触及度量台 import 图覆盖的模块，跳过确定性腿", skipped: true },
+      : { code: 0, out: "暂存改动未触及度量台 import 图覆盖的模块，跳过确定性检查项", skipped: true },
 };
 
 /**
@@ -124,7 +124,7 @@ const KNIP = { label: "死代码 knip", cmd: "npx", args: ["knip"] };
 const TIERS = {
   fast: [...CORE, FORMAT],
   check: [...CORE, FORMAT, TYPED, TEST, GUARD_DET],
-  /** 全量档跑整套守卫（已含确定性断言），不再单独挂一次确定性腿 */
+  /** 全量档跑整套守卫（已含确定性断言），不再单独挂一次确定性检查项 */
   full: [...CORE, FORMAT, TYPED, TEST, BUILD, KNIP, GUARD],
 };
 
