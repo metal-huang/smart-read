@@ -18,11 +18,21 @@ import { Runtime } from "../../src/runtime.js";
 const TMP = fileURLToPath(new URL("../.tmp/hint-replay/", import.meta.url));
 const BIG_OUTLINE_DOC = join(TMP, "big-outline.md");
 const LONG_SEC_DOC = join(TMP, "long-section.md");
+const FOLD_DOC = join(TMP, "fold-outline.md");
 
 function writeDocs(): void {
   mkdirSync(TMP, { recursive: true });
   // 2100 个二层节：越过 outlineWindowMaxLines（2000），目录分页出 outline_from_line
   writeFileSync(BIG_OUTLINE_DOC, Array.from({ length: 2100 }, (_, i) => `## S${i}\n\nx\n`).join("\n"), "utf8");
+  // 82 条三级目录：越过 outlineSkeletonEntryThreshold（80）→ 骨架折叠，触发 unfoldHint
+  writeFileSync(
+    FOLD_DOC,
+    [
+      "# 大目录\n",
+      ...Array.from({ length: 27 }, (_, i) => `## C${i}\n\nx\n\n### C${i}.1\n\nx\n\n### C${i}.2\n\nx\n`),
+    ].join("\n"),
+    "utf8",
+  );
   // 单节正文超过 sectionTokenBudget（3000）：section 截断出 content_offset 游标
   writeFileSync(
     LONG_SEC_DOC,
@@ -99,6 +109,30 @@ describe("hint 回放：outline 一族", () => {
     const rs = await replay(client, drill!);
     expect(rs.mode).toBe("structured");
     expect((rs.payload as { content: string }).content).toContain("## S0");
+  });
+
+  it("折叠大纲的展开 hint：outline_from_line 半截也带 doc_version（#2：漏戳照抄必 -32602）", async () => {
+    const client = await setup();
+    const first = await call(client, "smart_read_outline", { path: FOLD_DOC });
+    const structure = (first.payload as { structure: { presentation: { folded_below_level: number | null } } })
+      .structure;
+    expect(structure.presentation.folded_below_level).not.toBeNull();
+
+    const hint = (first.next_actions_hint ?? []).find((h) => h.includes("深层已折叠"));
+    expect(hint).toBeDefined();
+    // 两条指示各带一次戳；证伪：摘掉 unfoldHint 里 outline_from_line 那半截的 stamp，本断言即红
+    expect(hint!.match(/doc_version=/g)).toHaveLength(2);
+    expect(hint!).toMatch(/outline_from_line=<[^>]*>, doc_version="/);
+
+    // 戳值就是本窗回带的那一枚：照它构造 outline_from_line 续读调用，不 -32602
+    const stamp = hint!.match(/doc_version=("(?:[^"\\]|\\.)*")/)![1];
+    expect(JSON.parse(stamp)).toBe(first.doc_version);
+    const next = await call(client, "smart_read_outline", {
+      path: FOLD_DOC,
+      outline_from_line: 2,
+      doc_version: JSON.parse(stamp) as string,
+    });
+    expect(next.mode).not.toBe("plain_text");
   });
 });
 

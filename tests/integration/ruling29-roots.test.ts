@@ -14,6 +14,7 @@ import { ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { Envelope, ToolName } from "../../src/types.js";
 import { createSmartReadServer } from "../../src/server.js";
 import { Runtime } from "../../src/runtime.js";
+import { forwardSlash } from "../helpers/paths.js";
 
 const TMP = fileURLToPath(new URL("../.tmp/r29/", import.meta.url));
 const ROOT_A = join(TMP, "root-a");
@@ -101,8 +102,11 @@ describe("裁定 29：客户端支持 roots", () => {
     const e = await outline(client, "same.md");
     expect(e.payload).toBeNull();
     expect(e.mode_reason).toContain("多个项目根下都存在");
-    expect(e.mode_reason).toContain(resolve(ROOT_A, "same.md"));
-    expect(e.mode_reason).toContain(resolve(ROOT_B, "same.md"));
+    // #17（2026-10-07）：信封文案印的路径过 displayPath 安全化——win32 下候选是正斜杠形，
+    // 照抄回新请求是合法 JSON（反斜杠形会蒸发于 stdio 层）。POSIX 上两种写法全等，这条只在 win32 有牙
+    expect(e.mode_reason).toContain(forwardSlash(resolve(ROOT_A, "same.md")));
+    expect(e.mode_reason).toContain(forwardSlash(resolve(ROOT_B, "same.md")));
+    expect(e.mode_reason).not.toContain("\\");
     expect(e.mode_reason).toContain("绝对路径");
   });
 
@@ -111,8 +115,8 @@ describe("裁定 29：客户端支持 roots", () => {
     const e = await outline(client, "nope.md");
     expect(e.payload).toBeNull();
     expect(e.mode_reason).toContain("不存在");
-    expect(e.mode_reason).toContain(ROOT_A);
-    expect(e.mode_reason).toContain(ROOT_B);
+    expect(e.mode_reason).toContain(forwardSlash(ROOT_A));
+    expect(e.mode_reason).toContain(forwardSlash(ROOT_B));
   });
 
   it("绝对路径不触发 roots 查询", async () => {
@@ -135,14 +139,17 @@ describe("裁定 29：客户端支持 roots", () => {
     expect(listCalls()).toBe(2);
     const miss = await outline(client, "only-a.md");
     expect(miss.payload).toBeNull();
-    expect(miss.mode_reason).toContain(ROOT_B);
+    expect(miss.mode_reason).toContain(forwardSlash(ROOT_B));
   });
 
   it("根列表为空视同不支持：退回服务端 cwd 解析并在 notices 声明", async () => {
     const { client } = await setupWithRoots(() => []);
     const e = await outline(client, CWD_REL);
     expect(metaPath(e)).toBe(CWD_DOC);
-    expect((e.notices ?? []).some((n) => n.includes(`相对路径已按服务端工作目录解析为 ${CWD_DOC}`))).toBe(true);
+    // #17：notice 印出的解析结果同样过 displayPath（win32 正斜杠形；POSIX 上两种写法全等）
+    expect((e.notices ?? []).some((n) => n.includes(`相对路径已按服务端工作目录解析为 ${forwardSlash(CWD_DOC)}`))).toBe(
+      true,
+    );
   });
 
   it("`..` 段逃出声明根：归一化后落到根外存在的文件照常读——roots 是便利锚点不是安全边界（2026-10-06 台账 P2-4 钉死）", async () => {
@@ -157,7 +164,9 @@ describe("裁定 29：客户端不支持 roots", () => {
     const client = await setupWithoutRoots();
     const e = await outline(client, CWD_REL);
     expect(metaPath(e)).toBe(CWD_DOC);
-    expect((e.notices ?? []).some((n) => n.includes(`相对路径已按服务端工作目录解析为 ${CWD_DOC}`))).toBe(true);
+    expect((e.notices ?? []).some((n) => n.includes(`相对路径已按服务端工作目录解析为 ${forwardSlash(CWD_DOC)}`))).toBe(
+      true,
+    );
   });
 
   it("section/search 同样走 cwd 回退并声明", async () => {

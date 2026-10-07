@@ -70,11 +70,17 @@ export function makeEnvelope(input: EnvelopeInput, sink: MetricsSink): Envelope 
 const q = (v: string): string => JSON.stringify(v);
 
 /**
- * hint 里印的路径一律转成正斜杠（2026-10-05 反斜杠静默无响应条治本）：信封本体是 JSON，Windows
- * 反斜杠路径经客户端解码后显示为单反斜杠，Agent 照抄回新请求就是非法 JSON 转义（\P、\.），SDK stdio
- * 层 parse 失败且无法回响应。Node 在 Windows 接受正斜杠，等价。doc_version 等材料不含反斜杠，照旧走 q()。
+ * 路径印刷安全化（2026-10-05 反斜杠静默无响应条治本；2026-10-07 台账 P2 #16 补平台闸）：
+ * 信封本体是 JSON，Windows 反斜杠路径经客户端解码后显示为单反斜杠，Agent 照抄回新请求就是非法
+ * JSON 转义（\P、\.），SDK stdio 层 parse 失败且无法回响应。Node 在 Windows 接受正斜杠，等价。
+ * 反斜杠在 POSIX 是合法文件名字符——`a\b.md` 转换后会错印成 `a/b.md`（信封正常、路径错误的安静
+ * 失败），故只在 win32 转换，POSIX 原样印。platform 形参供测试两分支，缺省取运行时平台。
  */
-const qPath = (p: string): string => q(p.replace(/\\/g, "/"));
+export const displayPath = (p: string, platform: NodeJS.Platform = process.platform): string =>
+  platform === "win32" ? p.replace(/\\/g, "/") : p;
+
+/** hint 与信封文案里印路径一律先过 displayPath；doc_version 等材料不含反斜杠，照旧走 q() */
+const qPath = (p: string): string => q(displayPath(p));
 
 /**
  * CAS 版本戳（2026-10-02 裁定 30）：凡指向具体文档的 section 建议调用一律印上 doc_version——
@@ -111,9 +117,13 @@ export function outlineFromLineHint(path: string, fromLine: number, docVersion?:
   return `smart_read_outline(path=${qPath(path)}, outline_from_line=${fromLine}${stamp(docVersion)})`;
 }
 
-/** 折叠可逆是裁定 3 接受误折叠风险的前提，必须把展开路径显式告诉 Agent（path 必填后一并写实） */
+/**
+ * 折叠可逆是裁定 3 接受误折叠风险的前提，必须把展开路径显式告诉 Agent（path 必填后一并写实）。
+ * 两条指示都带戳（2026-10-07 台账 P2 #2）：outline_from_line 半截曾漏 doc_version，而 server schema
+ * 对它挂了「doc_version 必填」的 refine——照抄构造调用必吃 -32602，与 stamp() 注释那条同款废提示。
+ */
 export function unfoldHint(path: string, docVersion?: string): string {
-  return `深层已折叠：取目录里该行尾注 {起-止 …} 的两个行号，用 smart_read_section(line=<起始行>, upto=<结束行>, depth=1, path=${qPath(path)}${stamp(docVersion)}) 展开一层，或带 outline_from_line=<下一窗首行的起始行> 续读大纲`;
+  return `深层已折叠：取目录里该行尾注 {起-止 …} 的两个行号，用 smart_read_section(line=<起始行>, upto=<结束行>, depth=1, path=${qPath(path)}${stamp(docVersion)}) 展开一层，或带 outline_from_line=<下一窗首行的起始行>${stamp(docVersion)} 续读大纲`;
 }
 
 export function searchHint(path: string): string {

@@ -18,6 +18,7 @@ import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { RootsListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import { displayPath } from "./envelope.js";
 
 export type ResolvedPath = { ok: true; absPath: string; notice?: string } | { ok: false; reason: string };
 
@@ -67,6 +68,11 @@ export class RootsAnchor implements PathAnchor {
     return this.rootsPromise;
   }
 
+  /**
+   * 信封文案里印出的路径一律过 displayPath（2026-10-07 台账 P2 #17）：notice/reason 与 hint 同为信封
+   * 内容，win32 下原样印反斜杠等于诱导 AI 抄录会蒸发的单反斜杠路径——与 qPath 同一把安全化的尺。
+   * absPath 本体不动（文件 IO 用真实路径），只安全化印出去的字符串。
+   */
   async resolvePath(rawPath: string): Promise<ResolvedPath> {
     if (isAbsolute(rawPath)) return { ok: true, absPath: resolve(rawPath) };
 
@@ -77,7 +83,7 @@ export class RootsAnchor implements PathAnchor {
       return {
         ok: true,
         absPath,
-        notice: `相对路径已按服务端工作目录解析为 ${absPath}`,
+        notice: `相对路径已按服务端工作目录解析为 ${displayPath(absPath)}`,
       };
     }
 
@@ -86,12 +92,12 @@ export class RootsAnchor implements PathAnchor {
     if (hits.length > 1) {
       return {
         ok: false,
-        reason: `相对路径 "${rawPath}" 在多个项目根下都存在：${hits.join("、")}。服务端不替你猜是哪一份，请改用绝对路径重发`,
+        reason: `相对路径 "${rawPath}" 在多个项目根下都存在：${hits.map((h) => displayPath(h)).join("、")}。服务端不替你猜是哪一份，请改用绝对路径重发`,
       };
     }
     return {
       ok: false,
-      reason: `相对路径 "${rawPath}" 在客户端声明的项目根下都不存在（项目根：${roots.join("、")}）。请检查路径拼写，或改用绝对路径`,
+      reason: `相对路径 "${rawPath}" 在客户端声明的项目根下都不存在（项目根：${roots.map((r) => displayPath(r)).join("、")}）。请检查路径拼写，或改用绝对路径`,
     };
   }
 }

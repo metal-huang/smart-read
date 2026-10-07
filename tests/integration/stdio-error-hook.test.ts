@@ -111,11 +111,17 @@ describe("反斜杠静默无响应（backlog 2026-10-05）", () => {
     }
   }, 60_000);
 
-  it("治本：hint 印正斜杠路径，path 值照抄回 JSON 合法；反斜杠路径调用本身正常出信封", async () => {
+  // 治本两条只在 win32 有牙（2026-10-07 台账 P2 #18）：POSIX 上路径天然无反斜杠，forwardSlash 是
+  // 恒等变换，断言退化为同语反复、抓不住回归。POSIX 侧的行为分支由 tests/unit/envelope.test.ts 的
+  // displayPath 用例钉住；将来上跨平台 CI 要在 POSIX 端到端验这条，需构造文件名含反斜杠的 fixture
+  // （POSIX 合法字符），届时再放开 runIf。
+  const itWin32 = it.runIf(process.platform === "win32");
+
+  itWin32("治本：hint 印正斜杠路径，path 值照抄回 JSON 合法；反斜杠路径调用本身正常出信封", async () => {
     await assertHintForwardSlash(STRUCTURED);
   });
 
-  it("中文文件名 + 反斜杠组合（原始事故现场形态）：hint 同样印正斜杠且照抄合法", async () => {
+  itWin32("中文文件名 + 反斜杠组合（原始事故现场形态）：hint 同样印正斜杠且照抄合法", async () => {
     // 原始复现现场就是中文文件名（结构审查_….md），\后接中文与 \P 同属非法转义类
     const cn = join(dirname(STRUCTURED), "..", ".tmp", "stdio-hook", "结构审查_反斜杠.md");
     mkdirSync(dirname(cn), { recursive: true });
