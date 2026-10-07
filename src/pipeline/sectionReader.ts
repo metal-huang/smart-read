@@ -45,7 +45,11 @@ function plainTitle(node: IndexedNode): string {
   return node.title.replace(/^#+\s*/, "");
 }
 
-/** 一节的可抄把手（裁定 25）：breadcrumb 三向共用这一份——行号区间与目录尾注同源 */
+/**
+ * 一节的可抄把手（裁定 25）：breadcrumb 三向共用这一份——行号区间与目录尾注同源。
+ * 2026-10-06 裁定 32 §6.2：`upto` **不再是入参**（照抄进 section 会吃 zod strict -32602），
+ * 印刷面保留纯为导航——「这节到哪行结束」是有用信息。`line` 侧对应入参名是 `section_line`。
+ */
 function sectionHandle(node: IndexedNode): SectionHandle {
   return { line: node.lineRange[0], upto: node.lineRange[1], title: plainTitle(node) };
 }

@@ -10,6 +10,9 @@ import { extname, resolve } from "node:path";
 
 export type DetectResult = { ok: true; absPath: string } | { ok: false; reason: string };
 
+//2026-10-06 裁定 32：`reason` 即业务失败响应的 `error` 文案（原文照搬，闸门判定与措辞一字未动）。
+// 非 .md 拒读与二进制嗅探拒读都属于"没读到文件"，故对应响应的 structure_level 恒为 `none`（DESIGN §3.2 第8/12 项）。
+
 /** 嗅探取样长度：8KB 足够覆盖任何文件头部的魔数与文件表结构 */
 const HEAD_SAMPLE_BYTES = 8192;
 /** 文本里 NUL 字节不该成比例出现；1% 是"结构化二进制"与"个别脏字节"的分界 */

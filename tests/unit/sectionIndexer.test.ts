@@ -31,8 +31,8 @@ describe("稳定 id 与树装配", () => {
   });
 
   it("代码块内的 # 不被识别为标题（code-block-hash.md）", () => {
-    const { roots, index, mode } = indexSections(parseStructure(read("code-block-hash.md")));
-    expect(mode).toBe("structured");
+    const { roots, index, structureLevel } = indexSections(parseStructure(read("code-block-hash.md")));
+    expect(structureLevel).toBe("full");
     // 顶层仅 1 个 h1，二级 2 个 h2；代码块里的 # 行不算
     expect(roots).toHaveLength(1);
     expect(roots[0]!.children).toHaveLength(2);
@@ -57,8 +57,8 @@ describe("稳定 id 与树装配", () => {
   });
 
   it("astral 标题 id 合法（不含孤立代理项）且可索引", () => {
-    const { index, mode } = indexSections(parseStructure(read("astral-titles.md")));
-    expect(mode).toBe("structured");
+    const { index, structureLevel } = indexSections(parseStructure(read("astral-titles.md")));
+    expect(structureLevel).toBe("full");
     for (const id of index.keys()) {
       expect(id).toMatch(/^s-/);
       // id 中不能存在孤立代理项：用 u 标志正则全文匹配成功即无孤立项
@@ -68,10 +68,12 @@ describe("稳定 id 与树装配", () => {
 });
 
 describe("降级 chunk 模式", () => {
-  it("无标题散文 → degraded_summary，按预算累加成段落组（no-heading-prose.md）", () => {
-    const { roots, index, mode, modeReason } = indexSections(parseStructure(read("no-heading-prose.md")));
-    expect(mode).toBe("degraded_summary");
-    expect(modeReason).toContain("段落分组");
+  it("无标题散文 → paragraphs，按预算累加成段落组（no-heading-prose.md）", () => {
+    const { roots, index, structureLevel, structureLevelReason } = indexSections(
+      parseStructure(read("no-heading-prose.md")),
+    );
+    expect(structureLevel).toBe("paragraphs");
+    expect(structureLevelReason).toContain("段落分组");
     // 整篇不足一个组预算 → 收成一组（分段粒度与不变式见 degradedChunks.test.ts）
     expect(roots.length).toBeGreaterThanOrEqual(1);
     expect(index.has("chunk-1")).toBe(true);

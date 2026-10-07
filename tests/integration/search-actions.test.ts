@@ -279,7 +279,7 @@ describe("smart_read_search 端到端（AC-4）", () => {
     // 单字且文档中不存在：BM25 零命中，词长 <2 fuzzy 不扩展，走空命中路径
     const envelope = await search(client, "铯", { path: SEARCH_DOC });
     const p = searchPayload(envelope);
-    expect(envelope.mode).toBe("structured");
+    expect(envelope.structure_level).toBe("full");
     expect(p.total_hits).toBe(0);
     expect(p.shown_hits).toBe(0);
     expect(p.truncated).toBe(false);
@@ -292,7 +292,7 @@ describe("smart_read_search 端到端（AC-4）", () => {
     const { client } = await setup();
     const envelope = await search(client, "蒲公英", { path: PROSE_DOC });
     const p = searchPayload(envelope);
-    expect(envelope.mode).toBe("degraded_summary");
+    expect(envelope.structure_level).toBe("paragraphs");
     expect(p.total_hits).toBe(2);
     expect(hitRows(p.results).map((m) => Number(m[1]))).toEqual([1, 5]);
     expect(p.results.split("\n").some((l) => ANCHOR_ROW.test(l))).toBe(false);
@@ -316,14 +316,14 @@ describe("smart_read_search 端到端（AC-4）", () => {
     const p = searchPayload(envelope);
     const firstHitLine = Number(hitRows(p.results)[0][1]);
     expect(envelope.next_actions_hint).toContain(
-      `smart_read_section(line=${firstHitLine}, path=${JSON.stringify(forwardSlash(SEARCH_DOC))}, doc_version=${JSON.stringify(envelope.doc_version)})`,
+      `smart_read_section(section_line=${firstHitLine}, path=${JSON.stringify(forwardSlash(SEARCH_DOC))}, doc_version=${JSON.stringify(envelope.doc_version)})`,
     );
     const rs = await call(client, "smart_read_section", {
-      line: firstHitLine,
+      section_line: firstHitLine,
       path: SEARCH_DOC,
       doc_version: envelope.doc_version,
     });
-    expect(rs.mode).toBe("structured");
+    expect(rs.structure_level).toBe("full");
     expect((rs.payload as { content: string }).content).toContain("令牌桶");
   });
 });
@@ -361,10 +361,14 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
     expect(p.results.split("\n")[0]).toBe("3 bm25: zqxy: 甲乙丙");
     expect(p.results).toContain("# 正文 {6-8}");
     expect(envelope.next_actions_hint).toContain(
-      `smart_read_section(line=3, path=${JSON.stringify(forwardSlash(FM_DOC))}, doc_version=${JSON.stringify(envelope.doc_version)})`,
+      `smart_read_section(section_line=3, path=${JSON.stringify(forwardSlash(FM_DOC))}, doc_version=${JSON.stringify(envelope.doc_version)})`,
     );
-    const rs = await call(client, "smart_read_section", { line: 3, path: FM_DOC, doc_version: envelope.doc_version });
-    expect(rs.mode).toBe("structured");
+    const rs = await call(client, "smart_read_section", {
+      section_line: 3,
+      path: FM_DOC,
+      doc_version: envelope.doc_version,
+    });
+    expect(rs.structure_level).toBe("full");
     const rp = rs.payload as { content: string; section_id: string | null; line_range: [number, number] };
     expect(rp.content).toContain("甲乙丙");
     expect(rp.section_id).toBeNull();
@@ -376,11 +380,11 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
     const envelope = await search(client, "独有词", { path: FM_ONLY_DOC });
     expect(searchPayload(envelope).total_hits).toBe(1);
     expect(envelope.next_actions_hint).toContain(
-      `smart_read_section(line=2, path=${JSON.stringify(forwardSlash(FM_ONLY_DOC))}, doc_version=${JSON.stringify(envelope.doc_version)})`,
+      `smart_read_section(section_line=2, path=${JSON.stringify(forwardSlash(FM_ONLY_DOC))}, doc_version=${JSON.stringify(envelope.doc_version)})`,
     );
     expect(envelope.next_actions_hint?.some((h) => h.startsWith("smart_read_outline("))).toBe(false);
     const rs = await call(client, "smart_read_section", {
-      line: 2,
+      section_line: 2,
       path: FM_ONLY_DOC,
       doc_version: envelope.doc_version,
     });
@@ -414,7 +418,7 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
   it("query 上限按码位计：1000 个 astral 字符（2000 个 UTF-16 码元）放行、1001 个拒收（2026-10-06 台账 P2-8）", async () => {
     const { client } = await setup();
     const ok = await search(client, "😀".repeat(1000), { path: SEARCH_DOC });
-    expect(ok.mode_reason ?? "").not.toContain("-32602");
+    expect(ok.error ?? "").not.toContain("-32602");
     const err = await client
       .callTool({ name: "smart_read_search", arguments: { query: "😀".repeat(1001), path: SEARCH_DOC } })
       .catch((e: unknown) => e);
@@ -480,7 +484,7 @@ describe("P4：search 40 KB 闸与巨节中点入场（2026-10-04）", () => {
     const { client } = await setup();
     const giant = await search(client, "独特词", { path: WIDE_CTX_DOC });
     const drillGiant = (giant.next_actions_hint ?? []).find((h) => h.startsWith("smart_read_section("))!;
-    expect(drillGiant).toContain("line=75");
+    expect(drillGiant).toContain("section_line=75");
     expect(drillGiant).toContain("start_from_line=75");
     // 小节照旧整节给，不带 start_from_line
     const small = await search(client, "令牌桶", { path: SEARCH_DOC });
@@ -504,13 +508,13 @@ describe("四路台账 P1 批（2026-10-06）：hint 直接内容口径 + 双重
     // 对照：命中在巨子节本体（直接内容自身超预算），sfl 照常发射——中点入场能力不退化
     const deep = await search(client, "深藏的巨节词", { path: CONTAINER_DOC });
     const drillDeep = (deep.next_actions_hint ?? []).find((h) => h.startsWith("smart_read_section("))!;
-    expect(drillDeep).toContain("line=35");
+    expect(drillDeep).toContain("section_line=35");
     expect(drillDeep).toContain("start_from_line=35");
   });
 
   it("P1-1：section 响应回带双重量——direct_tokens 自身直接内容、subtree_tokens 整棵子树", async () => {
     const { client } = await setup();
-    const env = await section(client, CONTAINER_DOC, { line: 1 });
+    const env = await section(client, CONTAINER_DOC, { section_line: 1 });
     const p = env.payload as {
       direct_tokens: number;
       subtree_tokens: number;
@@ -522,7 +526,7 @@ describe("四路台账 P1 批（2026-10-06）：hint 直接内容口径 + 双重
     expect(p.subtree_tokens).toBeGreaterThan(CONFIG.sectionTokenBudget);
     expect(p.subtree_tokens).toBeGreaterThan(p.direct_tokens);
     // 叶子节：两重量相等；未截断整节交付时 content_tokens 与 direct_tokens 同尺同值
-    const leaf = await section(client, SEARCH_DOC, { line: 13 }); // ## 附录
+    const leaf = await section(client, SEARCH_DOC, { section_line: 13 }); // ## 附录
     const lp = leaf.payload as { direct_tokens: number; subtree_tokens: number; content_tokens: number };
     expect(lp.direct_tokens).toBe(lp.subtree_tokens);
     expect(lp.content_tokens).toBe(lp.direct_tokens);

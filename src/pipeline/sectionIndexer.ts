@@ -15,8 +15,10 @@ export type { IndexedNode };
 export interface IndexResult {
   roots: IndexedNode[];
   index: Map<string, IndexedNode>;
-  mode: "structured" | "degraded_summary";
-  modeReason?: string;
+  /** 结构化提取程度（2026-10-06 裁定 32，原 `mode`）；索引器只产full / paragraphs 两档，`none` 由调用方按"没读到"填 */
+  structureLevel: "full" | "paragraphs";
+  /** 档位成因（裁定 32，原 `modeReason`） */
+  structureLevelReason?: string;
 }
 
 /** 行号 → 源串偏移（供 O(1) 行切片） */
@@ -236,7 +238,7 @@ export function indexSections(parse: ParseResult): IndexResult {
   };
   const roots = parse.headings.map(build);
 
-  return { roots, index, mode: "structured" };
+  return { roots, index, structureLevel: "full" };
 }
 
 function indexAsChunks(parse: ParseResult, lineStarts: number[]): IndexResult {
@@ -266,8 +268,8 @@ function indexAsChunks(parse: ParseResult, lineStarts: number[]): IndexResult {
   return {
     roots,
     index,
-    mode: "degraded_summary",
-    modeReason: "未检测到标题结构，已按段落分组",
+    structureLevel: "paragraphs",
+    structureLevelReason: "未检测到标题结构，已按段落分组",
   };
 }
 

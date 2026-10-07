@@ -58,7 +58,7 @@ async function call(client: Client, name: ToolName, args: Record<string, unknown
 const outline = (client: Client, path: string, extra: Record<string, unknown> = {}) =>
   call(client, "smart_read_outline", { path, ...extra });
 const section = (client: Client, path: string, extra: Record<string, unknown>) =>
-  call(client, "smart_read_section", { path, line: 1, ...extra });
+  call(client, "smart_read_section", { path, section_line: 1, ...extra });
 
 beforeAll(() => {
   mkdirSync(TMP, { recursive: true });
@@ -90,14 +90,19 @@ describe.runIf(process.platform === "win32")("大小写变体（win32）", () =>
     expect(lies).toEqual([]);
   });
 
-  it("镜像钉子②：文件真改 + 变体重开 ⇒ 戳必须变；旧戳下钻 ⇒ 不归因 notice 说破", async () => {
+  it("镜像钉子②：文件真改 + 变体重开 ⇒ 戳必须变；旧戳下钻一律失败、不归因（裁定 32 §7）", async () => {
     const client = await setup(new Runtime({ configPath: join(TMP, "absent-config.json") }));
     const e1 = await outline(client, DOC_LOWER);
     writeFileSync(DOC_LOWER, DOC_V2, "utf8"); // size 变 ⇒ 版本材料必变（mtime 同刻度也兜得住）
     const e2 = await outline(client, DOC_UPPER);
     expect(e2.doc_version).not.toBe(e1.doc_version);
+    // §7 起戳不符不再软照读：一律失败，措辞仍不归因（两种可能都摆上），且不许下"文件版本没变"的断言
     const stale = await section(client, DOC_UPPER, { doc_version: e1.doc_version });
-    expect(stale.notices?.join()).toContain("你带的版本戳与当前版本不符");
+    expect(stale.payload).toBeNull();
+    expect(stale.error).toContain("版本戳与当前版本不符");
+    expect(stale.error).toContain("不排除戳来自别份文档");
+    expect(stale.error).not.toContain("文件版本没变");
+    expect(stale.structure_level).toBe("full"); // 文档已读 ⇒ 档位照实
     // 恢复 V1，别影响同 describe 的其它用例
     writeFileSync(DOC_LOWER, DOC_V1, "utf8");
   });
@@ -110,8 +115,8 @@ describe.runIf(process.platform === "win32")("大小写变体（win32）", () =>
       heading: "目录里不存在的一节",
       doc_version: e1.doc_version!,
     });
-    expect(miss.mode).toBe("plain_text");
-    expect(miss.mode_reason).toContain("可抄的坐标");
+    expect(miss.structure_level).toBe("full"); // 查无（文档已读、结构完好）⇒ 裁定 32 §3.1 第 1 项：档位照实为 full，不再谎报 none
+    expect(miss.error).toContain("可抄的坐标");
     expect(miss.doc_version).toBe(e1.doc_version);
   });
 });

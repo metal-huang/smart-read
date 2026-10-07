@@ -1,13 +1,17 @@
 /** 信封构造器 + next_actions_hint 生成（设计 §4.1）。 */
 import { estimateTokens } from "./tokenEstimator.js";
 import { recordMetric, type MetricsSink } from "./metrics.js";
-import type { Envelope, Mode, ToolName } from "./types.js";
+import type { Envelope, StructureLevel, ToolName } from "./types.js";
 
 export interface EnvelopeInput {
   tool: ToolName;
   docVersion?: string;
-  mode: Mode;
-  modeReason?: string;
+  /** 结构化提取程度（裁定 32，原 `mode`）：失败响应照实填，见 DESIGN §3分类表 */
+  structureLevel: StructureLevel;
+  /** 档位成因（裁定 32，原 `modeReason`）：只在档位非 `full` 时出现 */
+  structureLevelReason?: string;
+  /** 业务失败原因（裁定 32 新增）：仅业务失败响应出现；成功响应恒不带 */
+  error?: string;
   payload: unknown;
   nextActionsHint?: string[];
   notices?: string[];
@@ -28,14 +32,15 @@ export interface EnvelopeInput {
 export function buildEnvelope(input: EnvelopeInput): Envelope {
   const text = JSON.stringify(input.payload ?? null);
   const envelope: Envelope = {
-    mode: input.mode,
+    structure_level: input.structureLevel,
     // 响应体计量走折算估算（2026-09-24 裁定 23 后全仓只剩这一把尺）：它只回答"这次响应多大"，
     // 不参与任何预算决策（字节闸用 Buffer.byteLength 精确算）。每个响应全量编码一遍等于把成本税摊给调用方。
     token_estimate: estimateTokens(text),
     payload: input.payload,
   };
   if (input.docVersion !== undefined) envelope.doc_version = input.docVersion;
-  if (input.modeReason !== undefined) envelope.mode_reason = input.modeReason;
+  if (input.structureLevelReason !== undefined) envelope.structure_level_reason = input.structureLevelReason;
+  if (input.error !== undefined) envelope.error = input.error;
   if (input.nextActionsHint !== undefined) envelope.next_actions_hint = input.nextActionsHint;
   if (input.notices !== undefined) envelope.notices = input.notices;
   return envelope;
@@ -47,7 +52,8 @@ export function recordEnvelopeMetric(input: EnvelopeInput, envelope: Envelope, s
   recordMetric(sink, {
     tool: input.tool,
     doc_version: envelope.doc_version,
-    mode: envelope.mode,
+    // 裁定 32：键mode → structure_level。失败响应按实况值记录，不再恒为降级档。
+    structure_level: envelope.structure_level,
     response_tokens: envelope.token_estimate,
     truncated: input.truncated ?? false,
     cache_hit: input.cacheHit ?? false,
@@ -96,15 +102,17 @@ export function outlineHint(path: string): string {
 
 /**
  * 入口把手是目录那一行（裁定 24），path 必填（2026-09-28 裁定 28）：hint 里的每个值都必须让
- * 调用能直接成功——行号范围照抄该行尾注，path 就是正在读的这份文档（路径经 q() JSON 转义）。
+ * 调用能直接成功——path 就是正在读的这份文档（路径经 q() JSON 转义）。
+ * 2026-10-06 裁定 32 §6.1/§6.2：入参名 `line` → `section_line`；`upto` 已删（照抄会吃 -32602），
+ * 故hint 只印起始行，结束行仍印在目录行尾注 {起-止} 里供导航。
  */
 export function sectionHint(path: string, range: [number, number], depth = 0, docVersion?: string): string {
-  return `smart_read_section(line=${range[0]}, upto=${range[1]}, depth=${depth}, path=${qPath(path)}${stamp(docVersion)})`;
+  return `smart_read_section(section_line=${range[0]}, depth=${depth}, path=${qPath(path)}${stamp(docVersion)})`;
 }
 
 /** truncated 时的续读示例（PRD §3.2：截断必须含 content_offset 续读示例） */
 export function sectionOffsetHint(path: string, range: [number, number], offset: number, docVersion?: string): string {
-  return `smart_read_section(line=${range[0]}, upto=${range[1]}, content_offset=${offset}, path=${qPath(path)}${stamp(docVersion)})`;
+  return `smart_read_section(section_line=${range[0]}, content_offset=${offset}, path=${qPath(path)}${stamp(docVersion)})`;
 }
 
 /**
@@ -119,20 +127,25 @@ export function outlineFromLineHint(path: string, fromLine: number, docVersion?:
 
 /**
  * 折叠可逆是裁定 3 接受误折叠风险的前提，必须把展开路径显式告诉 Agent（path 必填后一并写实）。
- * 两条指示都带戳（2026-10-07 台账 P2 #2）：outline_from_line 半截曾漏 doc_version，而 server schema
+ * 两条指示都带戳（2026-10-07 台账P2 #2）：outline_from_line 半截曾漏 doc_version，而 server schema
  * 对它挂了「doc_version 必填」的 refine——照抄构造调用必吃 -32602，与 stamp() 注释那条同款废提示。
+ * 裁定 32 §6.2：不再印 upto= 参数位（已删该入参），只给起始行。
  */
 export function unfoldHint(path: string, docVersion?: string): string {
-  return `深层已折叠：取目录里该行尾注 {起-止 …} 的两个行号，用 smart_read_section(line=<起始行>, upto=<结束行>, depth=1, path=${qPath(path)}${stamp(docVersion)}) 展开一层，或带 outline_from_line=<下一窗首行的起始行>${stamp(docVersion)} 续读大纲`;
+  return `深层已折叠：取目录里该行尾注 {起-止 …} 的起始行号，用 smart_read_section(section_line=<起始行>, depth=1, path=${qPath(path)}${stamp(docVersion)}) 展开一层，或带 outline_from_line=<下一窗首行的起始行>${stamp(docVersion)} 续读大纲`;
 }
 
 export function searchHint(path: string): string {
   return `smart_read_search(query='<关键词或问题>', path=${qPath(path)})`;
 }
 
-/** 查无信封里的重试示例：坐标在 mode_reason 里给好了（`line=N, upto=M`），path 一并写实 */
+/**
+ * 查无信封里的重试示例：坐标在 error 里给好了（`section_line=N`），path 一并写实。
+ * 2026-10-06 裁定 32 §2.4：字段载体随mode_reason → error 迁走，提示词必须同步改指 error，
+ * 否则 hint 把 Agent 指向一个不存在的字段。
+ */
 export function sectionRetryHint(path: string, docVersion?: string): string {
-  return `smart_read_section(line=<mode_reason 里的可抄坐标>, path=${qPath(path)}${stamp(docVersion)})`;
+  return `smart_read_section(section_line=<error 里的可抄坐标>, path=${qPath(path)}${stamp(docVersion)})`;
 }
 
 /**
@@ -140,12 +153,12 @@ export function sectionRetryHint(path: string, docVersion?: string): string {
  * 行号落在哪一节就被哪一节吸收（裁定 24 证据 A），一次调用同时拿回正文与全局位置。
  */
 export function sectionLineHint(path: string, line: number, docVersion?: string): string {
-  return `smart_read_section(line=${line}, path=${qPath(path)}${stamp(docVersion)})`;
+  return `smart_read_section(section_line=${line}, path=${qPath(path)}${stamp(docVersion)})`;
 }
 
-/** 巨节中点入场（2026-10-04 P4）：search 命中的属主节超一跳预算时，hint 直接教 start_from_line */
+/** 巨节中点入场（2026-10-04 P4）：search 命中的属主节超一跳预算时， hint 直接教 start_from_line */
 export function sectionStartHint(path: string, line: number, docVersion?: string): string {
-  return `smart_read_section(line=${line}, start_from_line=${line}, path=${qPath(path)}${stamp(docVersion)})`;
+  return `smart_read_section(section_line=${line}, start_from_line=${line}, path=${qPath(path)}${stamp(docVersion)})`;
 }
 
 /** outline 首次响应的 hint 必须包含"如何下钻"的示例（PRD §3.2） */

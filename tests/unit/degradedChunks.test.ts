@@ -20,7 +20,7 @@ const prose = (chars: number, count: number, ch = "文") =>
 
 function indexed(src: string) {
   const parse = parseStructure(src);
-  const { roots, mode } = indexSections(parse);
+  const { roots, structureLevel } = indexSections(parse);
   const starts = buildLineStarts(src);
   const ranges = roots.map((n) => n.lineRange);
   /** 组内成员块（分隔线成本按 0 计，单独剔除） */
@@ -28,7 +28,7 @@ function indexed(src: string) {
     parse.blocks.filter((b) => b.startLine >= r[0] && b.endLine <= r[1] && !b.thematicBreak);
   const memberCost = (r: [number, number]) =>
     members(r).reduce((sum, b) => sum + estimateTokens(sliceLines(src, starts, b.startLine, b.endLine)), 0);
-  return { parse, roots, mode, ranges, members, memberCost, starts, src };
+  return { parse, roots, structureLevel, ranges, members, memberCost, starts, src };
 }
 
 /** 不变式：所有根级块被组覆盖，块内不被切开，组之间不重叠且按文档序 */
@@ -48,7 +48,7 @@ function expectCoversAllBlocks(t: ReturnType<typeof indexed>): void {
 describe("降级分段：按预算累加封组", () => {
   it("覆盖全部根级块、块内不切、组间不重叠（反模式 4）", () => {
     const t = indexed(prose(100, PARAS_PER_GROUP * 3 + 1));
-    expect(t.mode).toBe("degraded_summary");
+    expect(t.structureLevel).toBe("paragraphs");
     expect(t.ranges.length).toBeGreaterThan(1);
     expectCoversAllBlocks(t);
   });
@@ -62,7 +62,9 @@ describe("降级分段：按预算累加封组", () => {
       if (!next) return;
       const nextFirst = t.members(next)[0];
       expect(nextFirst).toBeDefined();
-      expect(cost + estimateTokens(sliceLines(t.src, t.starts, nextFirst!.startLine, nextFirst!.endLine))).toBeGreaterThan(BUDGET);
+      expect(
+        cost + estimateTokens(sliceLines(t.src, t.starts, nextFirst!.startLine, nextFirst!.endLine)),
+      ).toBeGreaterThan(BUDGET);
     });
   });
 

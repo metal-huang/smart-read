@@ -70,7 +70,7 @@ async function call(client: Client, name: ToolName, args: Record<string, unknown
 const section = (client: Client, path: string, loc: OutlineEntry | number, extra: Record<string, unknown> = {}) =>
   call(client, "smart_read_section", {
     path,
-    line: typeof loc === "number" ? loc : loc.line_range[0],
+    section_line: typeof loc === "number" ? loc : loc.line_range[0],
     ...extra,
   });
 const search = (client: Client, path: string, query: string, extra: Record<string, unknown> = {}) =>
@@ -301,7 +301,7 @@ describe("AC-1 结构文档全流程", () => {
   it("首次 outline 返回预算内首窗 + structure_quality，首窗远小于全文", async () => {
     const { client } = await setup();
     const envelope = await outline(client, BIG_DOC);
-    expect(envelope.mode).toBe("structured");
+    expect(envelope.structure_level).toBe("full");
     const payload = envelope.payload as OutlinePayload;
     expect(payload.structure.total_sections).toBeGreaterThan(20);
     expect(payload.structure.max_depth).toBe(3);
@@ -320,7 +320,7 @@ describe("AC-1 结构文档全流程", () => {
     const content = (rs.payload as { content: string }).content;
     expect(content).toContain("# 数据管道");
     expect(content).not.toContain("## 采集\n"); // 子节内容不进入 depth=0
-    expect(rs.mode).toBe("structured");
+    expect(rs.structure_level).toBe("full");
   });
 
   it("depth=1 含一级子节直接内容、不含二级内容；子节 token_estimate 与实际内容一致（叶节点）", async () => {
@@ -594,7 +594,7 @@ describe("大纲载体：Markdown 目录行（裁定 12 的 C 组被裁定 20 �
 });
 
 describe("AC-2 版本戳与缓存失效（2026-10-02 裁定 31：会话层退役，验收改以 doc_version 戳为锚）", () => {
-  it("文件被外部修改 → 重新解析、版本戳变化；旧戳一律按戳不符照读并说不归因 notice（裁定 24/30）", async () => {
+  it("文件被外部修改 → 重新解析、版本戳变化；旧戳一律失败并说不归因（裁定 32 §7 改判 24/30）", async () => {
     const { client } = await setup();
     const before = await collectOutline(client, BIG_DOC);
     const spansBefore = before.entries.map((n) => n.line_range.join("-"));
@@ -615,22 +615,31 @@ describe("AC-2 版本戳与缓存失效（2026-10-02 裁定 31：会话层退役
       doc_version: after.docVersion,
     });
     expect((miss.payload as { requested: string }).requested).toBe("查无此节");
-    expect(miss.mode_reason).toContain("可抄的坐标");
+    expect(miss.error).toContain("可抄的坐标");
     // 带**新**戳的 section 可用
     const appended = byTitle(after.entries, "追加章节");
     const rs = await section(client, BIG_DOC, appended, { doc_version: after.docVersion });
     expect((rs.payload as { content: string }).content).toContain("# 追加章节");
-    // 拿旧戳 + 旧行号（文件改过）→ 裁定 24/30：漂移不拒读，正文照给、戳不符按不归因措辞写在 notices 里
+    // 拿旧戳 + 旧行号（文件改过）→ 裁定 32 §7：一律失败，不软照读。
+    // 旧口径会拿当前版本照读、只在 notices 里报一句；旧行号切新版本本就不该允许。
     const stale = await section(client, BIG_DOC, anchor, {
       doc_version: before.docVersion,
     });
-    expect(stale.mode).not.toBe("plain_text");
-    expect((stale.payload as { content: string }).content).toContain("# 采集");
-    // 裁定 30：戳不符的 notice 不归因——只说戳对不上，不点名是哪枚戳
-    expect(stale.notices?.join()).toContain("你带的版本戳与当前版本不符");
-    expect(stale.notices?.join()).toContain("已按当前版本照读");
-    // 仍告诉它怎么拿整份新目录（判断权在调用方）
-    expect((stale.next_actions_hint ?? []).some((h) => h.includes("smart_read_section("))).toBe(true);
+    expect(stale.payload).toBeNull();
+    // 措辞仍不归因（只说戳对不上，不点名是哪枚戳），且不许下"文件版本没变"的断言
+    expect(stale.error).toContain("版本戳与当前版本不符");
+    expect(stale.error).toContain("不排除戳来自别份文档");
+    expect(stale.error).not.toContain("文件版本没变");
+    // 文档已解析在手 ⇒ 档位照实为 full（裁定 32 §3.1）
+    expect(stale.structure_level).toBe("full");
+    // 仍告诉它怎么重取整份目录拿新戳
+    expect((stale.next_actions_hint ?? []).some((h) => h.includes("smart_read_outline(path="))).toBe(true);
+    // 拿新戳重取目录后，同一节照读正常（合法路径没被堵死）
+    const refreshed = await collectOutline(client, BIG_DOC);
+    const reRead = await section(client, BIG_DOC, byTitle(refreshed.entries, "## 采集"), {
+      doc_version: refreshed.docVersion,
+    });
+    expect((reRead.payload as { content: string }).content).toContain("# 采集");
   });
 
   it("F3：解析缓存四计数自洽（同版本重复装载只算命中、不算重建）", async () => {
@@ -667,11 +676,11 @@ describe("AC-2 版本戳与缓存失效（2026-10-02 裁定 31：会话层退役
 });
 
 describe("AC-3 降级路径（M2 已覆盖部分）", () => {
-  it("无标题散文 → degraded_summary，chunk 可读，mode_reason 非空，doc_meta 保住主题线索", async () => {
+  it("无标题散文 → paragraphs 档位，chunk 可读，structure_level_reason 非空，doc_meta 保住主题线索", async () => {
     const { client } = await setup();
     const opened = await outline(client, `${FIXTURES}no-heading-prose.md`);
-    expect(opened.mode).toBe("degraded_summary");
-    expect(opened.mode_reason).toContain("段落分组");
+    expect(opened.structure_level).toBe("paragraphs");
+    expect(opened.structure_level_reason).toContain("段落分组");
     expect((opened.payload as OutlinePayload).doc_meta!.title).toBeTruthy();
     // 降级列表同样是 flattened，走同一套 outline_from_line 翻页（§5.2-5）
     expect(structureOf(opened).presentation.form).toBe("flattened");
@@ -736,22 +745,24 @@ describe("AC-3 降级路径（M2 已覆盖部分）", () => {
     expect(assembled).toBe(expected);
   });
 
-  it("空文件 → Level 2 plain_text 响应，不抛异常", async () => {
+  it("空文件 → structure_level: none 响应，不抛异常（裁定 32：空文件没有任何结构，none 是真话）", async () => {
     const { client } = await setup();
     const envelope = await outline(client, `${FIXTURES}empty.md`);
-    expect(envelope.mode).toBe("plain_text");
-    expect(envelope.mode_reason).toBeTruthy();
+    expect(envelope.structure_level).toBe("none");
+    expect(envelope.structure_level_reason).toBeTruthy();
+    // 成功响应恒不带 error（裁定 32 §2.2：error 的有无是判定失败的唯一依据）
+    expect(envelope.error).toBeUndefined();
     expect((envelope.payload as OutlinePayload).doc_meta!.title).toBeTruthy();
   });
 
-  it("section 行号不在任何节内 → in-band plain_text 信封给出可抄出口，不抛异常", async () => {
+  it("section 行号不在任何节内 → in-band 失败信封给出可抄出口，不抛异常（档位照实 full）", async () => {
     const { client } = await setup();
     const opened = await outline(client, `${FIXTURES}structured-3-levels.md`);
     const rs = await section(client, `${FIXTURES}structured-3-levels.md`, 999_999, {
       doc_version: opened.doc_version!,
     });
-    expect(rs.mode).toBe("plain_text");
-    expect(rs.mode_reason).toContain("不落在");
+    expect(rs.structure_level).toBe("full");
+    expect(rs.error).toContain("不落在");
     // 失败也必须给出口：叫 Agent 回去取目录，而不是抛个错就完事
     expect((rs.next_actions_hint ?? []).some((h) => h.includes("smart_read_outline(path="))).toBe(true);
   });
@@ -851,8 +862,8 @@ describe("§6 结构保真端到端（D 组）", () => {
     const missed = await section(client, PROSE_DOC, 999_999, {
       doc_version: opened.doc_version!,
     });
-    expect(missed.mode).toBe("plain_text");
-    expect(missed.mode_reason).toContain("不落在");
+    expect(missed.structure_level).toBe("paragraphs"); // 降级文档查无 ⇒ 档位是 paragraphs（真实值），不是 none
+    expect(missed.error).toContain("不落在");
   });
 });
 
@@ -894,7 +905,7 @@ describe("§4.2 大目录先给骨架（2026-09-22 裁定）", () => {
 });
 
 describe("§3.1.5 跨工具文档解析规则（裁定 10；2026-09-28 裁定 28：path 必填、焦点机制退役）", () => {
-  it("两份文档连行号都一模一样 → 各带各的 path 各读各的，错配的版本戳按不归因措辞明说（裁定 24/28/30）", async () => {
+  it("两份文档连行号都一模一样 → 各带各的 path 各读各的，错配的版本戳按不归因措辞明说（裁定 32 §7）", async () => {
     const { client } = await setup();
     const a = await outline(client, DUP_A);
     const b = await outline(client, DUP_B);
@@ -911,19 +922,23 @@ describe("§3.1.5 跨工具文档解析规则（裁定 10；2026-09-28 裁定 28
     // 各节回带的 section_id 仍按内容寻址，两份文档里字面量相同（id 不携带文档信息）
     expect((rsA.payload as { section_id: string }).section_id).toBe((rsB.payload as { section_id: string }).section_id);
 
-    // 拿 A 的版本戳去开 B：读的是 B（path 说了算），但戳对不上必须在 notices 里说破（裁定 30：不归因措辞，不点名戳值）
+    // 拿 A 的版本戳去开 B → 裁定 32 §7：一律失败。措辞仍不归因，正是这条用例当年要防的那个歧义
+    // （服务端分不出"文件改了"与"戳来自别份文档"，两种可能都摆上、不点名戳值）
     const cross = await section(client, DUP_B, lineA, { doc_version: a.doc_version! });
-    expect((cross.payload as { content: string }).content).toContain("乙的引言内容");
-    expect(cross.notices?.join()).toContain("你带的版本戳与当前版本不符");
-    expect(cross.notices?.join()).toContain("不排除戳来自别份文档");
+    expect(cross.payload).toBeNull();
+    expect(cross.error).toContain("版本戳与当前版本不符");
+    expect(cross.error).toContain("不排除戳来自别份文档");
+    expect(cross.error).not.toContain("文件版本没变");
+    // 读的是 B（path 说了算）⇒ 档位是 B 的真实档位 full，不是 none（裁定 32 §3.1）
+    expect(cross.structure_level).toBe("full");
   });
 
   it("行号不在文档内 → in-band 信封给出可抄坐标（协议层不报错；裁定 31 起不再列会话内文档清单）", async () => {
     const { client } = await setup();
     const b = await outline(client, DUP_B, {});
     const rs = await section(client, DUP_B, 999_999, { doc_version: b.doc_version! });
-    expect(rs.mode).toBe("plain_text");
-    expect(rs.mode_reason).toContain("不落在");
+    expect(rs.structure_level).toBe("full");
+    expect(rs.error).toContain("不落在");
     const payload = rs.payload as { requested: string };
     expect(payload.requested).toBe("999999");
     // hint 指向真工具名且 path 写实（裁定 28：hint 里的每个值都必须让调用能直接成功）
@@ -957,8 +972,8 @@ describe("§7.3 G 组安全边界（M2 之前任意文件皆可读）", () => {
     const { client } = await setup();
     for (const p of [`${TMP}tool.py`, `${TMP}secret.env`, `${TMP}report.pdf`, `${FIXTURES}binary-as-md.md`]) {
       const e = await outline(client, p);
-      expect(e.mode).toBe("plain_text");
-      expect(e.mode_reason).toBeTruthy();
+      expect(e.structure_level).toBe("none");
+      expect(e.error).toBeTruthy();
       expect(e.payload).toBeNull();
       expect(JSON.stringify(e)).not.toContain("sk-should-never-be-read"); // 密钥原文一个字节都不出去
     }
@@ -969,12 +984,12 @@ describe("§7.3 G 组安全边界（M2 之前任意文件皆可读）", () => {
       new Runtime({ configPath: writeConfig("cap-1k", JSON.stringify({ maxFileSizeBytes: 1024 })) }),
     );
     const denied = await outline(strict.client, OVERSIZE_DOC);
-    expect(denied.mode).toBe("plain_text");
-    expect(denied.mode_reason).toContain("超过上限 1024 字节");
+    expect(denied.structure_level).toBe("none");
+    expect(denied.error).toContain("超过上限 1024 字节");
     const loose = await setup(
       new Runtime({ configPath: writeConfig("cap-big", JSON.stringify({ maxFileSizeBytes: 10_000_000 })) }),
     );
-    expect((await outline(loose.client, OVERSIZE_DOC)).mode).toBe("structured");
+    expect((await outline(loose.client, OVERSIZE_DOC)).structure_level).toBe("full");
   });
 
   it("G3：白名单生效后目录外一律业务失败；没有配置文件时全放行", async () => {
@@ -983,22 +998,22 @@ describe("§7.3 G 组安全边界（M2 之前任意文件皆可读）", () => {
     const w = await setup(
       new Runtime({ configPath: writeConfig("allow-tmp", JSON.stringify({ allowedDirs: [TMP] })) }),
     );
-    expect((await outline(w.client, inside)).mode).toBe("structured");
+    expect((await outline(w.client, inside)).structure_level).toBe("full");
     const denied = await outline(w.client, outside);
-    expect(denied.mode).toBe("plain_text");
-    expect(denied.mode_reason).toContain("越出白名单");
-    expect(denied.mode_reason).toContain(outside); // G4 裁定：本地进程不脱敏路径，绝对路径是有用的排障信息
+    expect(denied.structure_level).toBe("none");
+    expect(denied.error).toContain("越出白名单");
+    expect(denied.error).toContain(outside); // G4 裁定：本地进程不脱敏路径，绝对路径是有用的排障信息
     const open = await setup(); // 默认无配置文件
-    expect((await outline(open.client, outside)).mode).toBe("structured");
+    expect((await outline(open.client, outside)).structure_level).toBe("full");
   });
 
   it("G3 失效方向：配置文件损坏 ⇒ 安全项 fail-closed，连正常文档也拒读", async () => {
     const broken = writeConfig("broken", `{ "allowedDirs": [`);
     const { client } = await setup(new Runtime({ configPath: broken }));
     const e = await outline(client, BIG_DOC);
-    expect(e.mode).toBe("plain_text");
-    expect(e.mode_reason).toContain("fail-closed");
-    expect(e.mode_reason).toContain(broken);
+    expect(e.structure_level).toBe("none");
+    expect(e.error).toContain("fail-closed");
+    expect(e.error).toContain(broken);
   });
 
   it("开态端到端（裁定 21）：配置文件打开开关 ⇒ 目录行数 = 条目数 + 叶子数，追加行可还原且 {N} 指向源文件那句", async () => {
@@ -1007,7 +1022,7 @@ describe("§7.3 G 组安全边界（M2 之前任意文件皆可读）", () => {
       new Runtime({ configPath: writeConfig("first-line-on", JSON.stringify({ outlineFirstLineEnabled: true })) }),
     );
     const e = await outline(client, BIG_DOC);
-    expect(e.mode).toBe("structured");
+    expect(e.structure_level).toBe("full");
     const st = structureOf(e);
     expect(st.truncated).toBe(false); // BIG_DOC 单窗装得下，追加行全在这一窗
     const wire = st.outline.split("\n");

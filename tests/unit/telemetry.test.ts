@@ -18,7 +18,7 @@ const FIXTURE = fileURLToPath(new URL("../fixtures/structured-3-levels.md", impo
 const SAMPLE: RequestMetric = {
   tool: "smart_read_outline",
   doc_version: "doc-test",
-  mode: "structured",
+  structure_level: "full",
   response_tokens: 350,
   truncated: false,
   cache_hit: false,
@@ -87,7 +87,7 @@ const METADATA_KEYS = [
   "ts",
   "tool",
   "doc_version",
-  "mode",
+  "structure_level",
   "response_tokens",
   "truncated",
   "cache_hit",
@@ -128,7 +128,7 @@ describe("遥测链路（洞 2/2b 修复后的实例归属，2026-10-06）", () 
     // section/search 零调用——把 search 的 presentation 改成记查询词原文都能全绿，守门形同虚设）
     const env = await handleOutline({ path: FIXTURE }, rt);
     expect(env.doc_version).toBeTruthy();
-    await handleSection({ path: FIXTURE, line: 1, doc_version: env.doc_version! }, rt);
+    await handleSection({ path: FIXTURE, section_line: 1, doc_version: env.doc_version! }, rt);
     // 探针查询词从 fixture 正文里现抄一句——正面撞裁定 13 的形态（查询词常是正文里抄出的）
     const probeLine = readFileSync(FIXTURE, "utf8")
       .split("\n")

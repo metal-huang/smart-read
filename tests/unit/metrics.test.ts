@@ -30,7 +30,7 @@ describe("metrics 钩子", () => {
     const entries = outlineEntries((opened.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure);
     const rs = await handleSection(
       {
-        line: entries[0].line_range[0],
+        section_line: entries[0].line_range[0],
         doc_version: opened.doc_version!,
         path: STRUCTURED,
       },
@@ -53,7 +53,7 @@ describe("metrics 钩子", () => {
     expect(rt.metricsSink).toBe(noopMetricsSink);
     const before = await handleOutline({ path: STRUCTURED }, rt);
     const after = await handleOutline({ path: STRUCTURED }, rt);
-    expect(after.mode).toBe(before.mode);
+    expect(after.structure_level).toBe(before.structure_level);
   });
 
   it("sink 抛异常被吞掉，不影响读取", async () => {
@@ -63,7 +63,7 @@ describe("metrics 钩子", () => {
       },
     });
     const opened = await handleOutline({ path: STRUCTURED }, rt);
-    expect(opened.mode).toBe("structured");
+    expect(opened.structure_level).toBe("full");
   });
 
   it("洞 2b 守门：遥测按实例隔离——关态实例的请求不进开态实例的 sink，也拆不掉它", async () => {

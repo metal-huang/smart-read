@@ -89,7 +89,7 @@ describe("hint 回放：outline 一族", () => {
     expect(contHint).toBeDefined();
     expect(contHint).toContain("doc_version=");
     const next = await replay(client, contHint!);
-    expect(next.mode).not.toBe("plain_text");
+    expect(next.structure_level).not.toBe("none");
     expect((next.payload as { structure: { outline?: string } }).structure.outline ?? "").toContain("## ");
 
     // reading_guide 里嵌的同款续读串（router 的 pagingNote 是第二个生成点，两处都得带戳）
@@ -98,7 +98,7 @@ describe("hint 回放：outline 一族", () => {
     expect(embedded).not.toBeNull();
     expect(embedded![0]).toContain("doc_version=");
     const next2 = await replay(client, embedded![0]);
-    expect(next2.mode).not.toBe("plain_text");
+    expect(next2.structure_level).not.toBe("none");
   });
 
   it("目录首窗的下钻 hint（section line/upto/depth）原样回放成功", async () => {
@@ -107,7 +107,7 @@ describe("hint 回放：outline 一族", () => {
     const drill = (first.next_actions_hint ?? []).find((h) => h.startsWith("smart_read_section("));
     expect(drill).toBeDefined();
     const rs = await replay(client, drill!);
-    expect(rs.mode).toBe("structured");
+    expect(rs.structure_level).toBe("full");
     expect((rs.payload as { content: string }).content).toContain("## S0");
   });
 
@@ -132,7 +132,7 @@ describe("hint 回放：outline 一族", () => {
       outline_from_line: 2,
       doc_version: JSON.parse(stamp) as string,
     });
-    expect(next.mode).not.toBe("plain_text");
+    expect(next.structure_level).not.toBe("none");
   });
 });
 
@@ -150,7 +150,7 @@ describe("hint 回放：section 一族", () => {
     expect(contHint).toBeDefined();
     expect(contHint).toContain("doc_version=");
     const next = await replay(client, contHint!);
-    expect(next.mode).toBe("structured");
+    expect(next.structure_level).toBe("full");
     expect((next.payload as { content: string }).content.length).toBeGreaterThan(0);
   });
 });
@@ -165,7 +165,7 @@ describe("hint 回放：search 一族", () => {
     const drill = (rs.next_actions_hint ?? []).find((h) => h.startsWith("smart_read_section("));
     expect(drill).toBeDefined();
     const sec = await replay(client, drill!);
-    expect(sec.mode).toBe("structured");
+    expect(sec.structure_level).toBe("full");
 
     // searchHint 的 query 是占位符 '<关键词或问题>'——解析出 path、换真词回放
     const searchAgain = (rs.next_actions_hint ?? []).find((h) => h.startsWith("smart_read_search("));

@@ -24,7 +24,7 @@ function fakeParsed(absPath: string, mtimeMs: number, weightBytes = 1024): Parse
     mtimeMs,
     sizeBytes: 10,
     title: absPath,
-    mode: "structured",
+    structureLevel: "full",
     source: "",
     totalTokens: 0,
     roots: [],

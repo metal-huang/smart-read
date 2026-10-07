@@ -101,22 +101,22 @@ describe("裁定 29：客户端支持 roots", () => {
     const { client } = await setupWithRoots(() => [ROOT_A, ROOT_B]);
     const e = await outline(client, "same.md");
     expect(e.payload).toBeNull();
-    expect(e.mode_reason).toContain("多个项目根下都存在");
+    expect(e.error).toContain("多个项目根下都存在");
     // #17（2026-10-07）：信封文案印的路径过 displayPath 安全化——win32 下候选是正斜杠形，
     // 照抄回新请求是合法 JSON（反斜杠形会蒸发于 stdio 层）。POSIX 上两种写法全等，这条只在 win32 有牙
-    expect(e.mode_reason).toContain(forwardSlash(resolve(ROOT_A, "same.md")));
-    expect(e.mode_reason).toContain(forwardSlash(resolve(ROOT_B, "same.md")));
-    expect(e.mode_reason).not.toContain("\\");
-    expect(e.mode_reason).toContain("绝对路径");
+    expect(e.error).toContain(forwardSlash(resolve(ROOT_A, "same.md")));
+    expect(e.error).toContain(forwardSlash(resolve(ROOT_B, "same.md")));
+    expect(e.error).not.toContain("\\");
+    expect(e.error).toContain("绝对路径");
   });
 
   it("零命中：文件不存在信封，列出根列表", async () => {
     const { client } = await setupWithRoots(() => [ROOT_A, ROOT_B]);
     const e = await outline(client, "nope.md");
     expect(e.payload).toBeNull();
-    expect(e.mode_reason).toContain("不存在");
-    expect(e.mode_reason).toContain(forwardSlash(ROOT_A));
-    expect(e.mode_reason).toContain(forwardSlash(ROOT_B));
+    expect(e.error).toContain("不存在");
+    expect(e.error).toContain(forwardSlash(ROOT_A));
+    expect(e.error).toContain(forwardSlash(ROOT_B));
   });
 
   it("绝对路径不触发 roots 查询", async () => {
@@ -139,7 +139,7 @@ describe("裁定 29：客户端支持 roots", () => {
     expect(listCalls()).toBe(2);
     const miss = await outline(client, "only-a.md");
     expect(miss.payload).toBeNull();
-    expect(miss.mode_reason).toContain(forwardSlash(ROOT_B));
+    expect(miss.error).toContain(forwardSlash(ROOT_B));
   });
 
   it("根列表为空视同不支持：退回服务端 cwd 解析并在 notices 声明", async () => {
@@ -173,7 +173,11 @@ describe("裁定 29：客户端不支持 roots", () => {
     const client = await setupWithoutRoots();
     const sea = await call(client, "smart_read_search", { path: CWD_REL, query: "正文" });
     expect(sea.notices?.some((n) => n.includes("相对路径已按服务端工作目录解析为"))).toBe(true);
-    const sec = await call(client, "smart_read_section", { path: CWD_REL, line: 1, doc_version: sea.doc_version });
+    const sec = await call(client, "smart_read_section", {
+      path: CWD_REL,
+      section_line: 1,
+      doc_version: sea.doc_version,
+    });
     expect(sec.notices?.some((n) => n.includes("相对路径已按服务端工作目录解析为"))).toBe(true);
   });
 

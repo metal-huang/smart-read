@@ -193,12 +193,14 @@ async function measureOne(key: Key): Promise<void> {
     const [ov] = await timed(() => handleOutline({ path }, rt));
     const giantNode = (await pageOutline(rt, path)).entries.find((n) => n.title.includes("巨型节"))!;
     const giantLine = giantNode.line_range[0];
-    const [h1, h1Ms] = await timed(() => handleSection({ line: giantLine, doc_version: ov.doc_version!, path }, rt));
+    const [h1, h1Ms] = await timed(() =>
+      handleSection({ section_line: giantLine, doc_version: ov.doc_version!, path }, rt),
+    );
     const p1 = h1.payload as SectionPayload;
     const [h2, h2Ms] = await timed(() =>
       handleSection(
         {
-          line: giantLine,
+          section_line: giantLine,
           doc_version: h1.doc_version!,
           content_offset: p1.next_content_offset!,
           path,
@@ -239,7 +241,7 @@ async function measureOne(key: Key): Promise<void> {
     num("doc_tokens", docTokens);
     num("paragraph_count", paraCount);
     num("chunk_count", os.total_sections);
-    metric("outline 冷", `${ovMs} ms`, `${ov.mode}｜${docTokens} token 全文`);
+    metric("outline 冷", `${ovMs} ms`, `${ov.structure_level}｜${docTokens} token 全文`);
     metric(
       "降级 chunk 数",
       String(os.total_sections),
@@ -269,7 +271,7 @@ async function measureOne(key: Key): Promise<void> {
     const target = (await pageOutline(rt, path)).entries.find((n) => n.title.replace(/^#+\s*/, "") === "节5");
     if (!target) throw new Error(`未找到目标节「节5」，slug 规则可能已变更`);
     const [rs] = await timed(() =>
-      handleSection({ line: target.line_range[0], doc_version: ov.doc_version!, path }, rt),
+      handleSection({ section_line: target.line_range[0], doc_version: ov.doc_version!, path }, rt),
     );
     const rp = rs.payload as SectionPayload;
     const wideBody = bodyTokens(rs.payload);

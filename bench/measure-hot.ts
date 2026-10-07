@@ -72,7 +72,7 @@ const bench = new Bench({ time: 500, warmupTime: 100 });
     { heading: target.title, path: STRUCTURED, doc_version: coldOutline.doc_version! },
     rt,
   );
-  if (probe.mode === "plain_text")
+  if (probe.structure_level === "none")
     throw new Error(`标题腿取点无效：heading="${target.title}" 在 ${STRUCTURED} 里没有唯一命中，稳态守卫无从比对`);
 }
 
@@ -87,14 +87,20 @@ bench
     await handleOutline({ path: PROSE }, rt);
   })
   .add("section_full_hot", async () => {
-    await handleSection({ line: target.line_range[0], doc_version: coldOutline.doc_version!, path: STRUCTURED }, rt);
+    await handleSection(
+      { section_line: target.line_range[0], doc_version: coldOutline.doc_version!, path: STRUCTURED },
+      rt,
+    );
   })
   // 裁定 24 的标题腿：`heading` 会把全量节点各归一一次形态（O(节数)），这条腿守的就是它别悄悄退化
   .add("section_heading_hot", async () => {
     await handleSection({ heading: target.title, path: STRUCTURED, doc_version: coldOutline.doc_version! }, rt);
   })
   .add("section_chunk_hot", async () => {
-    await handleSection({ line: proseEntry.line_range[0], doc_version: coldProse.doc_version!, path: PROSE }, rt);
+    await handleSection(
+      { section_line: proseEntry.line_range[0], doc_version: coldProse.doc_version!, path: PROSE },
+      rt,
+    );
   });
 
 await bench.run();

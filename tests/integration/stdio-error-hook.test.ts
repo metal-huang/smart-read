@@ -145,7 +145,7 @@ async function assertHintForwardSlash(docPath: string): Promise<void> {
   const env = JSON.parse(
     (result.content as Array<{ type: string; text: string }>).find((c) => c.type === "text")!.text,
   ) as Envelope;
-  expect(env.mode).toBe("structured");
+  expect(env.structure_level).toBe("full");
 
   const hints = env.next_actions_hint ?? [];
   expect(hints.length).toBeGreaterThan(0);

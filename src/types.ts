@@ -1,7 +1,11 @@
 import type { SearchIndex } from "./search/searchIndex.js";
 
-/** 降级等级（PRD §4.1） */
-export type Mode = "structured" | "degraded_summary" | "plain_text";
+/**
+ * 结构化提取程度（2026-10-06 裁定 32，原 `Mode`）。
+ * 只表达"这份文档被提取出了多少结构"，**不再兼任成败标记**——失败与否由 `Envelope.error` 的有无表达。
+ * 连读即"结构程度：完整 / 只有段落 / 没有"。
+ */
+export type StructureLevel = "full" | "paragraphs" | "none";
 /** 三个语义化工具名（PRD §3.1；AGENTS.md §2.1 禁止增删；status 于 2026-09-27 裁定 26 删除） */
 export type ToolName = "smart_read_outline" | "smart_read_section" | "smart_read_search";
 
@@ -24,17 +28,15 @@ export interface OutlineArgs {
 export interface SectionArgs {
   /**
    * 入口把手之一（裁定 24）：目录那一行的标题文本，原样抄。按前缀匹配——
-   * 超长标题在大纲里是被截断显示的，抄到前缀就够。与 `line` 至少给一个。
+   * 超长标题在大纲里是被截断显示的，抄到前缀就够。与 `section_line` 至少给一个。
    */
   heading?: string;
   /**
-   * 入口把手之二（裁定 24）：大纲那一行尾注里的起始行。行号是源文件里真实印出的坐标，
-   * 不是数组下标；落在哪一节就取哪一节（多层嵌套时取最深的一节）。
-   * 与 `heading` 同时给出时**以标题定位、行号当核对**，对不上按漂移报新坐标。
+   * 入口把手之二（裁定 24，2026-10-06 裁定 32 §6.1 由 `line` 改名）：**落在目标章节里的任意行号**（定位用）。
+   * 行号是源文件里真实印出的坐标，不是数组下标；落在哪一节就取哪一节（多层嵌套时取最深的一节）。
+   * 与 `heading` 同时给出时**以标题定位、行号当核对**，且本值必须等于该节起始行（否则按坐标漂移报新范围）。
    */
-  line?: number;
-  /** 可选自证：同一行尾注里的结束行号，与当前版本不符即按漂移处理 */
-  upto?: number;
+  section_line?: number;
   /**
    * CAS 版本戳（2026-10-02 裁定 30，**必填**）：outline/search 响应回带它，回传它 = 并发校验——
    * 对不上说明文件变了或戳拿错了。它**不是定位凭证**：定位仍是 path + 标题/行号，它是必回的校验戳。
@@ -67,8 +69,19 @@ export interface SearchArgs {
 export interface Envelope {
   /** 版本戳回带（裁定 30）：下次 section/目录续读调用必须原样回传，服务端据此做并发校验 */
   doc_version?: string;
-  mode: Mode;
-  mode_reason?: string;
+  /**
+   * 结构化提取程度（2026-10-06 裁定 32，原 `mode`）：所有响应恒定回带，成功与失败都有。
+   * 失败响应照实填——已读到文档的失败填该文档的真实档位，没读到文件填 `none`。
+   */
+  structure_level: StructureLevel;
+  /** 仅在 `structure_level !== "full"` 时出现：解释为什么没给出章节树。**不承载失败原因**（裁定 32） */
+  structure_level_reason?: string;
+  /**
+   * 业务失败原因（2026-10-06 裁定 32 新增）：**仅业务失败响应出现，成功响应恒不带**。
+   * 原 `mode_reason` 承载的内容整体迁入此字段（含查无响应包装的可抄坐标）。
+   * 判定失败的唯一依据是它的有无，不再看档位值。
+   */
+  error?: string;
   token_estimate: number;
   payload: unknown;
   next_actions_hint?: string[];
@@ -194,8 +207,10 @@ export interface ParsedDoc {
   sizeBytes: number;
   /** 主题线索：首个根标题原文行去井号，无标题时取文件名 */
   title: string;
-  mode: Mode;
-  modeReason?: string;
+  /** 结构化提取程度（裁定 32，原 `mode`） */
+  structureLevel: StructureLevel;
+  /** 档位成因（裁定 32，原 `modeReason`）：只在档位非 `full` 时有值，是文档的静态属性、与本次调用成败无关 */
+  structureLevelReason?: string;
   source: string;
   /** 全文精确 token 数：解析时算一次进缓存，outline 直接取（设计 §3.2-2） */
   totalTokens: number;
@@ -228,9 +243,12 @@ export interface ParsedDoc {
 
 /**
  * 可抄把手（2026-09-27 裁定 25）：breadcrumb 的位置回带用它，
- * 不再是 section_id——拿着 id 无法调 section（入参要 heading/line），"还能去哪"必须有"怎么去"。
+ * 不再是 section_id——拿着 id 无法调 section（入参要 heading/section_line），"还能去哪"必须有"怎么去"。
  * `line`/`upto` 就是该节行号区间（与目录行尾注 {起-止} 同源）；`title` 是纯标题文本
  * （不带 ATX 井号，与 section_path 段同形态；降级段落组用其假名「（段落组 N）」）。
+ *
+ * 2026-10-06 裁定 32 §6.2：`upto` **不再是入参**（照抄进section 会吃 zod strict -32602），
+ * 印刷面保留纯为导航——「这节到哪行结束」是有用信息。`line` 侧对应入参名是 `section_line`。
  */
 export interface SectionHandle {
   line: number;

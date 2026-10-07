@@ -7,13 +7,17 @@
  * （旧实现是模块级单例只装不拆：同进程第二个实例配置关遥测，请求仍落进第一个实例的落盘器。）
  * telemetry.ts 的 createFileSink 是唯一的落盘实现（默认关、用户配置开启、写失败静默）。
  */
-import type { Mode, ToolName } from "./types.js";
+import type { StructureLevel, ToolName } from "./types.js";
 
 export interface RequestMetric {
   tool: ToolName;
   /** 版本戳（2026-10-02 裁定 31 无状态口径：不再记 session_id，版本对账只看戳） */
   doc_version?: string;
-  mode: Mode;
+  /**
+   * 结构化提取程度（2026-10-06 裁定 32，原 `mode`）：失败响应按实况值记录——
+   * 旧口径下失败一律记plain_text，把"降级文档占比"这项统计污染了（本地工程台账『遥测链路与便利开关的三洞及配套欠账』§三-1，不入库）。
+   */
+  structure_level: StructureLevel;
   /** 响应体 token 估算值——即"预算账本"的出口 */
   response_tokens: number;
   truncated: boolean;

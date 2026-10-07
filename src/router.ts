@@ -53,11 +53,11 @@ import { estimateTokens } from "./tokenEstimator.js";
 import type {
   Envelope,
   IndexedNode,
-  Mode,
   OutlineArgs,
   ParsedDoc,
   SearchArgs,
   SectionArgs,
+  StructureLevel,
   ToolName,
 } from "./types.js";
 
@@ -75,9 +75,9 @@ function maxTreeDepth(nodes: IndexedNode[]): number {
 }
 
 /** 主题线索：首个根标题纯文本（剥 "# " 前缀），无标题时用文件名——降级也不丢"这是在讲什么" */
-function deriveTitle(roots: IndexedNode[], absPath: string, mode: Mode): string {
+function deriveTitle(roots: IndexedNode[], absPath: string, structureLevel: StructureLevel): string {
   // 降级/纯文本的"根标题"是我们生成的段落组标签（「（段落组 1）」），拿它当文档名等于冒充（裁定 19）
-  if (mode !== "structured") return basename(absPath);
+  if (structureLevel !== "full") return basename(absPath);
   const first = roots[0];
   if (!first) return basename(absPath);
   // 同 plainTitle：roots[0] 由 remark 的 heading 节点给出，这里只剥它行首的井号，不用正则判定结构
@@ -86,23 +86,27 @@ function deriveTitle(roots: IndexedNode[], absPath: string, mode: Mode): string 
   return text.length > 0 ? text : basename(absPath);
 }
 
-/** CAS 戳不符的统一措辞（裁定 30）：不归因——"文件改了"与"戳来自别份文档"服务端分不出来，两种可能都摆给调用方 */
-const STALE_STAMP_NOTICE =
-  "你带的版本戳与当前版本不符（文件在你取戳后很可能被改过，也不排除戳来自别份文档）。已按当前版本照读；你手里的目录和已读内容可能过期，建议重取目录";
-
+/**
+ * 业务失败响应包装（2026-10-06 裁定 32）：失败原因落`error`，档位**照实填**。
+ * `structureLevel` 由调用点按 DESIGN §3 分类表给：
+ * - 已读到文档的失败（查无、游标作废、start_from_line 出界）⇒ 传该文档的真实档位；
+ * - 没读到文件的失败（闸门拒读、解析失败、路径解析失败）⇒ 传 `none`（默认），那是真话。
+ * 旧口径在此硬填 `plain_text`，让"坐标没对上"被读成"这份文档没结构"（裁定 32 §1.2）。
+ */
 function businessFailure(
   tool: ToolName,
   reason: string,
   hints: string[],
   sink: MetricsSink,
-  docVersion?: string,
+  opts: { docVersion?: string; structureLevel?: StructureLevel; structureLevelReason?: string } = {},
 ): Envelope {
   return makeEnvelope(
     {
       tool,
-      docVersion,
-      mode: "plain_text",
-      modeReason: reason,
+      docVersion: opts.docVersion,
+      structureLevel: opts.structureLevel ?? "none",
+      structureLevelReason: opts.structureLevelReason,
+      error: reason,
       payload: null,
       nextActionsHint: hints,
     },
@@ -116,12 +120,22 @@ function withNotice(envelope: Envelope, notice: string | undefined): Envelope {
   return { ...envelope, notices: [...(envelope.notices ?? []), notice] };
 }
 
-/** §3.1.5 规则 3（裁定 28 后只剩"坐标查无"一支；裁定 31 无状态化后不再回带文档清单）：给可抄的重试路径 */
+/**
+ * §3.1.5 规则 3（裁定 28 后只剩"坐标查无"一支；裁定 31 无状态化后不再回带文档清单）：给可抄的重试路径。
+ * 裁定 32：坐标查无时文档已解析在手（往往结构完好），故 `structureLevel` 由调用点传真实档位。
+ */
 function unresolvedFailure(
   tool: "smart_read_section" | "smart_read_search",
   reason: string,
   sink: MetricsSink,
-  opts: { requested?: string; docVersion?: string; path?: string } = {},
+  opts: {
+    requested?: string;
+    docVersion?: string;
+    path?: string;
+    structureLevel?: StructureLevel;
+    /** 档位成因（裁定 32 §2.2 合成规则 2）：已读到文档且档位非 full 的失败响应照常带它，解释档位、区别于 error */
+    structureLevelReason?: string;
+  } = {},
 ): Envelope {
   const hintPath = opts.path ?? "<markdown 文件路径>";
   const hints = [
@@ -132,8 +146,9 @@ function unresolvedFailure(
     {
       tool,
       docVersion: opts.docVersion,
-      mode: "plain_text",
-      modeReason: reason,
+      structureLevel: opts.structureLevel ?? "none",
+      structureLevelReason: opts.structureLevelReason,
+      error: reason,
       payload: { requested: opts.requested },
       nextActionsHint: hints,
     },
@@ -161,7 +176,7 @@ function buildParsedDoc(
   const parse = parseStructure(source);
   const totalTokens = estimateTokens(source);
   const indexed = indexSections(parse);
-  const mode = empty ? "plain_text" : indexed.mode;
+  const structureLevel = empty ? "none" : indexed.structureLevel;
   const score = empty ? undefined : scoreStructure(parse, totalTokens);
   const lineStarts = buildLineStarts(source);
   // 批 B：search 索引与大纲 tags 同源同建（裁定 4"一次建好两边用"），随解析产物进缓存
@@ -173,9 +188,9 @@ function buildParsedDoc(
     docKey,
     mtimeMs,
     sizeBytes,
-    title: deriveTitle(indexed.roots, absPath, mode),
-    mode,
-    modeReason: empty ? "空文件，无可读内容" : indexed.modeReason,
+    title: deriveTitle(indexed.roots, absPath, structureLevel),
+    structureLevel,
+    structureLevelReason: empty ? "空文件，无可读内容" : indexed.structureLevelReason,
     source,
     totalTokens,
     roots: indexed.roots,
@@ -193,7 +208,7 @@ function buildParsedDoc(
       score,
       totalTokens,
       {
-        degraded: mode === "degraded_summary",
+        degraded: structureLevel === "paragraphs",
         firstLineInToc,
         firstLineChars,
       },
@@ -416,6 +431,8 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
       `目录续读游标作废：你带的版本戳与当前版本不符（文件在你取戳后很可能被改过，也不排除戳来自别份文档），跨页目录可能来自不同版本、拼起来就是撕裂的。已拒绝本页——从第一页重取目录（不带 outline_from_line）`,
       [outlineHint(p.absPath)],
       rt.metricsSink,
+      // 裁定 32 §3.1 第 3 项：文档已解析在手，档位是已知事实，照实填
+      { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
     );
   }
 
@@ -485,7 +502,7 @@ function outlineEnvelope({
   parseMs,
 }: OutlineResponseInput): { input: EnvelopeInput; envelope: Envelope } {
   const rendered = p.outline;
-  const degraded = p.mode === "degraded_summary";
+  const degraded = p.structureLevel === "paragraphs";
   const totalSections = rendered.totalEntries;
   const totalTokens = p.totalTokens;
   const pagingNote = window.truncated
@@ -518,7 +535,7 @@ function outlineEnvelope({
       outline: renderOutlineLines(window.entries, firstLineChars),
     },
     // 降级模式必带：伪目录不能把"这是在讲什么"弄丢（裁定 4）
-    doc_meta: degraded || p.mode === "plain_text" ? { title: p.title } : undefined,
+    doc_meta: degraded || p.structureLevel === "none" ? { title: p.title } : undefined,
     structure_quality: p.score
       ? { score: p.score.score, strategy_hint: p.score.strategy_hint, metrics: p.score.metrics }
       : undefined,
@@ -543,12 +560,12 @@ function outlineEnvelope({
     const lastLine = rendered.entries[rendered.entries.length - 1].line_range[0];
     notices.push(`outline_from_line=${fromLine} 越过目录最后一条（起于第 ${lastLine} 行），本次无内容`);
   }
-  if (p.mode === "plain_text" && p.modeReason) notices.push(p.modeReason);
+  if (p.structureLevel === "none" && p.structureLevelReason) notices.push(p.structureLevelReason);
   const input: EnvelopeInput = {
     tool: "smart_read_outline",
     docVersion,
-    mode: p.mode,
-    modeReason: p.modeReason,
+    structureLevel: p.structureLevel,
+    structureLevelReason: p.structureLevelReason,
     payload,
     nextActionsHint: hints,
     notices: notices.length > 0 ? notices : undefined,
@@ -647,11 +664,15 @@ function nearestNode(nodes: IndexedNode[], line: number): IndexedNode | undefine
   return [...nodes].sort((a, b) => distance(a) - distance(b) || a.lineRange[0] - b.lineRange[0])[0];
 }
 
+/**
+ * 可抄坐标串（裁定 32 §6.2）：只印 `section_line`（= 入参名，照抄即成功）。
+ * 结束行不再印成`upto=`——该入参已删，照抄会吃 zod strict -32602；它仍在目录行尾注 {起-止} 里可读。
+ */
 const copyableRanges = (nodes: IndexedNode[], limit: number): string =>
   [...nodes]
     .sort((a, b) => a.lineRange[0] - b.lineRange[0])
     .slice(0, limit)
-    .map((n) => `line=${n.lineRange[0]}, upto=${n.lineRange[1]}`)
+    .map((n) => `section_line=${n.lineRange[0]}`)
     .join(" 或 ");
 
 type Located = { node: IndexedNode; notices: string[] } | { miss: string };
@@ -738,9 +759,9 @@ function resolveByHeading(
 ): { node?: IndexedNode; miss?: string } {
   const want = headingForms(args.heading!);
   if (want.stripped === "")
-    return { miss: "heading 是空串：抄目录那一行的标题文本（不带井号也行），或改用 line=<起始行>" };
+    return { miss: "heading 是空串：抄目录那一行的标题文本（不带井号也行），或改用 section_line=<起始行>" };
   let effective = want;
-  let picked = disambiguate(matchByHeading(nodes, effective), args.line);
+  let picked = disambiguate(matchByHeading(nodes, effective), args.section_line);
   if (picked.length === 0) {
     // 裁定 27 第四级：先原样对、全落空才剥了重对——真标题恰好撞尾注格式（如 `配置 {5-20 2 332}`）时
     // 原样优先命中它自己，不会被误剥。剥尾只剥我们自印的格式，普通超长文字不受影响（"只进候选"底线不动）
@@ -748,7 +769,7 @@ function resolveByHeading(
     if (bare !== null) {
       const reWant = headingForms(bare);
       if (reWant.stripped !== "") {
-        const rePicked = disambiguate(matchByHeading(nodes, reWant), args.line);
+        const rePicked = disambiguate(matchByHeading(nodes, reWant), args.section_line);
         if (rePicked.length > 0) {
           effective = reWant;
           picked = rePicked;
@@ -771,7 +792,7 @@ function resolveByHeading(
       miss: `《${effective.stripped}》在 ${p.absPath} 里命中 ${listed.length} 个候选节：${listed
         .slice(0, CONFIG.headingCandidateMax)
         .map(headingLabel)
-        .join("、")}。把目录那一行的起始行号一起带上（line=…）来消歧，不替调用方猜一节出来`,
+        .join("、")}。把目录那一行的起始行号一起带上（section_line=…）来消歧，不替调用方猜一节出来`,
     };
   }
   return { node: picked[0] };
@@ -786,7 +807,7 @@ function resolveByLine(p: ParsedDoc, nodes: IndexedNode[], line: number): { node
   const near = nearestNode(nodes, line);
   return {
     miss: near
-      ? `第 ${line} 行不落在 ${p.absPath} 任何章节的行号范围内（全文 ${p.lineStarts.length} 行）。最近的一节是《${nodeHeading(near)}》，可抄坐标 line=${near.lineRange[0]}, upto=${near.lineRange[1]}——照抄它，或重取目录`
+      ? `第 ${line} 行不落在 ${p.absPath} 任何章节的行号范围内（全文 ${p.lineStarts.length} 行）。最近的一节是《${nodeHeading(near)}》，可抄坐标 section_line=${near.lineRange[0]}（该节范围 ${near.lineRange[0]}-${near.lineRange[1]} 行）——照抄它，或重取目录`
       : `第 ${line} 行读不到内容：${p.absPath} 没有任何可定位的章节（全文 ${p.lineStarts.length} 行），请重取目录`,
   };
 }
@@ -794,41 +815,31 @@ function resolveByLine(p: ParsedDoc, nodes: IndexedNode[], line: number): { node
 /**
  * 定位一节（裁定 24）。标题优先、行号当校验：文件改动后标题比行号稳，而漂移恰恰是要报的东西。
  * 三态里的"坐标对不上"不拒读——把新坐标写进 notices，要不要重取整份大纲由调用方判断。
- * 版本断言的唯一凭据是 doc_version 戳（裁定 30/31）：戳一致才说"文件版本没变"，戳不符不归因。
+ *
+ * 2026-10-06 裁定 32 §7改判裁定 30 的三分叉：**戳不符不再软照读**，由调用方在上游拦掉并回失败信封，
+ * 走到这里时戳必然一致，故措辞只剩"文件版本没变"这一支（有戳为凭，那句话是真话）。
  */
-function locateSection(p: ParsedDoc, args: SectionArgs, docVersion: string): Located {
+function locateSection(p: ParsedDoc, args: SectionArgs): Located {
   const notices: string[] = [];
-  // CAS 版本戳（裁定 30）：戳不符不归因——"文件改了"与"戳来自别份文档"服务端分不出来，两种可能都摆给调用方
-  const staleStamp = args.doc_version !== docVersion;
-  if (staleStamp) {
-    notices.push(STALE_STAMP_NOTICE);
-  }
   const nodes = Array.from(p.index.values());
 
+  // 两个把手都缺的情形在协议层已被 zod refine 拦成 -32602（server.ts section schema），
+  // 2026-10-06 裁定 32 §6.4 判为死代码删除：这里的 `!` 只为类型收窄，不是可达分支。
   const resolved =
-    args.heading !== undefined
-      ? resolveByHeading(p, nodes, args)
-      : args.line !== undefined
-        ? resolveByLine(p, nodes, args.line)
-        : {
-            miss: "heading 与 line 至少要给一个：照抄目录那一行的标题文本，或尾注 {起-止} 里的起始行",
-          };
+    args.heading !== undefined ? resolveByHeading(p, nodes, args) : resolveByLine(p, nodes, args.section_line!);
   if (resolved.miss !== undefined) return { miss: resolved.miss };
   const node = resolved.node!;
 
   const [start, end] = node.lineRange;
   const wrong: string[] = [];
-  if (args.line !== undefined && (args.line < start || args.line > end)) wrong.push(`第 ${args.line} 行`);
-  else if (args.heading !== undefined && args.line !== undefined && args.line !== start)
-    wrong.push(`第 ${args.line} 行`);
-  if (args.upto !== undefined && args.upto !== end) wrong.push(`结束行 ${args.upto}`);
+  if (args.section_line !== undefined && (args.section_line < start || args.section_line > end))
+    wrong.push(`第 ${args.section_line} 行`);
+  else if (args.heading !== undefined && args.section_line !== undefined && args.section_line !== start)
+    wrong.push(`第 ${args.section_line} 行`);
   if (wrong.length > 0) {
-    // 措辞二分叉（裁定 30/31）：戳不符才说"与当前版本不符"（措辞不归因）；
-    // 戳与当前一致才有资格说"文件版本没变"（此刻它是真话）；不许无凭据下版本断言
+    // 戳与当前一致才有资格说"文件版本没变"（裁定 32 §7.2：此刻它是真话）；不许无凭据下版本断言
     notices.push(
-      staleStamp
-        ? `你给的坐标（${wrong.join("、")}）与当前版本不符：《${nodeHeading(node)}》现在在 ${start}-${end} 行，已按新坐标返回`
-        : `你给的坐标（${wrong.join("、")}）与这一节当前的坐标不符（文件版本没变——你带的版本戳与当前一致）：《${nodeHeading(node)}》的行号范围是 ${start}-${end}，已照读`,
+      `你给的坐标（${wrong.join("、")}）与这一节当前的坐标不符（文件版本没变——你带的版本戳与当前一致）：《${nodeHeading(node)}》的行号范围是 ${start}-${end}，已照读`,
     );
   }
   return { node, notices };
@@ -853,8 +864,8 @@ function sectionEnvelope(
     {
       tool: "smart_read_section",
       docVersion: opts.docVersion,
-      mode: p.mode,
-      modeReason: p.modeReason,
+      structureLevel: p.structureLevel,
+      structureLevelReason: p.structureLevelReason,
       payload: opts.payload,
       nextActionsHint: opts.hints,
       notices: opts.notices.length > 0 ? opts.notices : undefined,
@@ -897,35 +908,32 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
   const loaded = await loadDocByPath(rt, opened.absPath, "smart_read_section");
   if (!loaded.ok) return loaded.envelope;
   const { docVersion, parsed: p, cacheHit, parseMs } = loaded;
-  // CAS 版本戳（裁定 30）：doc_version 必填，戳不符 = 文件改了或戳拿错了（不归因）
-  const staleStamp = args.doc_version !== docVersion;
 
-  // 裁定 30 游标作废分叉：戳不符 + content_offset 续读 ⇒ 旧 offset 对新版本无意义，绝不能软照读——
-  // in-band 信封拒绝这个 offset，并在当前版本里重新定位那一节，给不带 offset 的可抄把手
-  if (staleStamp && args.content_offset !== undefined) {
-    const relocated = locateSection(p, { ...args, content_offset: undefined }, docVersion);
-    const hints =
-      "miss" in relocated
-        ? [outlineHint(p.absPath)]
-        : [sectionHint(p.absPath, relocated.node.lineRange, 0, docVersion)];
+  // 2026-10-06 裁定 32 §7（改判裁定 30 的三分叉）：doc_version 与当前版本不符时**一律回业务失败响应**，
+  // 无论带的是定位凭据还是任何游标参数。软照读机制整体删除（§7.2）——
+  // 旧口径让 Agent 拿着过期目录读新文件还只收一条 notice，白烧一轮且内容可能错。
+  // 不归因措辞保留："文件改了"与"戳来自别份文档"服务端分不出来，两种可能都摆给调用方。
+  if (args.doc_version !== docVersion) {
     return businessFailure(
       "smart_read_section",
-      `版本戳与当前版本不符，且你带的 content_offset=${args.content_offset} 是旧版本的续读游标——对当前版本无意义，已作废拒绝（绝不拿旧游标切新版本）。${
-        "miss" in relocated
-          ? "当前版本里定位不到那一节，请重取目录重新定位"
-          : "已在当前版本重新定位到那一节：用 hint 里不带 content_offset 的调用从头读它"
-      }`,
-      hints,
+      `版本戳与当前版本不符（文件在你取戳后很可能被改过，也不排除戳来自别份文档），本次调用已拒绝：拿旧版本的坐标或续读游标去切当前版本，读到的内容可能对不上。请重取目录拿到当前版本的 doc_version 后重试`,
+      [outlineHint(p.absPath)],
       rt.metricsSink,
-      docVersion,
+      // 裁定 32 §3.1：当前版本已解析在手，档位照实填（不归因于失败这件事本身）
+      { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
     );
   }
 
   // 散行区读取（2026-09-27 裁定①）：行号落在首标题之前（frontmatter 名片与无属主行）时直接返回
   // 该区域原文——它不是章节（无 id/路径/面包屑），但 search 印出的行号必须是有效把手，不许吃查无信封。
-  // 只在"纯按行号定位"时进入：带了 heading 就由标题定位，line 退回顾有的校验角色。
+  // 只在"纯按行号定位"时进入：带了 heading 就由标题定位，section_line 退回顾有的校验角色。
   const preambleEnd = (p.roots[0]?.lineRange[0] ?? 1) - 1;
-  if (args.heading === undefined && args.line !== undefined && args.line >= 1 && args.line <= preambleEnd) {
+  if (
+    args.heading === undefined &&
+    args.section_line !== undefined &&
+    args.section_line >= 1 &&
+    args.section_line <= preambleEnd
+  ) {
     // start_from_line 同穿线（P4）：落点只许在散行区行内；与 content_offset 同给时 offset 胜
     let preambleOffset = args.content_offset;
     const preambleNotices: string[] = [];
@@ -940,7 +948,8 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
           `start_from_line=${args.start_from_line} 落出了散行区（第 1-${preambleEnd} 行）——它只接受落在所读区域内的行号`,
           [outlineHint(p.absPath)],
           rt.metricsSink,
-          docVersion,
+          // 裁定 32 §3.1 第 5 项：文档已解析在手，档位照实填
+          { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
         );
       } else {
         const { offset, paraLine } = paragraphStartOffset(p.source, p.lineStarts, 1, preambleEnd, args.start_from_line);
@@ -957,14 +966,8 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     }
     const { payload, notices } = readPreamble(p.source, p.lineStarts, preambleEnd, preambleOffset);
     notices.unshift(...preambleNotices);
-    if (staleStamp) {
-      notices.unshift(STALE_STAMP_NOTICE);
-    }
-    if (args.upto !== undefined && args.upto !== preambleEnd) {
-      notices.push(`你给的坐标（结束行 ${args.upto}）与散行区当前的范围不符：第 1-${preambleEnd} 行，已照读`);
-    }
     notices.push(
-      `第 ${args.line} 行落在首标题前的散行区（frontmatter 名片与无属主行），不属于任何章节——已返回该区域整体（第 1-${preambleEnd} 行）`,
+      `第 ${args.section_line} 行落在首标题前的散行区（frontmatter 名片与无属主行），不属于任何章节——已返回该区域整体（第 1-${preambleEnd} 行）`,
     );
     const firstRoot = p.roots[0];
     return finalizeEnvelope(
@@ -988,12 +991,15 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     );
   }
 
-  const located = locateSection(p, args, docVersion);
+  const located = locateSection(p, args);
   if ("miss" in located) {
     return unresolvedFailure("smart_read_section", located.miss, rt.metricsSink, {
-      requested: args.heading ?? String(args.line ?? ""),
+      requested: args.heading ?? String(args.section_line ?? ""),
       docVersion,
       path: p.absPath,
+      // 裁定 32 §3.1 第 1 项：查无时文档往往结构完好，档位照实填（这是冷启动误判的案发场景）
+      structureLevel: p.structureLevel,
+      structureLevelReason: p.structureLevelReason,
     });
   }
   const { node, notices: locateNotices } = located;
@@ -1015,7 +1021,8 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
         `start_from_line=${sfl} 落出了《${node.title}》的范围（第 ${node.lineRange[0]}-${node.lineRange[1]} 行）——它只接受落在本节直接内容内的行号`,
         [sectionHint(p.absPath, node.lineRange, 0, docVersion), outlineHint(p.absPath)],
         rt.metricsSink,
-        docVersion,
+        // 裁定 32 §3.1 第 4 项：文档已解析在手，档位照实填
+        { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
       );
     } else if (sfl > node.meta.directEndLine) {
       // 落进某个子节：递那一节的把手（找包含该行的最深子节）
@@ -1165,8 +1172,8 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
     const input: EnvelopeInput = {
       tool: "smart_read_search",
       docVersion,
-      mode: p.mode,
-      modeReason: p.modeReason,
+      structureLevel: p.structureLevel,
+      structureLevelReason: p.structureLevelReason,
       payload,
       nextActionsHint: hints,
       notices: notices.length > 0 ? notices : undefined,
