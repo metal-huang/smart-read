@@ -259,6 +259,7 @@ paginate(呈现序列, 预算, 偏移)  →  本窗交付 + 续读偏移  ← �
 ## 9. 测试与验收增量
 
 既有断言全部保留（尤其续读拼接全等、稳定 id）。**两处例外按裁定 9 反转**：S8「单工具红线」改为**四工具集校验**（工具名精确匹配 `smart_read_outline|section|search|status`、长度 === 4、无多余工具）；S2「恰好 1 个工具 + properties 含全部 7 参数」改为**各工具独立 schema 校验**（outline 必填 `path`、section 必填 `line` + `document_id`〔2026-09-22 裁定 20 改，原为 `section_id`〕、search 必填 `query`、status 无必填）。新增/改写：
+> **⚠ 2026-10-09 台账 §二-5 注**：上句括号里的旧断言明细（工具名含 `status`、section 必填 `line`+`document_id` 等）系 2026-09-21/22 成文口径，已随裁定 20/22/26/28/30/32 多轮改判整体过时——现行断言：三工具集（无 status）、section 必填 `path` + `doc_version` + (`section_line`|`heading` 至少一)、search 必填 `path`+`query`，以 `tests/unit/` 与各自 IMPL 为准。上句原文保留作历史。
 
 | 组 | 必须覆盖 |
 | :--- | :--- |
