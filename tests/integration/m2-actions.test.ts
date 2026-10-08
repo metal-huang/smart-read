@@ -556,7 +556,7 @@ describe("大纲载体：Markdown 目录行（裁定 12 的 C 组被裁定 20 �
       expect(line).toMatch(/ \{\d+-\d+ \d+ [\d.]+k?\}( \[[^\]]*\])?$/); // 尾注三项齐，批 B 起可跟 [tags]
       expect(source[e.line_range[0] - 1]).toBe(e.title); // 井号来自原文：不合成、也不丢
     }
-    // 旧的 CSV 表头契约不再挂在大纲上（行式那套留给列表类负载，由 rowTable 单测自证）
+    // 旧的 CSV 表头契约不再挂在大纲上（行式编码器 src/rowTable.ts 已于 2026-10-09 随裁定删除）
     expect(st.outline).not.toContain("section_id,title,level");
   });
 

@@ -74,7 +74,7 @@ describe("guardedSrcModules（性能守卫触发名单反推）", () => {
     }
   });
   it("未被度量台触及的模块不在名单", () => {
-    for (const rel of ["index.ts", "server.ts", "rowTable.ts"]) {
+    for (const rel of ["index.ts", "server.ts"]) {
       expect(set.has(rel), `不应覆盖 src/${rel}`).toBe(false);
     }
   });

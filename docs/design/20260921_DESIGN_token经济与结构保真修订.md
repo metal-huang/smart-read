@@ -1,6 +1,7 @@
 # SmartRead MCP — DESIGN：token 经济与结构保真修订（M2.5）
 
-版本：v1.2（2026-10-09）｜ 类型：DESIGN（快照，方案裁定；校准值与踩坑另见 IMPL，进度跑 `npm test` 现查）
+版本：v1.3（2026-10-09）｜ 类型：DESIGN（快照，方案裁定；校准值与踩坑另见 IMPL，进度跑 `npm test` 现查）
+v1.3：**rowTable 删留重拍（2026-10-09 开发者拍板：删，真源在本地工程台账『src 目录分层』§范围②）**——M4 search 实装走 `src/search/hitFormat.ts`，"留给 M4 复用"的许诺落空；`src/rowTable.ts`（零生产消费者）与 `rowTableMinRows` 已删，§4 两处"留用/留给 search"注记见就地更正。裁定 12④ 的**原则**（表格型负载行式编码省键名税、RFC 4180 转义、按整表规模判定）仍有效留档，将来真有表格型负载时从 git 历史复活实现。
 v1.2：**台账 §二-5 回写**——§7.2 F 组表头补作废横幅（会话/status 面随裁定 26/31/28 退役，缓存语义保留）、§11 里程碑表 M3 行的「`status` 完整化」标作废（裁定 26）。§10 裁定表 25–31 行此前已补（不属本次）。
 v1.1 并入：跨会话审阅后的裁定收官同步——§4 按裁定 7 重写（先折叠后截窗，原「outline 传 section_id 取子树」作废）、新增裁定 10（跨工具文档解析三规则）与裁定 11（折叠×翻页顺序）、§2/§7/§8 清除"待裁定"残留、§9 冒烟口径按四工具反转、§11 第 0 步补 schema 补齐与 bench 迁移；PRD 同步升 v1.7。
 关联：[PRD](../prd/20260914_PRD_结构感知渐进式文档阅读.md)（v1.7）｜ [DESIGN M1骨架](20260914_DESIGN_M1骨架.md)（v1.5，本文对其 §2/§4/§5/§6/§7 作增量修订，原文不改动）｜ [IMPL M2](../tech/impl/20260914_IMPL_M2结构主线.md) ｜ [TECH 竞品调研](../tech/20260914_TECH_竞品实现调研.md)
@@ -125,12 +126,12 @@ paginate(呈现序列, 预算, 偏移)  →  本窗交付 + 续读偏移  ← �
 
 ### 4.3 裁定 12（大纲 schema 经济化）落地补充（C 组，2026-09-21）
 
-- ~~载体两式：`presentation.encoding ∈ {rows, json}`，整表条目 ≥ `rowTableMinRows`(20) → `structure.tree` 为 CSV 行式文本；不足则同字段 JSON 数组~~ **已被裁定 20 取代（2026-09-22）**：大纲只有 `encoding: "markdown"` 一种载体，`structure.outline` 是目录行文本；`rows`/`json` 留在枚举里给列表类负载（将来的 search），`rowTableMinRows` 与 `src/rowTable.ts` 一并留用。本条"载体按整表规模判定而非按窗"的教训仍然成立——换载体若再发生，判据仍须是整表，否则末页突然变形。
+- ~~载体两式：`presentation.encoding ∈ {rows, json}`，整表条目 ≥ `rowTableMinRows`(20) → `structure.tree` 为 CSV 行式文本；不足则同字段 JSON 数组~~ **已被裁定 20 取代（2026-09-22）**：大纲只有 `encoding: "markdown"` 一种载体，`structure.outline` 是目录行文本；`rows`/`json` 留在枚举里给列表类负载（将来的 search），`rowTableMinRows` 与 `src/rowTable.ts` 一并留用。**⚠ 2026-10-09 再注（rowTable 重拍：删）**：M4 search 实装走 `src/search/hitFormat.ts`，"留给 search"落空，编码器与常量已删（开发者拍板，真源在分层台账 §范围②）；本条"载体按整表规模判定而非按窗"的教训仍然成立——换载体若再发生，判据仍须是整表，否则末页突然变形。
 - **列序**：`section_id,title,level,children_count,line_start,line_end,tokens,preview`。转义按 RFC 4180（含 `,` `"` CR LF 时整字段加引号、内部引号翻倍），转义用例进 fuzz 矩阵——标题是用户内容，必须假设它脏（含逗号/引号/换行/emoji）。
 - **与裁定 12① 的偏差（有意，需记档）**：①要求"树形负载去掉 `level`"，其前提是负载嵌套（位置即层级）。B 组已把呈现序列扁平化，`level` 因此一度成为**唯一的层级载体**，删不掉。**裁定 20 之后这一偏差自动了结**：目录行的层级由标题原文自带的井号表达，`level` 不出网（内部模型仍保留）。裁定 12① 的真实目标（砍逐条重复的键名税）先由行式编码、终由换载体达成。
 - **`preview` 策略（②）**：内部节点（`children_count > 0`）一律不给；叶子给，满配 `overviewPreviewChars`，`compact` 档缩到 `compactPreviewChars`。
 - **`compact` 档触发（③）**：`满配条目启发式成本 > 全文精确 token × outlineCompactOverheadRatio`。**判据用满配成本计算**，否则降档后成本变低会自我豁免、档位抖动。与评分无关——wide 型"结构好但导航贵"同样必须降档。**⚠ 已改判（2026-10-05 注记）**：判据里的"全文精确 token"这把尺子已随裁定 23（2026-09-24）摘除、改走折算，本公式照抄实现会做错事——见 §10 裁定 23 行与 [IMPL 裁定 23 篇](../tech/impl/20260924_IMPL_裁定23摘除精确token计量.md)。
-- **status 清单 / M4 search 结果**共用 `renderRowTable`；v1 内会话文档数上限 10 < 20，故 status 实际恒为 JSON，本轮只接大纲一处，M4 的 search 结果作为第二个消费者接入。**⚠ 已改判（2026-10-05 注记）**：`status` 工具已随裁定 26（2026-09-27）删除，"status 清单共用 renderRowTable"作废（renderRowTable 对大纲也已被裁定 20④ 摘除，现仅留给 M4 search 复用）——见 [IMPL 裁定 26 篇](../tech/impl/20260927_IMPL_裁定26删除status工具.md) 与 AGENTS.md §2.1。
+- **status 清单 / M4 search 结果**共用 `renderRowTable`；v1 内会话文档数上限 10 < 20，故 status 实际恒为 JSON，本轮只接大纲一处，M4 的 search 结果作为第二个消费者接入。**⚠ 已改判（2026-10-05 注记）**：`status` 工具已随裁定 26（2026-09-27）删除，"status 清单共用 renderRowTable"作废（renderRowTable 对大纲也已被裁定 20④ 摘除，现仅留给 M4 search 复用）——见 [IMPL 裁定 26 篇](../tech/impl/20260927_IMPL_裁定26删除status工具.md) 与 AGENTS.md §2.1。**⚠ 2026-10-09 再注（rowTable 重拍：删）**：M4 search 实装未走行式（`src/search/hitFormat.ts`），"仅留给 search 复用"也落空，`renderRowTable` 已删——本行至此整行作废，仅存历史。
 - **度量口径连带修正**：换载体之后"响应体 token"必须按载体编码（把目录文本再 `JSON.stringify` 一遍会虚高），`bench/measure-perf.ts` 的 `wireTokens()` 即该口径；裁定 20 之后首窗预算也改为**按渲染出的目录行**计量（`outlineRender.lineCost`）。⚠ 随之出现的口径漂移：目录行是数字与标点密集的 ASCII，启发式（CJK 逐字 ×1.5、其余 ÷3）**低估**它相对精确 BPE 约 1.8 倍——所以 2000 预算单位现在对应约 3.1k 真 token（原 CSV 载体下两者基本对齐）。守卫已按新水位改档（`first_window_body_tokens` 阈值——`≤3600` 是成文时（2026-09-22）基线快照，现值与调整记录一律现查 `bench/verify-perf.ts`），预算数字本身未动，见 IMPL 裁定 20 篇。
 
 ## 5. C 组：降级分段粒度

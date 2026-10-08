@@ -239,13 +239,13 @@ describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判�
   });
 
   it("大纲载体恒为 markdown（裁定 20）——条目多少不再换载体", () => {
+    const ROWS = 25; // 旧行式阈值 20 之上：条目多寡不再影响载体（rowTable 已随 2026-10-09 裁定删除）
     const many = ["# 根\n"];
-    for (let i = 0; i < CONFIG.rowTableMinRows; i++) many.push(`## 节${i}\n\n正文${i}。\n`);
+    for (let i = 0; i < ROWS; i++) many.push(`## 节${i}\n\n正文${i}。\n`);
     const src = many.join("\n");
     const big = renderOutline(rootsOf(src), GOOD, Buffer.byteLength(src, "utf8"), OFF);
-    expect(big.totalEntries).toBeGreaterThanOrEqual(CONFIG.rowTableMinRows);
-    // 原口径是"整表达阈值切 CSV、不足给 JSON"；裁定 20 之后大纲只有一种载体。
-    // 行式那套（src/rowTable.ts）留给列表类负载，其转义行为由 rowTable 单测自证
+    expect(big.totalEntries).toBeGreaterThanOrEqual(ROWS);
+    // 原口径是"整表达阈值切 CSV、不足给 JSON"；裁定 20 之后大纲只有一种载体
     expect(big.presentation.encoding).toBe("markdown");
     const small = renderOutline(rootsOf("# 甲\n\n内容。\n\n## 乙\n\n内容。\n"), GOOD, 100, OFF);
     expect(small.presentation.encoding).toBe("markdown");
