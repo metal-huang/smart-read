@@ -15,7 +15,7 @@ export interface RequestMetric {
   doc_version?: string;
   /**
    * 结构化提取程度（2026-10-06 裁定 32，原 `mode`）：失败响应按实况值记录——
-   * 旧口径下失败一律记plain_text，把"降级文档占比"这项统计污染了（本地工程台账『遥测链路与便利开关的三处缺陷及配套欠账』§三-1，不入库）。
+   * 旧口径下失败一律记plain_text，把"降级文档占比"这项统计污染了（本地工程台账『遥测链路与便利开关的三处缺陷及配套欠账』§三-1）。
    */
   structure_level: StructureLevel;
   /** 响应体 UTF-8 字节数（E1 2026-10-08，原 response_tokens 折算估算退役）——即"预算账本"的出口 */

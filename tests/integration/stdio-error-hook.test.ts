@@ -1,5 +1,5 @@
 /**
- * 反斜杠路径静默无响应回归（本地工程台账 2026-10-05 条（不入库），两点修复互补）：
+ * 反斜杠路径静默无响应回归（本地工程台账 2026-10-05 条，两点修复互补）：
  *
  * ① 止血（stdio 级，本文件主测）：hint 印的 Windows 路径经 JSON 解码后是单反斜杠，Agent 照抄回
  *    新请求就是非法 JSON 转义（\P、\.），SDK stdio 层 JSON.parse 抛 SyntaxError——该行已从 buffer
@@ -73,7 +73,7 @@ async function waitFor(cond: () => boolean, timeoutMs = 15_000, stepMs = 100): P
   return poll();
 }
 
-describe("反斜杠静默无响应（本地工程台账 2026-10-05 条（不入库））", () => {
+describe("反斜杠静默无响应（本地工程台账 2026-10-05 条）", () => {
   it("stdio 级：非法 JSON 转义行（单反斜杠路径照抄）不再静默——stderr 留证、进程存活、后续请求有响应", async () => {
     const s = spawnServer();
     try {

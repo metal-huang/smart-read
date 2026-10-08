@@ -1,9 +1,8 @@
 /**
- * 文档死链守卫（2026-10-07，台账 P2 #5）：AGENTS.md §3「BACKLOG 链接禁令」的机器把守——
- * docs/backlog/ 整目录不入主仓版本库，公开文档里指向它的 markdown 链接对开源读者全是死链。
- * 受版本控制的 .md 里出现 `](…backlog/…)` 形态链接即判红；正确写法是纯文字
- * 「本地工程台账『条目名』（不入库）」（保留条目名供本机读者按名查账）。
- * 全仓扫描（git ls-files：docs/backlog 自身被 gitignore 天然不在其列，core.quotePath=false 与
+ * 文档引用守卫（2026-10-07）：仓内 .md 不写指向本地草稿目录 `docs/backlog/` 的链接。
+ * 判据：受版本控制的 .md 里出现 `](…backlog/…)` 形态链接即判红。引用其中的条目只写条目名，
+ * 例如「本地工程台账『条目名』」（AGENTS.md §3）。
+ * 全仓扫描（git ls-files：docs/backlog 自身被 gitignore，天然不在其列；core.quotePath=false 与
  * fixture-hashes 同因——中文路径不被转义才能读文件）；--files=a.md,b.md 供测试注入（argv 注入先例
  * 同 fixture-hashes 的 --manifest）。
  */
@@ -29,7 +28,7 @@ function filesGuard(out) {
   const files = out.split("\n").filter(Boolean);
   const quoted = files.filter((f) => f.startsWith('"'));
   if (quoted.length) {
-    console.error(`文档死链守卫：git ls-files 输出了转义路径，拒绝继续：\n  - ${quoted.join("\n  - ")}`);
+    console.error(`文档引用守卫：git ls-files 输出了转义路径，拒绝继续：\n  - ${quoted.join("\n  - ")}`);
     process.exit(1);
   }
   return files;
@@ -49,15 +48,11 @@ function check() {
     }
   }
   if (bad.length) {
-    console.error(
-      `文档死链守卫：发现指向 backlog 目录的 markdown 链接（对开源读者是死链）：\n  - ${bad.join("\n  - ")}`,
-    );
-    console.error(
-      "AGENTS.md §3 禁令：公开文档禁链 docs/backlog/；正确写法是纯文字「本地工程台账『条目名』（不入库）」。",
-    );
+    console.error(`文档引用守卫：仓内 .md 出现指向 docs/backlog/ 的链接：\n  - ${bad.join("\n  - ")}`);
+    console.error("AGENTS.md §3：引用本地草稿台账的条目只写条目名，例如「本地工程台账『条目名』」，不写路径与链接。");
     process.exit(1);
   }
-  console.log(`文档死链守卫：${files.length} 个受控 .md 无 backlog 链接 ✓`);
+  console.log(`文档引用守卫：${files.length} 个受控 .md 无指向 docs/backlog/ 的链接 ✓`);
 }
 
 check();

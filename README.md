@@ -220,7 +220,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 设计取舍全在仓内文档（**未随 npm 包发布**——`files` 只发 `dist` 与 README，`LICENSE` 由 npm 无条件带上；请看源码仓）：
 
 - `docs/prd/20260914_PRD_结构感知渐进式文档阅读.md` — 接口契约与验收标准（§3 契约、§4 降级与缓存行为、§5 AC）
-- `docs/design/20260921_DESIGN_token经济与结构保真修订.md` — M2.5 里程碑的裁定（§10 裁定表、§11 任务与待办）；M3/M4 的 search、tags、P4 已在其后落地，当前进度现查 `git log` 与本仓 backlog 台账（`docs/backlog/`，2026-10-04 起是本地账、不进公开仓库）
+- `docs/design/20260921_DESIGN_token经济与结构保真修订.md` — M2.5 里程碑的裁定（§10 裁定表、§11 任务与待办）；M3/M4 的 search、tags、P4 已在其后落地，当前进度以 `git log` 为准
 - `docs/design/20260914_DESIGN_M1骨架.md` — 技术选型与三条高风险点的方案
 - `docs/tech/impl/` — 每批实现裁定、校准值与踩坑（易腐数值只写在这里，且带测量日）
 - `AGENTS.md` — 协作硬约束（含"章节定位照抄目录那一行、严禁数组下标"那条红线）

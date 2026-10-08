@@ -1,5 +1,5 @@
 /**
- * hint 回放（2026-10-05 本地工程台账『§一-2』（不入库））：next_actions_hint / reading_guide 是服务端印给 Agent 的
+ * hint 回放（2026-10-05 本地工程台账『§一-2』）：next_actions_hint / reading_guide 是服务端印给 Agent 的
  * 「可执行说明书」，但此前全仓没有一条测试把它真解析成参数再调一次——于是台账『§一-1』那种
  * 「outline 续读 hint 漏带 doc_version、照抄必 -32602」的 bug 能活到被发现。
  * 本文件的每条用例都做同一件事：把响应里印出的 hint 串原样解析回放，断言调用成功。

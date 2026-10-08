@@ -132,20 +132,20 @@ describe("fixture-hashes 子进程（fixture 内容变了清单没同笔更新 �
   });
 });
 
-describe("doc-links 子进程（2026-10-07 台账 P2 #5：BACKLOG 链接禁令的机器把守）", () => {
-  it("仓内受控 .md 无 backlog 链接 ⇒ 通过", { timeout: 20000 }, () => {
+describe("doc-links 子进程（2026-10-07：仓内文档不写指向本地草稿目录的链接）", () => {
+  it("仓内受控 .md 无此类链接 ⇒ 通过", { timeout: 20000 }, () => {
     const r = runGate("gate/doc-links.mjs");
     expect(r.code, r.out).toBe(0);
   });
-  it("带 ](…backlog/…) 死链 ⇒ 退出 1，消息点名禁令与正确写法", { timeout: 20000 }, () => {
+  it("带 ](…backlog/…) 链接 ⇒ 退出 1，消息点名规则出处与正确写法", { timeout: 20000 }, () => {
     const dead = tmpFile("dead-link.md", "背景见[复审报告](docs/backlog/some-entry.md)一节。\n");
     const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
     expect(r.code).toBe(1);
     expect(r.out).toContain("AGENTS.md §3");
-    expect(r.out).toContain("不入库");
+    expect(r.out).toContain("只写条目名");
   });
   it("纯文字台账表述（无 markdown 链接）放行", { timeout: 20000 }, () => {
-    const ok = tmpFile("ok.md", "见本地工程台账『复审报告』（不入库）。\n");
+    const ok = tmpFile("ok.md", "见本地工程台账『复审报告』。\n");
     const r = runGate("gate/doc-links.mjs", [`--files=${ok}`]);
     expect(r.code, r.out).toBe(0);
   });

@@ -101,10 +101,11 @@ const dupLoose = (out) => {
 
 /** 检查项：fn 存在则用它（要读暂存区），否则跑 cmd/args；advisory 只报告不拦；serial 独占串行 */
 /**
- * 文档死链守卫（2026-10-07 台账 P2 #5）：AGENTS.md §3 BACKLOG 链接禁令的机器把守。挂 CORE 的同时
- * 也进 G16 文档快速通道——死链恰好都长在 docs 提交里，快速通道漏了它等于禁令没有牙。
+ * 文档引用守卫（2026-10-07）：仓内 .md 不写指向本地草稿目录 `docs/backlog/` 的链接，
+ * 引用条目只写条目名（AGENTS.md §3）。挂 CORE 的同时也进 G16 文档快速通道——
+ * 这类问题恰好都长在 docs 提交里，快速通道漏了它这条约定就没有牙。
  */
-const DOCLINKS = { label: "文档死链守卫（禁链 backlog）", cmd: "node", args: ["gate/doc-links.mjs"] };
+const DOCLINKS = { label: "文档引用守卫（草稿目录不写链接）", cmd: "node", args: ["gate/doc-links.mjs"] };
 const CORE = [
   { label: "脏区守护（冲突标记与行尾空白）", cmd: "git", args: ["diff", "--check", "--cached"] },
   { label: "依赖白名单 R3", cmd: "node", args: ["gate/deps-allowlist.mjs"] },

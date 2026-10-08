@@ -466,7 +466,7 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
     );
     built = build(window, args.outline_from_line);
   }
-  // 终局兜底（2026-10-05 本地工程台账『§三』（不入库）：双闸"回校一次"没有后置断言——预留开销逼近闸值时第二轮
+  // 终局兜底（2026-10-05 本地工程台账『§三』：双闸"回校一次"没有后置断言——预留开销逼近闸值时第二轮
   // 字节预算可 ≤0，「首条无条件交付」会合法越闸）：两轮后仍越闸就退化为只给信封不给目录文本；
   // 续读游标照留（truncated 时 pagingNote/hint 不变），fromLine 传 undefined 以免误报"越过最后一条"
   if (Buffer.byteLength(JSON.stringify(built.envelope), "utf8") > limits.maxBytes) {
@@ -1204,7 +1204,7 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
     formatted = format(budget);
     built = build(formatted);
   }
-  // 终局兜底（与 handleOutline 同款，2026-10-05 本地工程台账『§三』（不入库））：两轮后仍越闸就退化为只给统计不给
+  // 终局兜底（与 handleOutline 同款，2026-10-05 本地工程台账『§三』）：两轮后仍越闸就退化为只给统计不给
   // 命中文本——「首条无条件交付」（hitFormat）在预算 ≤0 时会合法越闸，出口必须有后置断言
   if (Buffer.byteLength(JSON.stringify(built.envelope), "utf8") > CONFIG.searchResponseMaxBytes) {
     // 命中文本整体从略 ⇒ 上下文实际交付 0 行，context 字段不能照抄撒谎（P2-9）
