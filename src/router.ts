@@ -49,7 +49,6 @@ import { fuzzyExpandable } from "./search/bm25.js";
 import { formatHits, type FormattedHits } from "./search/hitFormat.js";
 import { buildAllTags } from "./search/outlineTags.js";
 import { tokenize } from "./search/tokenizer.js";
-import { estimateTokens } from "./tokenEstimator.js";
 import type {
   Envelope,
   IndexedNode,
@@ -174,10 +173,10 @@ function buildParsedDoc(
   const t0 = performance.now();
   const empty = source.trim().length === 0;
   const parse = parseStructure(source);
-  const totalTokens = estimateTokens(source);
+  const totalBytes = Buffer.byteLength(source, "utf8");
   const indexed = indexSections(parse);
   const structureLevel = empty ? "none" : indexed.structureLevel;
-  const score = empty ? undefined : scoreStructure(parse, totalTokens);
+  const score = empty ? undefined : scoreStructure(parse, totalBytes);
   const lineStarts = buildLineStarts(source);
   // 批 B：search 索引与大纲 tags 同源同建（裁定 4"一次建好两边用"），随解析产物进缓存
   const search = buildSearchIndex(indexed.roots, source, lineStarts);
@@ -192,7 +191,7 @@ function buildParsedDoc(
     structureLevel,
     structureLevelReason: empty ? "空文件，无可读内容" : indexed.structureLevelReason,
     source,
-    totalTokens,
+    totalBytes,
     roots: indexed.roots,
     index: indexed.index,
     lineStarts,
@@ -206,7 +205,7 @@ function buildParsedDoc(
     outline: renderOutline(
       indexed.roots,
       score,
-      totalTokens,
+      totalBytes,
       {
         degraded: structureLevel === "paragraphs",
         firstLineInToc,
@@ -504,7 +503,7 @@ function outlineEnvelope({
   const rendered = p.outline;
   const degraded = p.structureLevel === "paragraphs";
   const totalSections = rendered.totalEntries;
-  const totalTokens = p.totalTokens;
+  const totalBytes = p.totalBytes;
   const pagingNote = window.truncated
     ? // truncated ⇒ next_outline_from_line 必非 null（paginateOutline 的不变量），原 `?? 1` 是死分支
       `本窗之后还差 ${window.remaining_entries} 条目录（呈现序列共 ${rendered.entries.length} 条、全文 ${totalSections} 节），续读用 ${outlineFromLineHint(
@@ -518,8 +517,9 @@ function outlineEnvelope({
     file_meta: {
       path: p.absPath,
       format: "markdown",
-      size_bytes: p.sizeBytes, // stat 的真实字节数（此前用 source.length 是字符数，中文文档会偏小）
-      total_tokens_estimate: totalTokens,
+      // E1 2026-10-08：原 total_tokens_estimate 删除——字节口径下它就是 size_bytes（同一把尺），
+      // 保留即重复字段。全文规模看 size_bytes（stat 的真实字节数）。
+      size_bytes: p.sizeBytes,
     },
     // 裁定 19：名片与文件物理事实分家——它不是"文件的属性"，是"文档在讲什么"的免费线索
     frontmatter: frontmatterField(p),
@@ -541,7 +541,7 @@ function outlineEnvelope({
       : undefined,
     reading_guide: degraded
       ? `本文档未检测到标题结构，已按段落分组（${totalSections} 组）。建议使用 smart_read_section 逐 chunk 阅读，或使用 smart_read_search 定位内容。${pagingNote}`
-      : `本文档共 ${totalSections} 个章节、约 ${totalTokens} tokens。建议使用 smart_read_section + depth 参数渐进读取；若需定位特定内容，使用 smart_read_search。${pagingNote}`,
+      : `本文档共 ${totalSections} 个章节、全文 ${Math.round(totalBytes / 1024)} KB。建议使用 smart_read_section + depth 参数渐进读取；若需定位特定内容，使用 smart_read_search。${pagingNote}`,
   };
 
   const hints: string[] = [];
@@ -1142,7 +1142,7 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
       // 反而截头丢标题行，普通 section(line=N) 本可整节给全
       const owner = p.search.anchorable.get(hits[0].docId);
       hints.push(
-        owner !== undefined && owner.meta.directTokenEstimate > CONFIG.sectionTokenBudget
+        owner !== undefined && owner.meta.directBytes > CONFIG.sectionByteBudget
           ? sectionStartHint(p.absPath, hits[0].line, docVersion)
           : sectionLineHint(p.absPath, hits[0].line, docVersion),
       );

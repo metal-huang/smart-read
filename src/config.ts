@@ -1,9 +1,14 @@
 /** 全局阈值常量（单一来源）。各值的产品语义见 PRD，算法依据见设计文档 §6。 */
 export const CONFIG = {
-  /** Q1 单节截断阈值（token） */
-  sectionTokenBudget: 3000,
-  /** Q2 depth 展开总预算（token） */
-  depthTokenBudget: 8000,
+  /**
+   * Q1 单节截断阈值（E1 2026-10-08：字节口径，原 sectionTokenBudget=3000 折算 token 退役——
+   * token 随分词器漂移报不准，字节精确可数）。标定按最坏情形内容（中文 UTF-8 恒 3 字节/字、
+   * 折算 1.5 token/字 ⇒ 2 字节/token）：6000 字节 ⇒ 中文恰 3000 字节折算 token，西文更少——
+   * 任何内容都不超发旧 3000 token 语义。推导与校准记录 IMPL。
+   */
+  sectionByteBudget: 6_000,
+  /** Q2 depth 展开总预算（字节口径，标定同 sectionByteBudget：8000 token × 2 字节/token） */
+  depthByteBudget: 16_000,
   /**
    * 裁定 24：`heading` 歧义或查无时，一条回复里最多列几个候选节。
    * 5 是"人能一次扫完、又不至于把整份目录塞进失败信封"的取值。
@@ -70,10 +75,10 @@ export const CONFIG = {
   /** 表格型负载达到此行数改行式 CSV 编码，以下保持 JSON（裁定 12④） */
   rowTableMinRows: 20,
   /**
-   * 降级模式一个段落组的启发式 token 预算（设计 §5.2-2）。取值校准见 IMPL M2.5 C 组。
-   * 刻意小于 sectionTokenBudget：组预算只管"封组"，读它时还有截断与标题/面包屑开销。
+   * 降级模式一个段落组的启发式字节预算（设计 §5.2-2；E1 2026-10-08 换字节口径：1500 token × 2）。
+   * 刻意小于 sectionByteBudget：组预算只管"封组"，读它时还有截断与标题/面包屑开销。
    */
-  degradedChunkTokenBudget: 1500,
+  degradedChunkByteBudget: 3_000,
   /**
    * search 命中行原文的码位上限（批 B 裁定 2 紧凑配套①）：超出加 `…`。
    * 沿用旧"上下文预览 200 字符"的尺度，语义已随改判换成"每行原文限长"。

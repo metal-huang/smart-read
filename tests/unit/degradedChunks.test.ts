@@ -5,14 +5,13 @@
 import { describe, expect, it } from "vitest";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
 import { buildLineStarts, indexSections, sliceLines } from "../../src/pipeline/sectionIndexer.js";
-import { estimateTokens } from "../../src/tokenEstimator.js";
 import { CONFIG } from "../../src/config.js";
 import type { BlockSpan, Span } from "../../src/pipeline/structureParser.js";
 
-const BUDGET = CONFIG.degradedChunkTokenBudget;
-/** 一个 100 汉字段落的启发式成本恰为 150（CJK 按 1.5/字），据此反推「几块塞满一组」 */
-const PARA_TOKENS = estimateTokens("文".repeat(100));
-const PARAS_PER_GROUP = Math.floor(BUDGET / PARA_TOKENS);
+const BUDGET = CONFIG.degradedChunkByteBudget;
+/** 一个 100 汉字段落的 UTF-8 字节数恰为 300（中文恒 3 字节/字），据此反推「几块塞满一组」 */
+const PARA_BYTES = Buffer.byteLength("文".repeat(100), "utf8");
+const PARAS_PER_GROUP = Math.floor(BUDGET / PARA_BYTES);
 
 /** 段落序 → 单行段落组成的文档（段落 i 落在第 2i+1 行，块与块之间只隔一个空行） */
 const prose = (chars: number, count: number, ch = "文") =>
@@ -27,7 +26,7 @@ function indexed(src: string) {
   const members = (r: [number, number]) =>
     parse.blocks.filter((b) => b.startLine >= r[0] && b.endLine <= r[1] && !b.thematicBreak);
   const memberCost = (r: [number, number]) =>
-    members(r).reduce((sum, b) => sum + estimateTokens(sliceLines(src, starts, b.startLine, b.endLine)), 0);
+    members(r).reduce((sum, b) => sum + Buffer.byteLength(sliceLines(src, starts, b.startLine, b.endLine), "utf8"), 0);
   return { parse, roots, structureLevel, ranges, members, memberCost, starts, src };
 }
 
@@ -63,7 +62,7 @@ describe("降级分段：按预算累加封组", () => {
       const nextFirst = t.members(next)[0];
       expect(nextFirst).toBeDefined();
       expect(
-        cost + estimateTokens(sliceLines(t.src, t.starts, nextFirst!.startLine, nextFirst!.endLine)),
+        cost + Buffer.byteLength(sliceLines(t.src, t.starts, nextFirst!.startLine, nextFirst!.endLine), "utf8"),
       ).toBeGreaterThan(BUDGET);
     });
   });
@@ -75,7 +74,7 @@ describe("降级分段：按预算累加封组", () => {
   });
 
   it("自身超预算的块独占一组，前块不与之合并、后块另起一组", () => {
-    const big = "文".repeat(Math.ceil((BUDGET * 2) / 1.5)); // 单块成本 = 2×预算
+    const big = "文".repeat(Math.ceil((BUDGET * 2) / 3)); // 单块成本 = 2×预算（UTF-8 中文恒 3 字节/字）
     const src = `${prose(100, 1)}\n\n${big}\n\n${prose(100, 1)}`;
     const t = indexed(src);
     expect(t.ranges).toHaveLength(3);
@@ -156,7 +155,7 @@ describe("降级分段：分隔线随组走（设计 §5.2-3）", () => {
 describe("降级分段：chunk id 是序位型（设计 §5.2-4）", () => {
   it("反向断言：前文加长改变累加，后续块的整体编号允许漂移", () => {
     const before = indexed(prose(100, PARAS_PER_GROUP * 3));
-    // 首段从 100 字加到 200 字（成本 +150）⇒ 第一组少装一块 ⇒ 其后所有组的边界前移
+    // 首段从 100 字加到 200 字（成本 +300 字节）⇒ 第一组少装一块 ⇒ 其后所有组的边界前移
     const after = indexed(`${"文".repeat(200)}\n\n${prose(100, PARAS_PER_GROUP * 3 - 1)}`);
     const secondGroupLastLine = before.ranges[1]![1]; // 第二组末块的行
     const id = (t: ReturnType<typeof indexed>, line: number): string | undefined =>

@@ -31,7 +31,7 @@ const ruleTester = new RuleTester({ languageOptions: { ecmaVersion: 2022, source
 describe("smart-read/no-regex-markdown", () => {
   ruleTester.run("no-regex-markdown", asRule(noRegexMarkdown), {
     valid: [
-      { code: `const CJK = /[一-鿿]/g;` }, // tokenEstimator 那处合法用例的形状
+      { code: `const CJK = /[一-鿿]/g;` }, // search/tokenizer 那处合法用例的形状
       { code: `const re = /^\\d{4}-\\d{2}-\\d{2}$/;` },
       { code: `const re = new RegExp("^\\\\s+$");` },
       { code: 'const parts = source.split("\\n\\n"); void parts;' }, // 字符串切分不是正则，不属本条扫描面

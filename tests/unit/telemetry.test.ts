@@ -19,7 +19,7 @@ const SAMPLE: RequestMetric = {
   tool: "smart_read_outline",
   doc_version: "doc-test",
   structure_level: "full",
-  response_tokens: 350,
+  response_bytes: 350,
   truncated: false,
   cache_hit: false,
   path: "/tmp/doc.md",
@@ -46,7 +46,7 @@ describe("createFileSink", () => {
     const parsed = JSON.parse(rows[0]!) as Record<string, unknown>;
     expect(parsed.tool).toBe("smart_read_outline");
     expect(parsed.doc_version).toBe("doc-test");
-    expect(parsed.response_tokens).toBe(350);
+    expect(parsed.response_bytes).toBe(350);
     expect(parsed.path).toBe("/tmp/doc.md");
     expect(parsed.size_bytes).toBe(1024);
     expect(parsed.parse_ms).toBe(12.5);
@@ -88,7 +88,7 @@ const METADATA_KEYS = [
   "tool",
   "doc_version",
   "structure_level",
-  "response_tokens",
+  "response_bytes",
   "truncated",
   "cache_hit",
   "path",

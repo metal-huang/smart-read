@@ -13,13 +13,21 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseStructure } from "../src/pipeline/structureParser.js";
 import { scoreStructure } from "../src/pipeline/structureScorer.js";
-import { estimateTokens } from "../src/tokenEstimator.js";
 
 const OUT_DIR = fileURLToPath(new URL("./corpus/", import.meta.url));
 
 /** 中文词表：CJK 约 1 字 1 token，是最坏密度侧（编码吞吐仅为西文的约 1/10） */
 const WORDS = [
-  "平台吞吐", "延迟指标", "分区副本", "一致性", "网关路由", "缓冲节流", "回填校验", "压缩分段", "分片", "热键",
+  "平台吞吐",
+  "延迟指标",
+  "分区副本",
+  "一致性",
+  "网关路由",
+  "缓冲节流",
+  "回填校验",
+  "压缩分段",
+  "分片",
+  "热键",
 ];
 
 function sentence(words: string[], perSentence: number, seed: number): string {
@@ -80,7 +88,8 @@ const SHAPES: Shape[] = [
     // 基线：5.55 万字符 / 600 个自然段，无标题 → degraded_summary
     file: "flat-prose.md",
     label: "无标题散文（600 段 @scale1）",
-    purpose: "降级分段粒度、降级路径大纲占比（基线 150%）。注意：相邻段落共用错位句子，衔接度指标偏高，勿用于评分器衔接度校准",
+    purpose:
+      "降级分段粒度、降级路径大纲占比（基线 150%）。注意：相邻段落共用错位句子，衔接度指标偏高，勿用于评分器衔接度校准",
     build: (scale) => {
       const w = WORDS.slice(0, 5);
       return Array.from({ length: 600 * scale }, (_, i) => sentence(w, 8, i) + sentence(w, 8, i + 1)).join("\n\n");
@@ -162,7 +171,7 @@ function main(): void {
   for (const shape of SHAPES) {
     const text = shape.build(scale);
     writeFileSync(`${OUT_DIR}${shape.file}`, text, "utf8");
-    const scored = scoreStructure(parseStructure(text), estimateTokens(text));
+    const scored = scoreStructure(parseStructure(text), Buffer.byteLength(text, "utf8"));
     entries.push({
       file: shape.file,
       label: shape.label,

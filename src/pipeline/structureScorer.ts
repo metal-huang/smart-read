@@ -11,10 +11,16 @@ import type { StructureScore } from "../types.js";
 
 export type { StructureScore };
 
-/** 归一化参数（指标 → [0,1] 分量的线性映射端点） */
-const HEADING_DENSITY_CAP = 8; // ≥8 标题/千 token 视为满分（技术文档典型密度 3~8）
-const PARAGRAPH_IDEAL_TOKENS = 200; // ≤ 此值段落长度分量满分
-const PARAGRAPH_BAD_TOKENS = 800; // ≥ 此值段落长度分量 0 分
+/**
+ * 归一化参数（指标 → [0,1] 分量的线性映射端点）。
+ * E1 2026-10-08 换字节口径：端点 = 旧 token 端点 × r，r = 字节/折算token ≈ 2.16
+ * （tests/fixtures 两个语料实测 2.172 / 2.159——中文为主混 ASCII 结构标记的混合比率；
+ * 纯中文是 2.0、纯 ASCII 是 3.0，固定端点只能取一处，按锚定语料的分档行为不变来标定）。
+ * 初版曾按最坏情形 ×2 标定，混合语料上 score 掉出 0.6 分档（实测 0.54），故改按 r 重标。
+ */
+const HEADING_DENSITY_CAP = 7.4; // ≥7.4 标题/2KB 视为满分（= 旧「8 标题/千 token」× r≈2.16 的字节等值）
+const PARAGRAPH_IDEAL_BYTES = 430; // ≤ 此值段落长度分量满分（旧 200 token × r）
+const PARAGRAPH_BAD_BYTES = 1720; // ≥ 此值段落长度分量 0 分（旧 800 token × r）
 const COHESION_CAP = 0.12; // bigram Jaccard ≥ 此值衔接分量满分
 const TOP_TERM_COUNT = 10;
 /** 高频词预过滤：出现在 >50% 段落中的词视同功能词，不参与离散度计算 */
@@ -88,15 +94,15 @@ function termDispersion(paragraphTexts: string[]): number {
 }
 
 /**
- * @param totalTokens 全文精确 token 数，由调用方算好传入——评分器不再自行编码，
- *   否则同一次请求内同一份全文被分词计数两遍（PRD 第六部分反模式 10）。
+ * @param totalBytes 全文 UTF-8 字节数，由调用方算好传入——评分器不再自行计量，
+ *   否则同一次请求内同一份全文被计数两遍（PRD 第六部分反模式 10）。
  */
-export function scoreStructure(parse: ParseResult, totalTokens: number): StructureScore {
+export function scoreStructure(parse: ParseResult, totalBytes: number): StructureScore {
   // 空文档无可读内容：全部分量 0，直接最低档（避免"无段落=满分中性"的虚高）
   if (parse.sourceText.trim().length === 0) {
     return {
       score: 0,
-      metrics: { heading_density: 0, avg_paragraph_tokens: 0, lexical_cohesion: 0, top_term_dispersion: 0 },
+      metrics: { heading_density: 0, avg_paragraph_bytes: 0, lexical_cohesion: 0, top_term_dispersion: 0 },
       strategy_hint: strategyHint(0),
     };
   }
@@ -104,11 +110,11 @@ export function scoreStructure(parse: ParseResult, totalTokens: number): Structu
   const paragraphTexts = parse.paragraphs.map((p) => sliceLines(parse.sourceText, lineStarts, p.startLine, p.endLine));
   const headings = flattenHeadings(parse.headings);
 
-  // 指标 1：标题密度（无标题 = 0 分量）
-  const headingDensity = totalTokens > 0 ? headings.length / (totalTokens / 1000) : 0;
+  // 指标 1：标题密度（无标题 = 0 分量）。每 2KB 字节的标题数（旧「每千 token」的字节等值标定）
+  const headingDensity = totalBytes > 0 ? headings.length / (totalBytes / 2000) : 0;
 
   // 指标 2：平均段落长度
-  const avgParagraphTokens = parse.paragraphs.length > 0 && totalTokens > 0 ? totalTokens / parse.paragraphs.length : 0;
+  const avgParagraphBytes = parse.paragraphs.length > 0 && totalBytes > 0 ? totalBytes / parse.paragraphs.length : 0;
 
   // 指标 3：相邻段落 bigram 衔接率均值（<2 段无法计算，视为满分中性）
   let cohesion = 1;
@@ -127,7 +133,7 @@ export function scoreStructure(parse: ParseResult, totalTokens: number): Structu
   const cParagraph =
     parse.paragraphs.length === 0
       ? 1
-      : clamp01(1 - (avgParagraphTokens - PARAGRAPH_IDEAL_TOKENS) / (PARAGRAPH_BAD_TOKENS - PARAGRAPH_IDEAL_TOKENS));
+      : clamp01(1 - (avgParagraphBytes - PARAGRAPH_IDEAL_BYTES) / (PARAGRAPH_BAD_BYTES - PARAGRAPH_IDEAL_BYTES));
   const cCohesion = clamp01(cohesion / COHESION_CAP);
   // 段落 <4 时离散度样本不足（top 词多为单段词 → 熵趋 0 → 虚假满分），取中性 0.5
   const cDispersion = paragraphTexts.length < 4 ? 0.5 : clamp01(1 - dispersion);
@@ -140,7 +146,7 @@ export function scoreStructure(parse: ParseResult, totalTokens: number): Structu
     score: Math.round(score * 100) / 100,
     metrics: {
       heading_density: Math.round(headingDensity * 100) / 100,
-      avg_paragraph_tokens: Math.round(avgParagraphTokens),
+      avg_paragraph_bytes: Math.round(avgParagraphBytes),
       lexical_cohesion: Math.round(cohesion * 1000) / 1000,
       top_term_dispersion: Math.round(dispersion * 1000) / 1000,
     },

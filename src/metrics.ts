@@ -18,8 +18,8 @@ export interface RequestMetric {
    * 旧口径下失败一律记plain_text，把"降级文档占比"这项统计污染了（本地工程台账『遥测链路与便利开关的三处缺陷及配套欠账』§三-1，不入库）。
    */
   structure_level: StructureLevel;
-  /** 响应体 token 估算值——即"预算账本"的出口 */
-  response_tokens: number;
+  /** 响应体 UTF-8 字节数（E1 2026-10-08，原 response_tokens 折算估算退役）——即"预算账本"的出口 */
+  response_bytes: number;
   truncated: boolean;
   cache_hit: boolean;
   /** 文件绝对路径（仅元数据，永不记内容） */

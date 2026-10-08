@@ -1,12 +1,11 @@
 /**
  * SectionIndexer（设计 §5.1）：稳定 section_id（标题路径 slug + 同名去重后缀）、
- * 行范围、token 估算、preview。绝不基于数组下标。
+ * 行范围、规模字节数、preview。绝不基于数组下标。
  * 降级模式（无标题）：把根级块按预算累加成段落组，chunk-N 编号。
- * chunk id 是**序位型**而非内容定 id（设计 §5.2-4）：组边界取决于前序块的 token 累加，
+ * chunk id 是**序位型**而非内容定 id（设计 §5.2-4）：组边界取决于前序块的字节累加，
  * 前文改动会让后续组漂移——只承诺"文件不变期间稳定"，文件一改即整体重建（mtime 失效 notice 兜底）。
  */
 import { CONFIG } from "../config.js";
-import { estimateTokens } from "../tokenEstimator.js";
 import type { ParseResult, Span, HeadingDraft } from "./structureParser.js";
 import type { IndexedNode, SectionMeta } from "../types.js";
 
@@ -140,14 +139,14 @@ function makeNode(
   directEndLine: number,
   lineStarts: number[],
   parse: ParseResult,
-  meta: Omit<SectionMeta, "directEndLine" | "directTokenEstimate">,
+  meta: Omit<SectionMeta, "directEndLine" | "directBytes">,
 ): IndexedNode {
   const source = parse.sourceText;
-  // 只编码「直接内容」（标题行至 directEndLine）；子树估算由 build() 自底向上求和（设计 §3.2-1）。
-  // 直接口径同时留档 meta.directTokenEstimate（2026-10-06 台账 P1-1：hint 发射判定与 section
-  // 响应双重量都要它，tokenEstimate 求和后就只剩子树口径了）
+  // 只计量「直接内容」（标题行至 directEndLine）；子树规模由 build() 自底向上求和（设计 §3.2-1）。
+  // 直接口径同时留档 meta.directBytes（2026-10-06 台账 P1-1：hint 发射判定与 section
+  // 响应双重量都要它，sizeBytes 求和后就只剩子树口径了）
   const directText = sliceLines(source, lineStarts, startLine, directEndLine);
-  const directTokens = estimateTokens(directText);
+  const directBytes = Buffer.byteLength(directText, "utf8");
   // 段落的"标题行"占一行，故正文从它的下一行算起；段落组的假名字「（段落组 N）」不占源行，
   // 正文首行就是本组起始那一行（2026-09-24 裁定 21③ 要求降级列表也带这句时暴露出来的）
   const bodyStart = Math.min(meta.isChunk ? startLine : startLine + 1, directEndLine);
@@ -157,11 +156,11 @@ function makeNode(
     title,
     level,
     lineRange: [startLine, endLine],
-    tokenEstimate: directTokens,
+    sizeBytes: directBytes,
     preview: preview.text,
     previewLine: preview.line,
     children: [],
-    meta: { ...meta, directEndLine, directTokenEstimate: directTokens },
+    meta: { ...meta, directEndLine, directBytes },
   };
 }
 
@@ -230,9 +229,9 @@ export function indexSections(parse: ParseResult): IndexResult {
       },
     );
     node.children = draft.children.map(build);
-    // 子树估算 = 直接内容 + 各子树（自底向上，全文因此只整体编码一次）。
-    // BPE 不跨边界可加，求和漏掉拼接换行——偏差由 AC-1 的「误差 <15%」约束兜住（设计 §3.2-1）
-    node.tokenEstimate += node.children.reduce((sum, c) => sum + c.tokenEstimate, 0);
+    // 子树规模 = 直接内容 + 各子树（自底向上）。字节可加，求和精确（含拼接换行——
+    // 直接内容 sliceLines 自带换行边界，此处按原口径不另补）。
+    node.sizeBytes += node.children.reduce((sum, c) => sum + c.sizeBytes, 0);
     index.set(meta.id, node);
     return node;
   };
@@ -300,12 +299,15 @@ function groupBlocks(parse: ParseResult, lineStarts: number[]): Span[] {
       }
       continue;
     }
-    const blockCost = estimateTokens(sliceLines(parse.sourceText, lineStarts, block.startLine, block.endLine));
-    if (start !== -1 && cost + blockCost > CONFIG.degradedChunkTokenBudget) close();
+    const blockCost = Buffer.byteLength(
+      sliceLines(parse.sourceText, lineStarts, block.startLine, block.endLine),
+      "utf8",
+    );
+    if (start !== -1 && cost + blockCost > CONFIG.degradedChunkByteBudget) close();
     if (start === -1) start = block.startLine;
     end = Math.max(end, block.endLine);
     cost += blockCost;
-    if (blockCost >= CONFIG.degradedChunkTokenBudget) close(); // 超预算块独占一组
+    if (blockCost >= CONFIG.degradedChunkByteBudget) close(); // 超预算块独占一组
   }
   close();
   return groups;

@@ -9,12 +9,11 @@ import { describe, expect, it } from "vitest";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
 import { indexSections } from "../../src/pipeline/sectionIndexer.js";
 import { outlineLine, paginateOutline, renderOutline, renderOutlineLines } from "../../src/pipeline/outlineRender.js";
-import { estimateTokens } from "../../src/tokenEstimator.js";
 import { CONFIG } from "../../src/config.js";
 import { outlineEntries } from "../../tools/csv.js";
 import type { StructureScore } from "../../src/types.js";
 
-/** 每节都带足够正文：全文 token 撑得住大纲成本比，档位稳在 tree，折叠与翻页才是本用例的变量 */
+/** 每节都带足够正文：全文字节撑得住大纲成本比，档位稳在 tree，折叠与翻页才是本用例的变量 */
 const BODY = "\n正文若干段，用来把全文规模撑住，免得大纲成本比触发瘦身档位。\n\n".repeat(10);
 const DEEP = `# A${BODY}## A1${BODY}### A11${BODY}#### A111${BODY}## A2${BODY}# B${BODY}`;
 /** 同一棵标题树、正文削到一行：大纲成本必然贵过正文 → compact 档 */
@@ -22,7 +21,7 @@ const THIN = "# A\n\na\n\n## A1\n\na1\n\n### A11\n\na11\n\n#### A111\n\nx\n\n## 
 
 const GOOD: StructureScore = {
   score: 0.8,
-  metrics: { heading_density: 3, avg_paragraph_tokens: 40, lexical_cohesion: 0.2, top_term_dispersion: 0.4 },
+  metrics: { heading_density: 3, avg_paragraph_bytes: 80, lexical_cohesion: 0.2, top_term_dispersion: 0.4 },
   strategy_hint: "结构良好",
 };
 const POOR: StructureScore = { ...GOOD, score: 0.2 };
@@ -37,18 +36,18 @@ const UNLIMITED = { maxBytes: Number.MAX_SAFE_INTEGER, maxLines: Number.MAX_SAFE
 const rootsOf = (src: string) => indexSections(parseStructure(src)).roots;
 type Entries = ReturnType<typeof renderOutline>["entries"];
 const renderDeep = (score: StructureScore | undefined = GOOD, present = OFF) =>
-  renderOutline(rootsOf(DEEP), score, estimateTokens(DEEP), present);
+  renderOutline(rootsOf(DEEP), score, Buffer.byteLength(DEEP, "utf8"), present);
 /** 一个条目的渲染文本（开关开态下叶子条目是两行） */
 const blockOf = (entry: Entries[number]): string => renderOutlineLines([entry], FLC);
 /** 与生产同口径：大纲成本按**渲染出的行**算（裁定 22 之后是字节 + 行数，折算值只留给 compact 判据） */
-const cost = (entries: Entries): number => entries.reduce((sum, e) => sum + estimateTokens(blockOf(e)), 0);
+const cost = (entries: Entries): number => entries.reduce((sum, e) => sum + Buffer.byteLength(blockOf(e), "utf8"), 0);
 const wireBytes = (entries: Entries): number => Buffer.byteLength(renderOutlineLines(entries, FLC), "utf8");
 const wireLines = (entries: Entries): number =>
   entries.length === 0 ? 0 : renderOutlineLines(entries, FLC).split("\n").length;
 
 describe("render：折叠是纯变换", () => {
   it("高分 → 完整树按文档序展开（前序），form=tree 且条目数=节数", () => {
-    const rendered = renderOutline(rootsOf(DEEP), GOOD, estimateTokens(DEEP), OFF);
+    const rendered = renderOutline(rootsOf(DEEP), GOOD, Buffer.byteLength(DEEP, "utf8"), OFF);
     expect(rendered.presentation).toEqual({ form: "tree", folded_below_level: null, encoding: "markdown" });
     expect(rendered.entries.map((e) => e.section_id)).toEqual([
       "s-a",
@@ -62,7 +61,7 @@ describe("render：折叠是纯变换", () => {
   });
 
   it("低分 → 只呈现前 N 层，父节点保留 children_count，form=flattened", () => {
-    const rendered = renderOutline(rootsOf(DEEP), POOR, estimateTokens(DEEP), OFF);
+    const rendered = renderOutline(rootsOf(DEEP), POOR, Buffer.byteLength(DEEP, "utf8"), OFF);
     expect(rendered.presentation).toEqual({
       form: "flattened",
       folded_below_level: CONFIG.outlineFoldKeepLevels,
@@ -77,13 +76,15 @@ describe("render：折叠是纯变换", () => {
 
   it("同输入两次渲染序列全等（无状态、不改文档）", () => {
     const roots = rootsOf(DEEP);
-    const tokens = estimateTokens(DEEP);
-    expect(renderOutline(roots, POOR, tokens, OFF).entries).toEqual(renderOutline(roots, POOR, tokens, OFF).entries);
+    const totalBytes = Buffer.byteLength(DEEP, "utf8");
+    expect(renderOutline(roots, POOR, totalBytes, OFF).entries).toEqual(
+      renderOutline(roots, POOR, totalBytes, OFF).entries,
+    );
   });
 
   it("降级段落组列表即 flattened，且没有折叠线", () => {
     const src = "第一段内容。\n\n第二段内容。\n";
-    const rendered = renderOutline(rootsOf(src), POOR, estimateTokens(src), {
+    const rendered = renderOutline(rootsOf(src), POOR, Buffer.byteLength(src, "utf8"), {
       degraded: true,
       firstLineInToc: false,
       firstLineChars: FLC,
@@ -94,7 +95,7 @@ describe("render：折叠是纯变换", () => {
 
   it("低分但本就浅于折叠线 → 无条目被丢，form 仍为 tree（form 说真话）", () => {
     const src = "# 甲\n\n内容。\n\n## 乙\n\n内容。\n";
-    const rendered = renderOutline(rootsOf(src), POOR, estimateTokens(src), OFF);
+    const rendered = renderOutline(rootsOf(src), POOR, Buffer.byteLength(src, "utf8"), OFF);
     expect(rendered.presentation.folded_below_level).toBeNull();
     expect(rendered.presentation.form).not.toBe("flattened");
   });
@@ -109,7 +110,7 @@ const chapters = (n: number) =>
 describe("render：折叠的第二个触发面——大目录先给骨架（2026-09-22 裁定）", () => {
   it("条目数刚过门槛（81）→ 结构良好的文档也只给前两层，深层以 children_count 表意", () => {
     const src = chapters(27);
-    const rendered = renderOutline(rootsOf(src), GOOD, estimateTokens(src), OFF);
+    const rendered = renderOutline(rootsOf(src), GOOD, Buffer.byteLength(src, "utf8"), OFF);
     expect(rendered.totalEntries).toBe(81); // 全文节数不因折叠而改口
     expect(rendered.entries.length).toBe(54); // 只剩章 + 节
     expect(rendered.presentation.form).toBe("flattened");
@@ -120,14 +121,14 @@ describe("render：折叠的第二个触发面——大目录先给骨架（2026
 
   it("门槛以下（78 条）三层全铺开——不为小目录动手脚", () => {
     const src = chapters(26);
-    const rendered = renderOutline(rootsOf(src), GOOD, estimateTokens(src), OFF);
+    const rendered = renderOutline(rootsOf(src), GOOD, Buffer.byteLength(src, "utf8"), OFF);
     expect(rendered.entries.length).toBe(78);
     expect(rendered.presentation.folded_below_level).toBeNull();
   });
 
   it("降级模式永不按规模折叠（段落组本就是平铺，折无可折）", () => {
     const src = chapters(27);
-    const rendered = renderOutline(rootsOf(src), GOOD, estimateTokens(src), {
+    const rendered = renderOutline(rootsOf(src), GOOD, Buffer.byteLength(src, "utf8"), {
       degraded: true,
       firstLineInToc: false,
       firstLineChars: FLC,
@@ -138,16 +139,18 @@ describe("render：折叠的第二个触发面——大目录先给骨架（2026
 
   it("折叠是纯变换：同输入的骨架序列逐条全等", () => {
     const roots = rootsOf(chapters(27));
-    const tokens = estimateTokens(chapters(27));
-    expect(renderOutline(roots, GOOD, tokens, OFF).entries).toEqual(renderOutline(roots, GOOD, tokens, OFF).entries);
+    const totalBytes = Buffer.byteLength(chapters(27), "utf8");
+    expect(renderOutline(roots, GOOD, totalBytes, OFF).entries).toEqual(
+      renderOutline(roots, GOOD, totalBytes, OFF).entries,
+    );
   });
 
   it("骨架折叠之后开关仍是零影响——折叠剩下的全是父节，没有叶子可追加", () => {
     const src = chapters(27);
     const roots = rootsOf(src);
-    const tokens = estimateTokens(src);
-    const foldedOff = renderOutline(roots, GOOD, tokens, OFF);
-    const foldedOn = renderOutline(roots, GOOD, tokens, ON);
+    const totalBytes = Buffer.byteLength(src, "utf8");
+    const foldedOff = renderOutline(roots, GOOD, totalBytes, OFF);
+    const foldedOn = renderOutline(roots, GOOD, totalBytes, ON);
     expect(foldedOn.entries.every((e) => e.children_count > 0)).toBe(true);
     expect(wireLines(foldedOn.entries)).toBe(wireLines(foldedOff.entries)); // 行数一条不差
     expect(renderOutlineLines(foldedOn.entries, FLC)).toBe(renderOutlineLines(foldedOff.entries, FLC));
@@ -194,7 +197,7 @@ describe("render：正文首行开关（裁定 21 两态）", () => {
 
   it("那句话取前 40 字，超出加省略号（索引期存整句、渲染处才截）", () => {
     const long = `# 甲\n\n${"很长的正文首行".repeat(20)}\n`;
-    const rendered = renderOutline(rootsOf(long), GOOD, estimateTokens(long), ON);
+    const rendered = renderOutline(rootsOf(long), GOOD, Buffer.byteLength(long, "utf8"), ON);
     const row = renderOutlineLines(rendered.entries, FLC).split("\n")[1];
     const text = row.replace(/^- /, "").replace(/ \{\d+\}$/, "");
     expect(Array.from(text)).toHaveLength(CONFIG.outlineFirstLineChars + 1); // 40 字 + 省略号
@@ -204,7 +207,7 @@ describe("render：正文首行开关（裁定 21 两态）", () => {
   it("降级（无标题）文档的段落组列表也带这句（2026-09-24 补判③）", () => {
     const src = "第一段的第一句。\n\n第二段的第一句。\n";
     const roots = indexSections(parseStructure(src)).roots; // 无标题 → indexSections 走降级分段
-    const rendered = renderOutline(roots, POOR, estimateTokens(src), {
+    const rendered = renderOutline(roots, POOR, Buffer.byteLength(src, "utf8"), {
       degraded: true,
       firstLineInToc: true,
       firstLineChars: FLC,
@@ -217,18 +220,20 @@ describe("render：正文首行开关（裁定 21 两态）", () => {
 
 describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判③）", () => {
   it("满配成本贵过正文 → 降 compact 档；该档收掉的就是那句正文首行", () => {
-    const thin = renderOutline(rootsOf(THIN), GOOD, estimateTokens(THIN), ON);
+    const thin = renderOutline(rootsOf(THIN), GOOD, Buffer.byteLength(THIN, "utf8"), ON);
     expect(thin.presentation.form).toBe("compact");
     expect(thin.entries.every((e) => e.summary_preview === "")).toBe(true);
-    expect(cost(thin.entries)).toBeGreaterThan(estimateTokens(THIN) * CONFIG.outlineCompactOverheadRatio);
+    expect(cost(thin.entries)).toBeGreaterThan(Buffer.byteLength(THIN, "utf8") * CONFIG.outlineCompactOverheadRatio);
     const thick = renderDeep(GOOD, ON);
     expect(thick.presentation.form).toBe("tree");
-    expect(cost(thick.entries)).toBeLessThanOrEqual(estimateTokens(DEEP) * CONFIG.outlineCompactOverheadRatio);
+    expect(cost(thick.entries)).toBeLessThanOrEqual(
+      Buffer.byteLength(DEEP, "utf8") * CONFIG.outlineCompactOverheadRatio,
+    );
     expect(thick.entries.filter((e) => e.children_count === 0).every((e) => e.summary_preview.length > 0)).toBe(true);
   });
 
   it("开关关时 compact 永不出现——瘦的东西都不出网，报它就是报假话", () => {
-    const thin = renderOutline(rootsOf(THIN), GOOD, estimateTokens(THIN), OFF);
+    const thin = renderOutline(rootsOf(THIN), GOOD, Buffer.byteLength(THIN, "utf8"), OFF);
     expect(thin.presentation.form).not.toBe("compact");
     expect(thin.presentation.form).toBe("tree");
   });
@@ -237,7 +242,7 @@ describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判�
     const many = ["# 根\n"];
     for (let i = 0; i < CONFIG.rowTableMinRows; i++) many.push(`## 节${i}\n\n正文${i}。\n`);
     const src = many.join("\n");
-    const big = renderOutline(rootsOf(src), GOOD, estimateTokens(src), OFF);
+    const big = renderOutline(rootsOf(src), GOOD, Buffer.byteLength(src, "utf8"), OFF);
     expect(big.totalEntries).toBeGreaterThanOrEqual(CONFIG.rowTableMinRows);
     // 原口径是"整表达阈值切 CSV、不足给 JSON"；裁定 20 之后大纲只有一种载体。
     // 行式那套（src/rowTable.ts）留给列表类负载，其转义行为由 rowTable 单测自证
@@ -248,7 +253,7 @@ describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判�
 
   it("目录行形态：井号来自原文、尾注三项齐（{起-止 子节数 规模}）", () => {
     const src = "# 根\n\n正文。\n\n## 甲 服务划分\n\n内容若干。\n\n## 乙\n\n内容。\n";
-    const rendered = renderOutline(rootsOf(src), GOOD, estimateTokens(src), OFF);
+    const rendered = renderOutline(rootsOf(src), GOOD, Buffer.byteLength(src, "utf8"), OFF);
     const lines = renderOutlineLines(rendered.entries, FLC).split("\n");
     expect(lines).toHaveLength(rendered.entries.length);
     expect(lines[0]).toMatch(/^# 根 \{\d+-\d+ \d+ [\d.]+k?\}$/);
@@ -261,7 +266,7 @@ describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判�
     const src = "# 根\n\n正文。\n\n## 甲\n\n内容。\n";
     const roots = rootsOf(src);
     const tags = new Map([[roots[0].children[0].id, ["npm", "install", "配置"]]]);
-    const withTags = renderOutline(roots, GOOD, estimateTokens(src), OFF, tags);
+    const withTags = renderOutline(roots, GOOD, Buffer.byteLength(src, "utf8"), OFF, tags);
     const lines = renderOutlineLines(withTags.entries, FLC).split("\n");
     expect(lines[1]).toMatch(/^## 甲 \{\d+-\d+ \d+ [\d.]+k?\} \[npm, install, 配置\]$/);
     expect(lines[0]).toMatch(/\}$/); // 根节没给 tags → 行尾就是尾注，没有空括号
@@ -273,7 +278,7 @@ describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判�
 
   it("setext 标题在目录里没有井号——按裁定照原文印、不补", () => {
     const src = "概述\n=====\n\n正文。\n\n# 另一节\n\n内容。\n";
-    const rendered = renderOutline(rootsOf(src), GOOD, estimateTokens(src), OFF);
+    const rendered = renderOutline(rootsOf(src), GOOD, Buffer.byteLength(src, "utf8"), OFF);
     expect(renderOutlineLines(rendered.entries, FLC).split("\n")[0]).toMatch(/^概述 \{/);
   });
 
@@ -282,7 +287,7 @@ describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判�
       section_id: "s-x",
       level: 2,
       line_range: [7, 9] as [number, number],
-      token_estimate: 12,
+      size_bytes: 12,
       summary_preview: "",
       preview_line: 8,
       children_count: 0,
@@ -302,7 +307,7 @@ describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判�
   it("尾注形状回归（DESIGN §11 待办 9 欠的那条）：标题里连两段都像尾注，还原仍逐字正确", () => {
     // 防的是将来有人把"从行尾往前剥最后一段"改成"从左往右找第一个花括号"——那会悄悄吃掉标题
     const src = "# 正常节\n\n正文。\n\n## 配置 {5-24 4 2.6k}\n\n内容。\n\n## 更狠 {1-1 0 1k} {2-2 0 2k}\n\n内容。\n";
-    const rendered = renderOutline(rootsOf(src), GOOD, estimateTokens(src), OFF);
+    const rendered = renderOutline(rootsOf(src), GOOD, Buffer.byteLength(src, "utf8"), OFF);
     const wire = renderOutlineLines(rendered.entries, FLC);
     const parsed = outlineEntries({ presentation: rendered.presentation, outline: wire });
     expect(parsed.map((e) => e.title)).toEqual(["# 正常节", "## 配置 {5-24 4 2.6k}", "## 更狠 {1-1 0 1k} {2-2 0 2k}"]);
@@ -310,7 +315,7 @@ describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判�
 });
 
 describe("paginate：双闸 + 行号游标（裁定 22）", () => {
-  const all = renderOutline(rootsOf(DEEP), GOOD, estimateTokens(DEEP), OFF).entries;
+  const all = renderOutline(rootsOf(DEEP), GOOD, Buffer.byteLength(DEEP, "utf8"), OFF).entries;
 
   it("两闸都不咬时一窗给完：truncated=false、无续读游标、还差 0 条", () => {
     const w = paginateOutline(all, undefined, UNLIMITED, FLC);
@@ -331,7 +336,7 @@ describe("paginate：双闸 + 行号游标（裁定 22）", () => {
     const limits = { maxBytes: Number.MAX_SAFE_INTEGER, maxLines: 5 };
     const off = paginateOutline(all, undefined, limits, FLC);
     const on = paginateOutline(
-      renderOutline(rootsOf(DEEP), GOOD, estimateTokens(DEEP), ON).entries,
+      renderOutline(rootsOf(DEEP), GOOD, Buffer.byteLength(DEEP, "utf8"), ON).entries,
       undefined,
       limits,
       FLC,
@@ -385,7 +390,7 @@ describe("paginate：双闸 + 行号游标（裁定 22）", () => {
   });
 
   it("窗口边界不因折叠而错位（裁定 11 守卫）：折叠后的序列一窗装得下", () => {
-    const folded = renderOutline(rootsOf(DEEP), POOR, estimateTokens(DEEP), OFF).entries;
+    const folded = renderOutline(rootsOf(DEEP), POOR, Buffer.byteLength(DEEP, "utf8"), OFF).entries;
     const w = paginateOutline(
       folded,
       folded[1].line_range[0],

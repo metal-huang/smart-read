@@ -33,7 +33,7 @@ function writeDocs(): void {
     ].join("\n"),
     "utf8",
   );
-  // 单节正文超过 sectionTokenBudget（3000）：section 截断出 content_offset 游标
+  // 单节正文超过 sectionByteBudget（6000）：section 截断出 content_offset 游标
   writeFileSync(
     LONG_SEC_DOC,
     `# 长节\n\n${Array.from({ length: 1200 }, (_, i) => `第 ${i} 行填充文字填充文字填充文字`).join("\n\n")}\n`,

@@ -320,7 +320,7 @@ describe("S5/S6 outline 冒烟（裁定 31：无状态化，信封不再回带 s
     const envelope = await outline(client);
     expect("session_id" in envelope).toBe(false);
     expect(envelope.structure_level).toBe("full");
-    expect(typeof envelope.token_estimate).toBe("number");
+    expect(typeof envelope.size_bytes).toBe("number");
     expect(envelope.doc_version).toBeTruthy();
     const hints = envelope.next_actions_hint ?? [];
     // 裁定 24：下钻 hint 只准出现目录那一行上抄得到的值（行号范围）；

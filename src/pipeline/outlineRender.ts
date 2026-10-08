@@ -20,7 +20,6 @@
  * 被折叠的深层靠父节点的 `children_count` 表意，展开路径 = `smart_read_section(被折叠行的行号, depth=1)`。
  */
 import { CONFIG } from "../config.js";
-import { estimateTokens } from "../tokenEstimator.js";
 import type { IndexedNode, OutlineEntry, Presentation, RenderedOutline, StructureScore } from "../types.js";
 
 export type { OutlineEntry, RenderedOutline } from "../types.js";
@@ -47,7 +46,7 @@ function toEntry(node: IndexedNode, tags: readonly string[]): OutlineEntry {
     title: node.title,
     level: node.level,
     line_range: node.lineRange,
-    token_estimate: node.tokenEstimate,
+    size_bytes: node.sizeBytes,
     summary_preview: node.preview,
     preview_line: node.previewLine,
     children_count: node.children.length,
@@ -83,7 +82,7 @@ function flatten(roots: IndexedNode[], keepLevels: number | null, tags: Readonly
 
 /**
  * 折叠 + 档位 + 正文首行开关，产出呈现序列。
- * @param totalTokens 全文折算 token，用于判断"导航是否比正文还贵"（裁定 12③）
+ * @param totalBytes 全文 UTF-8 字节数，用于判断"导航是否比正文还贵"（裁定 12③；E1 换字节口径）
  * @param present.degraded 降级模式的段落组列表本身就是平铺形态（设计 §5.2-5）
  * @param present.firstLineInToc 裁定 21 的开关：真源在 config，由调用方传入以便两态都能测
  * @param present.firstLineChars 首行截断长度（必传，2026-10-06 缺陷 1 修复）：compact 满配成本判据
@@ -94,7 +93,7 @@ function flatten(roots: IndexedNode[], keepLevels: number | null, tags: Readonly
 export function renderOutline(
   roots: IndexedNode[],
   score: StructureScore | undefined,
-  totalTokens: number,
+  totalBytes: number,
   present: { degraded: boolean; firstLineInToc: boolean; firstLineChars: number },
   tagsBySection?: ReadonlyMap<string, string[]>,
 ): RenderedOutline {
@@ -103,16 +102,15 @@ export function renderOutline(
   const keepLevels = foldLine(score, totalEntries, degraded);
   const full = flatten(roots, keepLevels, tagsBySection ?? new Map());
   const folded = keepLevels !== null && full.length < totalEntries;
-  // compact 档由密度触发，与评分无关：wide 型"结构好但导航贵"（评分 1.0 却要为 13 字符正文背 2158 token）
-  // 也必须瘦身。判据用**满配成本**（含每节那句正文首行），否则降档后成本变低会自我豁免。
+  // compact 档由密度触发，与评分无关：wide 型"结构好但导航贵"也必须瘦身。
+  // 判据用**满配成本**（含每节那句正文首行），否则降档后成本变低会自我豁免。
   // 开关关时它瘦的那句话根本不出网，还报 compact 就是假话 ⇒ 该档只在开态可达（2026-09-24 补判③）
-  const fullCost = full.reduce((sum, e) => sum + estimateTokens(outlineBlock(e, firstLineChars).join("\n")), 0);
+  const fullCost = full.reduce(
+    (sum, e) => sum + Buffer.byteLength(outlineBlock(e, firstLineChars).join("\n"), "utf8"),
+    0,
+  );
   const compact =
-    firstLineOn &&
-    !degraded &&
-    !folded &&
-    totalTokens > 0 &&
-    fullCost > totalTokens * CONFIG.outlineCompactOverheadRatio;
+    firstLineOn && !degraded && !folded && totalBytes > 0 && fullCost > totalBytes * CONFIG.outlineCompactOverheadRatio;
   const form: Presentation["form"] = degraded || folded ? "flattened" : compact ? "compact" : "tree";
   const entries = full.map((e) => ({
     ...e,
@@ -133,8 +131,12 @@ export function renderOutline(
   };
 }
 
-/** 规模缩写：≥1000 给一位小数的 k（2629 → `2.6k`，1000 → `1k`），以下直给 */
-function compactTokens(n: number): string {
+/**
+ * 规模缩写：≥1000 给一位小数的 k（2629 → `2.6k`，1000 → `1k`），以下直给。
+ * E1 起语义是 UTF-8 字节数（显示层给人看的模糊缩写，k 按 1000 进制；精确值在 size_bytes 字段里）。
+ * **格式不得擅动**：裁定 27 的剥自印尾注匹配以本函数的输出格式为准（含 `2.6k` 缩写形）。
+ */
+function compactSize(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(n);
 }
 
@@ -172,7 +174,7 @@ export function truncateHeading(title: string): string {
 export function outlineLine(entry: OutlineEntry): string {
   const [start, end] = entry.line_range;
   const tags = entry.tags.length > 0 ? ` [${entry.tags.join(", ")}]` : "";
-  const note = ` {${start}-${end} ${entry.children_count} ${compactTokens(entry.token_estimate)}}${tags}`;
+  const note = ` {${start}-${end} ${entry.children_count} ${compactSize(entry.size_bytes)}}${tags}`;
   return truncateHeading(entry.title) + note;
 }
 
@@ -196,7 +198,7 @@ export function renderOutlineLines(entries: OutlineEntry[], firstLineChars: numb
 
 /**
  * 一条目录块的字节与物理行数。字节按**渲染出的行**用 Buffer.byteLength 精确算（裁定 22 换口径，
- * 折算估算从此只管信封的 token_estimate 与节级规模）。每行各多算一个换行字节，整窗保守多算 1 字节。
+ * E1 起信封与节级规模同走这一把字节尺）。每行各多算一个换行字节，整窗保守多算 1 字节。
  */
 function blockFootprint(entry: OutlineEntry, firstLineChars: number): { bytes: number; lines: number } {
   const block = outlineBlock(entry, firstLineChars);

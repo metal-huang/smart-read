@@ -39,7 +39,7 @@ const coldProse = await handleOutline({ path: PROSE }, rt);
  */
 const candidates = outlineEntries(structureOf(coldOutline)).filter((e) => e.children_count > 0);
 if (candidates.length === 0) throw new Error("语料里没有带子节的条目：稳态测试项无从取点");
-const target = candidates.sort((a, b) => a.token_estimate - b.token_estimate)[Math.floor(candidates.length / 2)];
+const target = candidates.sort((a, b) => a.size_bytes - b.size_bytes)[Math.floor(candidates.length / 2)];
 const proseEntry = outlineEntries(structureOf(coldProse))[0];
 /**
  * 翻页那条测试项载体（2026-10-06 台账「五条恒绿」条 3 治本）。根因：旧取点 `next_outline_from_line ?? 1`

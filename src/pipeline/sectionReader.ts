@@ -3,7 +3,6 @@
  * content_offset = 节完整原文 content 字符串上的 UTF-16 code unit 偏移（String.slice 语义）。
  */
 import { CONFIG } from "../config.js";
-import { estimateTokens } from "../tokenEstimator.js";
 import { sliceLines } from "./sectionIndexer.js";
 import type { IndexedNode, SectionHandle } from "../types.js";
 
@@ -16,19 +15,21 @@ export interface ReadSectionPayload {
   section_path: string | null;
   depth_applied: number;
   content: string;
-  content_tokens: number;
+  /** 交付内容的 UTF-8 字节数（E1：原 content_tokens 折算退役） */
+  content_bytes: number;
   /**
    * 双重量（2026-10-06 台账 P1-1，产品主人拍板）：让调用方看清本节的大小分布——
-   * `direct_tokens` = 本节自身直接内容（标题行至 directEndLine，depth=0 一跳的交付对象）的折算 token；
-   * `subtree_tokens` = 整棵子树（含全部后代）的折算 token。纯容器章节：direct≈标题行、subtree 巨大。
-   * 两值都是解析期的全量估算（与截断无关），与 children[].token_estimate 同尺同源。
+   * `direct_bytes` = 本节自身直接内容（标题行至 directEndLine，depth=0 一跳的交付对象）的 UTF-8 字节数；
+   * `subtree_bytes` = 整棵子树（含全部后代）的字节数。纯容器章节：direct≈标题行、subtree 巨大。
+   * 两值都是解析期的全量计量（与截断无关），与 children[].size_bytes 同尺同源。
    */
-  direct_tokens: number;
-  subtree_tokens: number;
+  direct_bytes: number;
+  subtree_bytes: number;
   truncated: boolean;
-  remaining_tokens: number;
+  /** 截断后剩余内容的字节数 = 整窗 − 交付（E1：原 remaining_tokens） */
+  remaining_bytes: number;
   next_content_offset: number | null;
-  children: Array<{ section_id: string; line: number; title: string; token_estimate: number; omitted: boolean }>;
+  children: Array<{ section_id: string; line: number; title: string; size_bytes: number; omitted: boolean }>;
   /**
    * 同级只给邻位与总数（设计 §7.1 E 裁定）：字段数恒定，不随兄弟节数增长。
    * 裁定 25（2026-09-27）：parent/prev/next 从 section_id 换成可抄把手——拿着 id 调不了 section，
@@ -112,49 +113,38 @@ function assemblePieces(
 }
 
 /**
- * 预算 → 切点：比值法（设计 §3.2-4），取代原"整窗编码 + 二分"。
- *
- * 原实现的成本是 O(窗长)：每次续读都要把剩余全文编码一遍（实测 61.6 万字符的巨型节
- * 单跳 5.8 秒）。本法先编码一个**有界样本**（≤ 预算×4 字符）得到局部"字符/token 密度"，
- * 据密度定候选切点，再对候选前缀做至多 2 次精确编码校正——每次编码规模都是预算量级，
- * 与文档大小无关。样本覆盖整窗时窗口 token 为精确值，否则为估算（字段名本就是 estimate）。
+ * 预算 → 切点（E1 2026-10-08 字节口径，取代折算 token 时代的"样本密度法"）：
+ * 字节总量一次精确算出（O(窗长)），密度 = 总字节/总字符是**全局精确值**（不再是样本估算），
+ * 比例法定候选切点后对候选前缀做至多 2 次精确字节计量校正——每次计量规模都是预算量级，
+ * 与文档大小无关。截断误差只剩"切点前缀 vs 全局密度的局部波动"，至多一次校正内收敛。
  */
-const SAMPLE_CHARS_PER_BUDGET_TOKEN = 4;
 const MAX_CORRECTIONS = 2;
 
 interface WindowFit {
   /** 预算内可交付的字符数（未做段落边界回退前的硬切点） */
   cutChars: number;
   truncated: boolean;
-  /** 整窗 token（精确或密度估算，见上） */
-  windowTokens: number;
-  /** cutChars 的精确 token */
-  cutTokens: number;
+  /** 整窗字节（精确值） */
+  windowBytes: number;
+  /** cutChars 前缀的精确字节 */
+  cutBytes: number;
 }
 
 function fitWindow(window: string, budget: number): WindowFit {
   const chars = window.length;
-  const sampleLen = Math.min(chars, budget * SAMPLE_CHARS_PER_BUDGET_TOKEN);
-  const sampleTokens = estimateTokens(window.slice(0, sampleLen));
-  const density = sampleTokens > 0 ? sampleLen / sampleTokens : SAMPLE_CHARS_PER_BUDGET_TOKEN; // 字符/token
-  const windowTokens = sampleLen === chars ? sampleTokens : Math.ceil(chars / density);
-  if (windowTokens <= budget) {
-    // 整窗装得下：此时窗长 ≤ 预算×密度，编码规模受预算约束而非文档规模约束
-    return {
-      cutChars: chars,
-      truncated: false,
-      windowTokens,
-      cutTokens: sampleLen === chars ? sampleTokens : estimateTokens(window),
-    };
+  const windowBytes = Buffer.byteLength(window, "utf8");
+  if (windowBytes <= budget) {
+    return { cutChars: chars, truncated: false, windowBytes, cutBytes: windowBytes };
   }
 
-  let cut = Math.min(chars, Math.max(1, Math.floor(budget * density)));
-  let tokens = estimateTokens(window.slice(0, cut));
-  for (let i = 0; i < MAX_CORRECTIONS && tokens > budget && cut > 1; i++) {
-    cut = Math.max(1, Math.floor(cut * (budget / tokens)));
-    tokens = estimateTokens(window.slice(0, cut));
+  const density = windowBytes / chars; // 字节/字符，全局精确
+  let cut = Math.min(chars, Math.max(1, Math.floor(budget / density)));
+  let bytes = Buffer.byteLength(window.slice(0, cut), "utf8");
+  for (let i = 0; i < MAX_CORRECTIONS && bytes > budget && cut > 1; i++) {
+    cut = Math.max(1, Math.floor(cut * (budget / bytes)));
+    bytes = Buffer.byteLength(window.slice(0, cut), "utf8");
   }
-  return { cutChars: cut, truncated: cut < chars, windowTokens, cutTokens: tokens };
+  return { cutChars: cut, truncated: cut < chars, windowBytes, cutBytes: bytes };
 }
 
 const HIGH_SURROGATE_MIN = 0xd800;
@@ -164,18 +154,18 @@ export interface TruncationResult {
   content: string;
   truncated: boolean;
   deliveredEnd: number; // 窗口内实际交付的字符数
-  contentTokens: number; // 交付部分的精确 token
-  remainingTokens: number; // 剩余 token = 整窗 − 交付（设计 §3.2-5，不再编码剩余全文）
+  contentBytes: number; // 交付部分的精确字节
+  remainingBytes: number; // 剩余字节 = 整窗 − 交付（设计 §3.2-5，全局字节一次算出）
 }
 
 /**
- * §5.2 截断流程：预算字符上限内向前找最近段间隔（段落边界，LF 为 "\n\n"、CRLF 为 "\r\n\r\n"）；
+ * §5.2 截断流程：预算字节上限内向前找最近段间隔（段落边界，LF 为 "\n\n"、CRLF 为 "\r\n\r\n"）；
  * 找不到则硬切（码点对齐：切点落在代理对中间时前进 1 个 code unit）。
  */
 export function truncateAtBudget(full: string, offset: number, budget: number): TruncationResult {
   const window = full.slice(offset);
   if (window.length === 0) {
-    return { content: "", truncated: false, deliveredEnd: 0, contentTokens: 0, remainingTokens: 0 };
+    return { content: "", truncated: false, deliveredEnd: 0, contentBytes: 0, remainingBytes: 0 };
   }
 
   const fit = fitWindow(window, budget);
@@ -184,8 +174,8 @@ export function truncateAtBudget(full: string, offset: number, budget: number): 
       content: window,
       truncated: false,
       deliveredEnd: window.length,
-      contentTokens: fit.cutTokens,
-      remainingTokens: 0,
+      contentBytes: fit.cutBytes,
+      remainingBytes: 0,
     };
   }
 
@@ -209,13 +199,13 @@ export function truncateAtBudget(full: string, offset: number, budget: number): 
   }
   cut = Math.min(Math.max(1, cut), window.length);
   const content = window.slice(0, cut);
-  const contentTokens = cut === fit.cutChars ? fit.cutTokens : estimateTokens(content);
+  const contentBytes = cut === fit.cutChars ? fit.cutBytes : Buffer.byteLength(content, "utf8");
   return {
     content,
     truncated: true,
     deliveredEnd: cut,
-    contentTokens,
-    remainingTokens: Math.max(0, fit.windowTokens - contentTokens),
+    contentBytes,
+    remainingBytes: Math.max(0, fit.windowBytes - contentBytes),
   };
 }
 
@@ -230,15 +220,15 @@ export function readSection(
   depth: number,
   contentOffset: number | undefined,
 ): { payload: ReadSectionPayload; notices: string[] } {
-  const budget = depth > 0 ? CONFIG.depthTokenBudget : CONFIG.sectionTokenBudget;
+  const budget = depth > 0 ? CONFIG.depthByteBudget : CONFIG.sectionByteBudget;
   const { full, pieces } = assemblePieces(node, depth, source, lineStarts);
 
   const notices: string[] = [];
   const atEnd = contentOffset !== undefined && contentOffset >= full.length;
   let content: string;
   let truncated: boolean;
-  let contentTokens = 0;
-  let remainingTokens = 0;
+  let contentBytes = 0;
+  let remainingBytes = 0;
   let nextContentOffset: number | null = null;
   let deliveredGlobalEnd = full.length;
 
@@ -251,8 +241,8 @@ export function readSection(
     const r = truncateAtBudget(full, contentOffset ?? 0, budget);
     content = r.content;
     truncated = r.truncated;
-    contentTokens = r.contentTokens;
-    remainingTokens = r.remainingTokens;
+    contentBytes = r.contentBytes;
+    remainingBytes = r.remainingBytes;
     deliveredGlobalEnd = (contentOffset ?? 0) + r.deliveredEnd;
     if (truncated) nextContentOffset = deliveredGlobalEnd;
   }
@@ -272,7 +262,7 @@ export function readSection(
       section_id: child.id,
       line: child.lineRange[0],
       title: child.title,
-      token_estimate: child.tokenEstimate,
+      size_bytes: child.sizeBytes,
       omitted,
     };
   });
@@ -293,11 +283,11 @@ export function readSection(
       section_path: sectionPath(node, index),
       depth_applied: depth,
       content,
-      content_tokens: contentTokens,
-      direct_tokens: node.meta.directTokenEstimate,
-      subtree_tokens: node.tokenEstimate,
+      content_bytes: contentBytes,
+      direct_bytes: node.meta.directBytes,
+      subtree_bytes: node.sizeBytes,
       truncated,
-      remaining_tokens: remainingTokens,
+      remaining_bytes: remainingBytes,
       next_content_offset: nextContentOffset,
       children: childrenWire,
       breadcrumb: {
@@ -326,19 +316,20 @@ export function readPreamble(
   const notices: string[] = [];
   let content = "";
   let truncated = false;
-  let contentTokens = 0;
-  let remainingTokens = 0;
+  let contentBytes = 0;
+  let remainingBytes = 0;
   let nextContentOffset: number | null = null;
   if (contentOffset !== undefined && contentOffset >= full.length) {
     notices.push("已到末尾，无剩余内容");
   } else {
-    const r = truncateAtBudget(full, contentOffset ?? 0, CONFIG.sectionTokenBudget);
+    const r = truncateAtBudget(full, contentOffset ?? 0, CONFIG.sectionByteBudget);
     content = r.content;
     truncated = r.truncated;
-    contentTokens = r.contentTokens;
-    remainingTokens = r.remainingTokens;
+    contentBytes = r.contentBytes;
+    remainingBytes = r.remainingBytes;
     if (truncated) nextContentOffset = (contentOffset ?? 0) + r.deliveredEnd;
   }
+  const fullBytes = Buffer.byteLength(full, "utf8");
   return {
     payload: {
       section_id: null,
@@ -346,14 +337,14 @@ export function readPreamble(
       section_path: null,
       depth_applied: 0,
       content,
-      content_tokens: contentTokens,
-      // 散行区无子节：双重量同值，恒等于该区域整体估算——与截断/续读窗口无关（2026-10-07
-      // 复审 P2-1：曾取 contentTokens+remainingTokens，那是"从 offset 起剩余窗口"的值，
-      // 续读页会随窗口缩水，与字段语义"全量估算"矛盾）。散行区已读入内存，一次编码成本可忽略
-      direct_tokens: estimateTokens(full),
-      subtree_tokens: estimateTokens(full),
+      content_bytes: contentBytes,
+      // 散行区无子节：双重量同值，恒等于该区域整体字节数——与截断/续读窗口无关（2026-10-07
+      // 复审 P2-1：曾取 content+remaining 的和，那是"从 offset 起剩余窗口"的值，
+      // 续读页会随窗口缩水，与字段语义"全量计量"矛盾）。散行区已读入内存，一次计量成本可忽略
+      direct_bytes: fullBytes,
+      subtree_bytes: fullBytes,
       truncated,
-      remaining_tokens: remainingTokens,
+      remaining_bytes: remainingBytes,
       next_content_offset: nextContentOffset,
       children: [],
       breadcrumb: { siblings_total: 0 },

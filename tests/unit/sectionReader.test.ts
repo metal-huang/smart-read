@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
 import { buildLineStarts, indexSections, sliceLines, type IndexedNode } from "../../src/pipeline/sectionIndexer.js";
 import { readSection, truncateAtBudget } from "../../src/pipeline/sectionReader.js";
-import { estimateTokens } from "../../src/tokenEstimator.js";
 import { CONFIG } from "../../src/config.js";
 
 const SOURCE = `# 根节
@@ -112,24 +111,24 @@ describe("E 组：同级邻位与兄弟规模无关（设计 §7.1）", () => {
     const { index, lineStarts } = setup(wide);
     const small = readSection(index.get("s-宽节--节7")!, index, wide, lineStarts, 0, undefined).payload;
     const body = JSON.stringify(small);
-    // 兄弟 299 个，但响应体只由"正文 + 常数级导航"决定
-    expect(estimateTokens(body)).toBeLessThan(200);
+    // 兄弟 299 个，但响应体只由"正文 + 常数级导航"决定（旧口径 200 折算 token ≈ 600 字节，E1 起字节同尺）
+    expect(Buffer.byteLength(body, "utf8")).toBeLessThan(600);
   });
 });
 
 describe("预算截断与续读闭环", () => {
-  // 单节 >3000 token：每段带独立编号避免 BPE 对重复文本的压缩，120 段远超预算
-  const para = "这是一段用于撑大篇幅的测试文本，包含足够多的中文常用字，以便触发单节 token 预算截断逻辑，编号";
+  // 单节 >6000 字节（sectionByteBudget）：每段带独立编号避免内容重复，120 段远超预算
+  const para = "这是一段用于撑大篇幅的测试文本，包含足够多的中文常用字，以便触发单节字节预算截断逻辑，编号";
   const giantSource = `# 巨型节\n\n${Array.from({ length: 120 }, (_, i) => `${para}${i}。`).join("\n\n")}\n`;
 
-  it("超过 sectionTokenBudget → truncated=true 且在段落边界收尾", () => {
+  it("超过 sectionByteBudget → truncated=true 且在段落边界收尾", () => {
     const { index, lineStarts } = setup(giantSource);
     const node = index.get("s-巨型节")!;
     const { payload } = readSection(node, index, giantSource, lineStarts, 0, undefined);
     expect(payload.truncated).toBe(true);
-    expect(payload.content_tokens).toBeLessThanOrEqual(CONFIG.sectionTokenBudget + 50); // 段落边界回退留余量
+    expect(payload.content_bytes).toBeLessThanOrEqual(CONFIG.sectionByteBudget + 150); // 段落边界回退留余量
     expect(payload.next_content_offset).not.toBeNull();
-    expect(payload.remaining_tokens).toBeGreaterThan(0);
+    expect(payload.remaining_bytes).toBeGreaterThan(0);
   });
 
   it("CRLF 文档：段间隔 \\r\\n\\r\\n 同样被识别，截断在段落边界收尾（2026-10-06 P0-3 修复）", () => {
@@ -207,36 +206,36 @@ describe("预算截断与续读闭环", () => {
   });
 });
 
-describe("token 账本自洽（设计 §3.2-4/5 比值法与减法）", () => {
-  const para = "这是一段用于撑大篇幅的测试文本，包含足够多的中文常用字，以便触发单节 token 预算截断逻辑，编号";
+describe("字节账本自洽（设计 §3.2-4/5 减法；E1 起字节精确计量，账本应恒等而非近似）", () => {
+  const para = "这是一段用于撑大篇幅的测试文本，包含足够多的中文常用字，以便触发单节字节预算截断逻辑，编号";
   const giantSource = `# 巨型节\n\n${Array.from({ length: 120 }, (_, i) => `${para}${i}。`).join("\n\n")}\n`;
 
-  it("每跳预算守约、remaining 单调递减至 0、各跳 token 之和与整节精确值偏差 <15%", () => {
+  it("每跳预算守约、remaining 单调递减至 0、各跳字节之和与整节精确值恒等", () => {
     const { index, lineStarts } = setup(giantSource);
     const node = index.get("s-巨型节")!;
     const expected = sliceLines(giantSource, lineStarts, node.lineRange[0], node.meta.directEndLine);
-    const exactTotal = estimateTokens(expected);
+    const exactTotal = Buffer.byteLength(expected, "utf8");
 
     let offset: number | undefined = undefined;
-    let deliveredTokens = 0;
+    let deliveredBytes = 0;
     let prevRemaining = Number.POSITIVE_INFINITY;
     let hops = 0;
     for (;;) {
       const { payload } = readSection(node, index, giantSource, lineStarts, 0, offset);
-      deliveredTokens += payload.content_tokens;
-      expect(payload.content_tokens).toBeLessThanOrEqual(CONFIG.sectionTokenBudget + 50);
-      expect(payload.remaining_tokens).toBeLessThan(prevRemaining);
-      prevRemaining = payload.remaining_tokens;
+      deliveredBytes += payload.content_bytes;
+      expect(payload.content_bytes).toBeLessThanOrEqual(CONFIG.sectionByteBudget + 150);
+      expect(payload.remaining_bytes).toBeLessThan(prevRemaining);
+      prevRemaining = payload.remaining_bytes;
       hops++;
       if (!payload.truncated) {
-        expect(payload.remaining_tokens).toBe(0);
+        expect(payload.remaining_bytes).toBe(0);
         break;
       }
       offset = payload.next_content_offset!;
       if (hops > 100) throw new Error("续读未收敛");
     }
-    // 每跳交付量精确、跳数由预算决定 ⇒ 账本合计应贴近整节精确 token
-    expect(Math.abs(deliveredTokens - exactTotal) / exactTotal).toBeLessThan(0.15);
+    // 字节计量无估算误差：拼接无丢无重（上方续读闭环测试已钉）⇒ 账本合计与整节精确字节恒等
+    expect(deliveredBytes).toBe(exactTotal);
     expect(hops).toBeGreaterThan(1);
   });
 });

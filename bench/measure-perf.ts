@@ -20,7 +20,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { estimateTokens } from "../src/tokenEstimator.js";
 import { handleOutline, handleSearch, handleSection } from "../src/router.js";
 import { Runtime } from "../src/runtime.js";
 import { CONFIG } from "../src/config.js";
@@ -43,11 +42,11 @@ const fileOf = (key: Key): string =>
 
 const TITLE = { structured: "三层结构化长文", giant: "单巨型节", prose: "无标题散文", wide: "扁平超宽" } as const;
 
-/** read_section 单跳预算，与生产配置同源 */
-const HOP_BUDGET_TOKENS = CONFIG.sectionTokenBudget;
+/** read_section 单跳预算，与生产配置同源（E1 起字节口径） */
+const HOP_BUDGET_BYTES = CONFIG.sectionByteBudget;
 
 interface OutlinePayload {
-  file_meta: { total_tokens_estimate: number };
+  file_meta: { size_bytes: number };
   structure: {
     total_sections: number;
     truncated: boolean;
@@ -63,7 +62,7 @@ interface SectionPayload {
   content: string;
   truncated: boolean;
   next_content_offset: number | null;
-  remaining_tokens: number;
+  remaining_bytes: number;
   breadcrumb: { parent?: string; prev?: string; next?: string; siblings_total: number };
 }
 
@@ -81,12 +80,11 @@ function num(id: string, value: number): number {
 }
 
 /**
- * 响应体精确 token：信封字段 `token_estimate` 自 A 组起走启发式估算（设计 §3.2-3），
- * 度量台要看"这份大纲到底多大"必须自己精确编码一遍——基准是离线指标，允许付全量编码成本。
+ * 响应体精确字节（E1 2026-10-08：全仓规模一把尺，Buffer.byteLength 精确可数、原折算估算退役）。
  * 大纲自裁定 20 起是 Markdown 目录行文本，体积类指标一律直接量这块文本（连同信封一起编码会虚高）。
  */
-const bodyTokens = (payload: unknown): number => estimateTokens(JSON.stringify(payload));
-const wireTokens = (wire: string): number => estimateTokens(wire);
+const bodyBytes = (payload: unknown): number => Buffer.byteLength(JSON.stringify(payload), "utf8");
+const wireBytes = (wire: string): number => Buffer.byteLength(wire, "utf8");
 
 async function timed<T>(fn: () => Promise<T>): Promise<[T, number]> {
   const t = Date.now();
@@ -113,7 +111,7 @@ async function pageOutline(rt: Runtime, path: string) {
     docVersion = envelope.doc_version;
     const structure = structureOf(envelope);
     entries.push(...outlineEntries(structure));
-    wire += wireTokens(outlineWire(structure));
+    wire += wireBytes(outlineWire(structure));
     form = structure.presentation.form;
     windows++;
     if (!structure.truncated) break;
@@ -138,37 +136,37 @@ async function measureOne(key: Key): Promise<void> {
     const cs = structureOf(cold);
     const [hot, hotMs] = await timed(() => handleOutline({ path }, rt));
     const hs = structureOf(hot);
-    const docTokens = (hot.payload as OutlinePayload).file_meta.total_tokens_estimate;
-    num("doc_tokens", docTokens);
+    const docBytes = (hot.payload as OutlinePayload).file_meta.size_bytes;
+    num("doc_bytes", docBytes);
     num("total_sections", cs.total_sections);
     metric(
       "outline 冷（服务启动后首次调用）",
       `${coldMs} ms`,
-      `全文 ${docTokens} token / ${cs.total_sections} 节，含编码器构建与 JIT 冷启动`,
+      `全文 ${docBytes} B / ${cs.total_sections} 节，含检索索引构建与 JIT 冷启动`,
     );
-    metric("outline 热（解析已缓存）", `${hotMs} ms`, "全文 token、呈现序列与响应体编码均不在请求路径上");
-    const firstBody = wireTokens(outlineWire(hs));
+    metric("outline 热（解析已缓存）", `${hotMs} ms`, "全文计量、呈现序列与响应体编码均不在请求路径上");
+    const firstBody = wireBytes(outlineWire(hs));
     num("outline_cold_ms", coldMs);
     num("outline_hot_ms", hotMs);
-    num("first_window_body_tokens", firstBody);
+    num("first_window_body_bytes", firstBody);
     // 裁定 22 的主闸量的就是这个：整次响应的 UTF-8 字节（含信封、评分、指南、名片原文）
     num("first_window_response_bytes", Buffer.byteLength(JSON.stringify(hot), "utf8"));
-    num("first_window_ratio_pct", +((firstBody / docTokens) * 100).toFixed(2));
+    num("first_window_ratio_pct", +((firstBody / docBytes) * 100).toFixed(2));
     metric(
-      "响应体 / 全文 token（首窗）",
-      `${((firstBody / docTokens) * 100).toFixed(1)}%`,
-      `${firstBody} vs ${docTokens}｜大纲载体精确编码｜AC-1 要求 <10%`,
+      "响应体 / 全文（首窗）",
+      `${((firstBody / docBytes) * 100).toFixed(1)}%`,
+      `${firstBody} vs ${docBytes}｜大纲载体精确字节｜AC-1 要求 <10%`,
     );
     const full = await pageOutline(rt, path);
-    num("full_outline_tokens", full.wire);
-    num("full_outline_ratio_pct", +((full.wire / docTokens) * 100).toFixed(2));
+    num("full_outline_bytes", full.wire);
+    num("full_outline_ratio_pct", +((full.wire / docBytes) * 100).toFixed(2));
     num("full_outline_windows", full.windows);
     num("full_outline_entries", full.entries.length);
     num("first_window_entries", outlineEntries(hs).length);
     metric(
-      "└ 完整大纲 / 全文 token",
-      `${((full.wire / docTokens) * 100).toFixed(1)}%`,
-      `${full.wire} token 分 ${full.windows} 窗交付（presentation=${full.form}）`,
+      "└ 完整大纲 / 全文",
+      `${((full.wire / docBytes) * 100).toFixed(1)}%`,
+      `${full.wire} B 分 ${full.windows} 窗交付（presentation=${full.form}）`,
     );
     metric(
       "└ 首窗条目数",
@@ -208,26 +206,26 @@ async function measureOne(key: Key): Promise<void> {
         rt,
       ),
     );
-    const hops = Math.ceil(p1.remaining_tokens / HOP_BUDGET_TOKENS) + 1;
-    num("giant_section_tokens", giantNode.token_estimate);
+    const hops = Math.ceil(p1.remaining_bytes / HOP_BUDGET_BYTES) + 1;
+    num("giant_section_bytes", giantNode.size_bytes);
     num("hop1_ms", h1Ms);
     num("hop2_ms", h2Ms);
     num("projected_full_read_seconds", +((h1Ms + h2Ms * (hops - 1)) / 1000).toFixed(1));
     metric(
       "该节规模",
-      `${giantNode.token_estimate} token`,
+      `${giantNode.size_bytes} B`,
       `${readFileSync(path, "utf8").length} 字符的文档，正文集中在单个二级节`,
     );
     metric(
       "首跳（冷，含编码冷启动）",
       `${h1Ms} ms`,
-      `交付 ${p1.content.length} 字符｜剩余 ${p1.remaining_tokens} token（密度估算值，A 组后不再编码剩余全文）`,
+      `交付 ${p1.content.length} 字符｜剩余 ${p1.remaining_bytes} B（精确字节，整窗一次计量）`,
     );
     metric("续读第二跳（热）", `${h2Ms} ms`, `交付 ${(h2.payload as SectionPayload).content.length} 字符`);
     metric(
       "读完该节推算总耗时",
       `${((h1Ms + h2Ms * (hops - 1)) / 1000).toFixed(0)} 秒`,
-      `约 ${hops} 跳 × ${HOP_BUDGET_TOKENS} token/跳（跳数按剩余估算推算，非精确）`,
+      `约 ${hops} 跳 × ${HOP_BUDGET_BYTES} B/跳（跳数按剩余精确字节推算）`,
     );
   }
 
@@ -235,32 +233,32 @@ async function measureOne(key: Key): Promise<void> {
     const [ov, ovMs] = await timed(() => handleOutline({ path }, rt));
     const os = structureOf(ov);
     const source = readFileSync(path, "utf8");
-    const docTokens = estimateTokens(source);
+    const docBytes = Buffer.byteLength(source, "utf8");
     const paraCount = source.split("\n\n").length;
     num("degraded_outline_cold_ms", ovMs);
-    num("doc_tokens", docTokens);
+    num("doc_bytes", docBytes);
     num("paragraph_count", paraCount);
     num("chunk_count", os.total_sections);
-    metric("outline 冷", `${ovMs} ms`, `${ov.structure_level}｜${docTokens} token 全文`);
+    metric("outline 冷", `${ovMs} ms`, `${ov.structure_level}｜${docBytes} B 全文`);
     metric(
       "降级 chunk 数",
       String(os.total_sections),
-      `${paraCount} 个自然段 ÷ 约 ${Math.round(paraCount / os.total_sections)} 段/组（预算 degradedChunkTokenBudget=${CONFIG.degradedChunkTokenBudget}；C2 前为一段一 chunk=${paraCount}）`,
+      `${paraCount} 个自然段 ÷ 约 ${Math.round(paraCount / os.total_sections)} 段/组（预算 degradedChunkByteBudget=${CONFIG.degradedChunkByteBudget}；C2 前为一段一 chunk=${paraCount}）`,
     );
-    const proseBody = wireTokens(outlineWire(os));
-    num("first_window_body_tokens", proseBody);
-    num("first_window_ratio_pct", +((proseBody / docTokens) * 100).toFixed(2));
+    const proseBody = wireBytes(outlineWire(os));
+    num("first_window_body_bytes", proseBody);
+    num("first_window_ratio_pct", +((proseBody / docBytes) * 100).toFixed(2));
     metric(
-      "响应体 / 全文 token（首窗）",
-      `${((proseBody / docTokens) * 100).toFixed(0)}%`,
-      `${proseBody} vs ${docTokens}｜大纲载体精确编码｜AC-1 要求 <10%`,
+      "响应体 / 全文（首窗）",
+      `${((proseBody / docBytes) * 100).toFixed(0)}%`,
+      `${proseBody} vs ${docBytes}｜大纲载体精确字节｜AC-1 要求 <10%`,
     );
     const full = await pageOutline(rt, path);
-    num("full_list_ratio_pct", +((full.wire / docTokens) * 100).toFixed(2));
+    num("full_list_ratio_pct", +((full.wire / docBytes) * 100).toFixed(2));
     num("full_list_windows", full.windows);
     metric(
-      "└ 完整列表 / 全文 token",
-      `${((full.wire / docTokens) * 100).toFixed(0)}%`,
+      "└ 完整列表 / 全文",
+      `${((full.wire / docBytes) * 100).toFixed(0)}%`,
       `${full.entries.length} 条分 ${full.windows} 窗（presentation=${full.form}）`,
     );
   }
@@ -274,12 +272,12 @@ async function measureOne(key: Key): Promise<void> {
       handleSection({ section_line: target.line_range[0], doc_version: ov.doc_version!, path }, rt),
     );
     const rp = rs.payload as SectionPayload;
-    const wideBody = bodyTokens(rs.payload);
-    num("single_section_body_tokens", wideBody);
+    const wideBody = bodyBytes(rs.payload);
+    num("single_section_body_bytes", wideBody);
     num("breadcrumb_fields", Object.keys(rp.breadcrumb).length);
     metric(
       "读单节响应体",
-      `${wideBody} token`,
+      `${wideBody} B`,
       `离线精确编码｜正文仅 ${rp.content.length} 字符｜同级 ${rp.breadcrumb.siblings_total} 节而 breadcrumb 只 ${Object.keys(rp.breadcrumb).length} 字段（E 组后恒定）`,
     );
     const full = await pageOutline(rt, path);

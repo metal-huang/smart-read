@@ -82,7 +82,8 @@ export interface Envelope {
    * 判定失败的唯一依据是它的有无，不再看档位值。
    */
   error?: string;
-  token_estimate: number;
+  /** 响应体序列化后的 UTF-8 字节数（E1：全仓规模一把尺——字节精确可数，token 估算已退役） */
+  size_bytes: number;
   payload: unknown;
   next_actions_hint?: string[];
   notices?: string[];
@@ -94,7 +95,8 @@ interface SectionNode {
   title: string;
   level: number;
   lineRange: [number, number];
-  tokenEstimate: number;
+  /** 本节直接内容的 UTF-8 字节数（E1：原 tokenEstimate 折算退役；子树口径由 build 自底向上求和） */
+  sizeBytes: number;
   /** 正文首行整句（裁定 21 追加行的取材，索引期不截断，截 40 字在渲染处） */
   preview: string;
   /** `preview` 那句在源文件里的行号：追加行末尾的 `{N}` 用它，与整节 lineRange 各管各的 */
@@ -115,11 +117,11 @@ export interface SectionMeta {
   /** 直接内容（不含子节）结束行，1-based inclusive */
   directEndLine: number;
   /**
-   * 本节自身直接内容（标题行至 directEndLine）的折算 token（2026-10-06 台账 P1-1）：
-   * `tokenEstimate` 是子树口径（含后代），本字段是"depth=0 一跳实际交付量"的同尺估算，
+   * 本节自身直接内容（标题行至 directEndLine）的 UTF-8 字节数（2026-10-06 台账 P1-1；E1 换字节口径）：
+   * `sizeBytes` 是子树口径（含后代），本字段是"depth=0 一跳实际交付量"的同尺计量，
    * 与 readSection 的 spans（sliceLines(lineRange[0], directEndLine)）同一把尺，不新造第三把尺。
    */
-  directTokenEstimate: number;
+  directBytes: number;
   isChunk?: boolean;
 }
 
@@ -138,7 +140,8 @@ export interface OutlineEntry {
   title: string;
   level: number;
   line_range: [number, number];
-  token_estimate: number;
+  /** 本节规模（UTF-8 字节，E1：原 token_estimate 折算 token 退役） */
+  size_bytes: number;
   /** 正文首行：开关关 / 有子节 / compact 瘦身时为空前哨；渲染时按字符上限截断 */
   summary_preview: string;
   /** `summary_preview` 那句自己的行号（裁定 21 补④：追加行末尾报它，不报整节范围） */
@@ -170,10 +173,10 @@ export interface RenderedOutline {
 
 /** 结构质量评分（设计 §5.4A，structureScorer 产出） */
 interface ScoreMetrics {
-  /** 标题数 / (总 token / 1000)，raw 值 */
+  /** 标题数 / (全文字节数 / 2000)，raw 值（E1：字节口径，2000 字节 ≈ 旧折算 1000 token 的最坏情形标定） */
   heading_density: number;
-  /** 全文 token / 段落数 */
-  avg_paragraph_tokens: number;
+  /** 全文字节数 / 段落数（E1：原 avg_paragraph_tokens） */
+  avg_paragraph_bytes: number;
   /** 相邻段落 bigram Jaccard 重叠率均值 */
   lexical_cohesion: number;
   /** top10 高频词的段间分布熵（归一） */
@@ -212,8 +215,8 @@ export interface ParsedDoc {
   /** 档位成因（裁定 32，原 `modeReason`）：只在档位非 `full` 时有值，是文档的静态属性、与本次调用成败无关 */
   structureLevelReason?: string;
   source: string;
-  /** 全文精确 token 数：解析时算一次进缓存，outline 直接取（设计 §3.2-2） */
-  totalTokens: number;
+  /** 全文 UTF-8 字节数（E1：原 totalTokens 折算退役）：解析时算一次进缓存，outline 与 compact 判定直接取 */
+  totalBytes: number;
   roots: IndexedNode[];
   /** M2：section_id → 节点索引 */
   index: Map<string, IndexedNode>;

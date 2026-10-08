@@ -3,7 +3,7 @@
  * 性能守卫（DESIGN M2.5 §8 H3）。与度量台分工：`bench:perf` 只看不判，本脚本只判不看。
  *
  * 三条纪律（§8 H3 + 门禁方案 G20/G25 同源）：
- * 1. **确定性指标锁死**：token 数、条目数、窗数、占比这类逐次全等的值按精确值/紧区间断言；
+ * 1. **确定性指标锁死**：字节数、条目数、窗数、占比这类逐次全等的值按精确值/紧区间断言；
  * 2. **耗时分两类检查项**：冷启动那类检查项取 3 次中位数再乘 1.3（同一指标跨日波动可达 2.5 倍，54–135ms，
  *    单次测量的 1.3 倍会把机器噪声判成回归）；稳态测试项判定线取 max(基线×1.5, 基线+噪声偏移)
  *    （比例地板 (c′)，依据见 HOT_NOISE_OFFSET_MS 注释）且信任 tinybench 的样本收敛，
@@ -37,9 +37,9 @@ type MetricId = string;
  * 重钉是必须的：留着 3000 的话，将来退回 2000ms 也算"通过"，守卫就成了装饰。
  */
 const TIME_BASELINE: Record<MetricId, number> = {
-  // 2026-09-26 批 B 重钉（226→310，实测中位 308/309/317）：裁定 4 的 search 索引随解析建（tags 与 search 共用），
-  // 冷启动多一次全文取词（1040 节语料 +82ms，profile 见 IMPL 批 B 篇 §5）——设计成本，非实现退化
-  "structured.outline_cold_ms": 310,
+  // 2026-10-08 E1 重钉（310→240，实测中位 236/240/243）：规模计量字节化（Buffer.byteLength）后
+  // 原折算估算的全文取词成本消失（旧 +82ms 那笔是 1.5 token/字折算热循环）——设计成本减记，非优化
+  "structured.outline_cold_ms": 240,
   "structured.outline_hot_ms": 1,
   "giant.hop1_ms": 2,
   "giant.hop2_ms": 1,
@@ -158,28 +158,32 @@ interface Check {
 
 /** 确定性守卫：宁可今天红，也不让回归悄悄溜过去 */
 const CHECKS: Check[] = [
-  // 结构化长文（1040 节 / 54 万 token）
+  // 结构化长文（1040 节 / 124 万字节）
   {
-    id: "structured.doc_tokens",
-    exact: 610_619,
-    why: "全文 token 变了说明语料或计量口径变了，其余比例类阈值同时失效。610619 是 2026-09-24 裁定 23 摘掉 BPE、改折算后的值（旧值 542482 是 cl100k 真数）",
+    id: "structured.doc_bytes",
+    exact: 1_239_972,
+    why: "全文字节数变了说明语料变了，其余比例类阈值同时失效。1239972 是 2026-10-08 E1 字节口径首钉（Buffer.byteLength 精确可数；旧口径 doc_tokens 610619 是折算估算，已随 E1 退役）",
   },
   { id: "structured.total_sections", exact: 1_040, why: "大纲节数由语料决定" },
   {
-    id: "structured.first_window_body_tokens",
-    max: 6_200,
-    why: "首窗必须是地图不是领土。2026-09-24 裁定 22 换双闸后重标：首窗装的已是**完整骨架**（240 条），水位 3460 折算 token 未动；2026-09-26 M4 裁定 4 大纲行追加 tags（top5/≤20字符）属设计变更重标：实测水位 5887",
+    id: "structured.first_window_body_bytes",
+    max: 16_000,
+    why: "首窗必须是地图不是领土。2026-09-26 M4 裁定 4 大纲行追加 tags 后水位 5887 折算 token；2026-10-08 E1 字节口径重标：大纲行尾注换字节数后实测水位 14519 B，钉 16000（+10% 余量；确定性指标无抖动）",
   },
   {
     id: "structured.first_window_response_bytes",
-    max: 17_000,
-    why: `裁定 22 的主闸口径就是它：整次响应的 UTF-8 字节（含信封、评分、指南、名片原文），硬顶 ${CONFIG.outlineWindowMaxBytes}。10513 是 2026-09-24 实测——"大目录一窗给完整份骨架"离主闸还有约 4 倍余量，这条按水位卡，不等硬顶；2026-09-26 M4 裁定 4 大纲行追加 tags 属设计变更重标：实测水位 15829，离硬顶仍有 2.5 倍余量`,
+    max: 18_000,
+    why: `裁定 22 的主闸口径就是它：整次响应的 UTF-8 字节（含信封、评分、指南、名片原文），硬顶 ${CONFIG.outlineWindowMaxBytes}。2026-10-08 E1 尾注换字节后实测水位 16289（尾注规模值位数变长所致），重钉 18000（+10.5% 余量），离硬顶仍有 2.5 倍余量`,
   },
-  { id: "structured.first_window_ratio_pct", max: 1.5, why: "AC-1 要求 <10%，现水位 0.6%，仍留 6 倍余量" },
+  {
+    id: "structured.first_window_ratio_pct",
+    max: 1.5,
+    why: "AC-1 要求 <10%；2026-10-08 E1 字节口径实测 1.17%，仍留 8 倍余量",
+  },
   {
     id: "structured.full_outline_ratio_pct",
     max: 5,
-    why: "完整大纲占全文比：C1 前 32.9% → 骨架折叠后 1.8% → 裁定 20 换载体后 1.0%（条数守卫已锁死，这条是成本面兜底）",
+    why: "完整大纲占全文比：C1 前 32.9% → 骨架折叠后 1.8% → 裁定 20 换载体后 1.0% → E1 字节口径 1.17%（条数守卫已锁死，这条是成本面兜底）",
   },
   {
     id: "structured.full_outline_windows",
@@ -194,21 +198,21 @@ const CHECKS: Check[] = [
   },
   // 巨型节：单节规模与不再编码剩余全文的账本
   {
-    id: "giant.giant_section_tokens",
-    exact: 852_400,
-    why: "该节规模——注意这是**大纲尾注的缩写值**（`852.4k`，裁定 20 待答①），不再是内部精确求和；大纲给得起缩写是因为它只做决策，真值在 section 响应里。852400 是 2026-09-24 裁定 23 改折算后的值（旧值 746600）",
+    id: "giant.giant_section_bytes",
+    exact: 1_725_500,
+    why: "该节规模——注意这是**大纲尾注的缩写值**（`1725.5k`，裁定 20 待答①），不再是内部精确求和；大纲给得起缩写是因为它只做决策，真值在 section 响应里。1725500 是 2026-10-08 E1 字节口径首钉（旧口径 giant_section_tokens 852400 是折算值）",
   },
   // 降级散文：分段粒度 + 列表成本
   { id: "prose.paragraph_count", exact: 600, why: "语料段数" },
   { id: "prose.chunk_count", max: 80, why: "C2 前为 600（一段一 chunk）；80 是能容忍的最低压缩比边界" },
-  { id: "prose.first_window_ratio_pct", max: 5, why: "降级首窗占比：现 2%" },
-  { id: "prose.full_list_ratio_pct", max: 20, why: "完整降级列表：C2 前 115%，现 11%" },
+  { id: "prose.first_window_ratio_pct", max: 5, why: "降级首窗占比：2026-10-08 E1 字节口径实测 1.28%" },
+  { id: "prose.full_list_ratio_pct", max: 20, why: "完整降级列表：C2 前 115%，E1 字节口径实测 1.28%" },
   { id: "prose.full_list_windows", max: 8, why: "列表窗数（C2 前 55；裁定 22 双闸下实测 1 窗，55 条 ≪ 2000 行）" },
   // 扁平超宽：E 组收敛的面包屑
   {
-    id: "wide.single_section_body_tokens",
-    max: 165,
-    why: "E 前 2461（299 条兄弟全枚举），E 后 91；2026-09-27 裁定 25 把手从 id 串换成 {line, upto, title} 对象后实测水位 140——设计变更带来的恒定上移；2026-10-06 P1 批 direct_tokens/subtree_tokens 双字段入 payload，水位 140→152，照裁定 25 先例重钉（150→165，新水位+13 余量；确定性指标无抖动）",
+    id: "wide.single_section_body_bytes",
+    max: 480,
+    why: "E 前 2461 折算 token（299 条兄弟全枚举），E 后 91；2026-09-27 裁定 25 把手从 id 串换成 {line, upto, title} 对象后实测水位 140 折算 token；2026-10-08 E1 字节口径重标：direct_bytes/subtree_bytes 双字段下实测水位 437 B，钉 480（+10% 余量；确定性指标无抖动）",
   },
   { id: "wide.breadcrumb_fields", max: 4, why: "面包屑字段数恒定，不随同级数增长" },
   { id: "wide.outline_entries", exact: 301, why: "同级节数" },

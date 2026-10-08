@@ -438,7 +438,7 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
     const searchRecords = records.filter((r) => r.tool === "smart_read_search");
     expect(searchRecords).toHaveLength(1); // 修复前回校路径记两条，第一条还带被丢弃信封的值
     expect(searchRecords[0].truncated).toBe(true);
-    expect(searchRecords[0].response_tokens).toBe(env.token_estimate);
+    expect(searchRecords[0].response_bytes).toBe(env.size_bytes);
 
     records.length = 0;
     const ov = await outline(client, OUTLINE_BIG);
@@ -501,7 +501,7 @@ describe("四路台账 P1 批（2026-10-06）：hint 直接内容口径 + 双重
 
   it("P1-1：hint 发射判定改直接内容口径——短直接内容+巨子树的属主节不再过发射 sfl", async () => {
     const { client } = await setup();
-    // 命中在容器节的短直接内容里：旧口径按子树（≈5.7k > 3000）过发射，跟 hint 走 sfl 会截头丢标题行
+    // 命中在容器节的短直接内容里：按子树规模（超一跳预算，E1 起字节口径）过发射，跟 hint 走 sfl 会截头丢标题行
     const shallow = await search(client, "容器词", { path: CONTAINER_DOC });
     const drillShallow = (shallow.next_actions_hint ?? []).find((h) => h.startsWith("smart_read_section("))!;
     expect(drillShallow).not.toContain("start_from_line");
@@ -512,24 +512,24 @@ describe("四路台账 P1 批（2026-10-06）：hint 直接内容口径 + 双重
     expect(drillDeep).toContain("start_from_line=35");
   });
 
-  it("P1-1：section 响应回带双重量——direct_tokens 自身直接内容、subtree_tokens 整棵子树", async () => {
+  it("P1-1：section 响应回带双重量——direct_bytes 自身直接内容、subtree_bytes 整棵子树", async () => {
     const { client } = await setup();
     const env = await section(client, CONTAINER_DOC, { section_line: 1 });
     const p = env.payload as {
-      direct_tokens: number;
-      subtree_tokens: number;
-      content_tokens: number;
+      direct_bytes: number;
+      subtree_bytes: number;
+      content_bytes: number;
       truncated: boolean;
     };
     // 纯容器分布：自身直接内容远低于一跳预算，整棵子树远超预算
-    expect(p.direct_tokens).toBeLessThan(100);
-    expect(p.subtree_tokens).toBeGreaterThan(CONFIG.sectionTokenBudget);
-    expect(p.subtree_tokens).toBeGreaterThan(p.direct_tokens);
-    // 叶子节：两重量相等；未截断整节交付时 content_tokens 与 direct_tokens 同尺同值
+    expect(p.direct_bytes).toBeLessThan(200);
+    expect(p.subtree_bytes).toBeGreaterThan(CONFIG.sectionByteBudget);
+    expect(p.subtree_bytes).toBeGreaterThan(p.direct_bytes);
+    // 叶子节：两重量相等；未截断整节交付时 content_bytes 与 direct_bytes 同尺同值
     const leaf = await section(client, SEARCH_DOC, { section_line: 13 }); // ## 附录
-    const lp = leaf.payload as { direct_tokens: number; subtree_tokens: number; content_tokens: number };
-    expect(lp.direct_tokens).toBe(lp.subtree_tokens);
-    expect(lp.content_tokens).toBe(lp.direct_tokens);
+    const lp = leaf.payload as { direct_bytes: number; subtree_bytes: number; content_bytes: number };
+    expect(lp.direct_bytes).toBe(lp.subtree_bytes);
+    expect(lp.content_bytes).toBe(lp.direct_bytes);
   });
 
   it("P2-9：context 被预算裁减时双通道——context_delivered 字段（机器可读）+ notices 人话", async () => {

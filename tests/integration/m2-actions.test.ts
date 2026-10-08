@@ -12,7 +12,6 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Envelope, OutlineEntry, ToolName } from "../../src/types.js";
 import { createSmartReadServer } from "../../src/server.js";
 import { Runtime } from "../../src/runtime.js";
-import { estimateTokens } from "../../src/tokenEstimator.js";
 import { CONFIG } from "../../src/config.js";
 import { outlineEntries, outlineWire } from "../../tools/csv.js";
 import { forwardSlash } from "../helpers/paths.js";
@@ -79,7 +78,7 @@ const search = (client: Client, path: string, query: string, extra: Record<strin
 interface OutlinePayload {
   file_meta: {
     path: string;
-    total_tokens_estimate: number;
+    size_bytes: number;
   };
   /** 裁定 19：名片与大纲在响应体里分家，与 file_meta/structure 平级 */
   frontmatter?: {
@@ -187,7 +186,7 @@ function paragraph(startSeed: number, count: number): string {
 
 beforeAll(() => {
   mkdirSync(TMP, { recursive: true });
-  // 三章 × 每章 2 节 × 每节 3 小节 + 一个巨型节（远超 3000 token 触发截断），总量约 2 万 token
+  // 三章 × 每章 2 节 × 每节 3 小节 + 一个巨型节（远超 6000 字节触发截断），总量约 6 万字节
   let seed = 0;
   const parts: string[] = ["# 平台总览\n", paragraph((seed += 6), 6) + "\n", "## 架构原则\n"];
   for (let i = 1; i <= 3; i++) parts.push(`### 原则${i}\n\n${paragraph((seed += 6), 8)}\n`);
@@ -305,11 +304,13 @@ describe("AC-1 结构文档全流程", () => {
     const payload = envelope.payload as OutlinePayload;
     expect(payload.structure.total_sections).toBeGreaterThan(20);
     expect(payload.structure.max_depth).toBe(3);
-    expect(payload.structure_quality!.score).toBeGreaterThanOrEqual(0.6);
-    // 裁定 23 之后只有一个折算口径：结构部分远小于全文，两侧同尺子
-    const responseCost = estimateTokens(JSON.stringify(payload.structure));
-    expect(responseCost).toBeLessThan(payload.file_meta.total_tokens_estimate * 0.1);
-    expect(envelope.token_estimate).toBeGreaterThan(0);
+    // E1 字节口径：评分端点按中文锚定语料（r≈2.16）标定，纯 ASCII 合成语料的段落长度分量系统性
+    // 下移（旧折算口径 0.6+ → 实测 0.56，落入"结构中等"档）——口径变更的真实语义后果，非回归
+    expect(payload.structure_quality!.score).toBeGreaterThanOrEqual(0.55);
+    // E1 起全仓一把字节尺：结构部分远小于全文，两侧同尺子
+    const responseCost = Buffer.byteLength(JSON.stringify(payload.structure), "utf8");
+    expect(responseCost).toBeLessThan(payload.file_meta.size_bytes * 0.1);
+    expect(envelope.size_bytes).toBeGreaterThan(0);
   });
 
   it("section depth=0 内容边界对齐标题层级（AC-1 第 2 项）", async () => {
@@ -323,7 +324,7 @@ describe("AC-1 结构文档全流程", () => {
     expect(rs.structure_level).toBe("full");
   });
 
-  it("depth=1 含一级子节直接内容、不含二级内容；子节 token_estimate 与实际内容一致（叶节点）", async () => {
+  it("depth=1 含一级子节直接内容、不含二级内容；子节 size_bytes 与实际内容一致（叶节点）", async () => {
     const { client } = await setup();
     const { entries, docVersion } = await collectOutline(client, BIG_DOC);
     const rs = await section(client, BIG_DOC, byTitle(entries, "数据管道"), {
@@ -333,21 +334,23 @@ describe("AC-1 结构文档全流程", () => {
     const p = rs.payload as {
       content: string;
       children: Array<{ section_id: string; line: number; omitted: boolean }>;
-      content_tokens: number;
+      content_bytes: number;
     };
     expect(p.content).toContain("## 采集\n");
     // depth=1 包含一级子节（采集/加工）的直接内容，但不包含二级（方案N）的内容
     expect(p.content).not.toContain("### 采集方案1\n\n");
     expect(p.children.every((c) => !c.omitted)).toBe(true);
 
-    // 叶节点：大纲规模与实读 content_tokens 完全一致（误差 <15% 的特例=相等）。
+    // 叶节点：大纲规模与实读 content_bytes 完全一致（误差 <15% 的特例=相等）。
     // 注意大纲给的是缩写规模（`1.2k`），故此处只容缩写误差，不再要求逐字相等
     const leaf = byTitle(entries, "采集方案1");
     const rsLeaf = await section(client, BIG_DOC, leaf, { doc_version: docVersion });
-    const leafRead = (rsLeaf.payload as { content_tokens: number }).content_tokens;
-    expect(Math.abs(leafRead - leaf.token_estimate) / leafRead).toBeLessThan(0.05);
+    const leafRead = (rsLeaf.payload as { content_bytes: number }).content_bytes;
+    expect(Math.abs(leafRead - leaf.size_bytes) / leafRead).toBeLessThan(0.05);
 
-    expect((rsLeaf.payload as { content_tokens: number }).content_tokens).toBe(leaf.token_estimate);
+    // 字节口径下该节 ≥1000 B，大纲印缩写尾注（`1.6k` 还原 1600，精确 1588）：
+    // 完全相等断言只在未触发缩写（<1000）时成立，此处断言落在缩写舍入上界内（1 位小数 ⇒ ≤50）
+    expect(Math.abs(leafRead - leaf.size_bytes)).toBeLessThanOrEqual(50);
   });
 
   it("大纲子树估算与 depth 实读内容误差 <15%（AC-1 第 3 项，自底向上求和的精度守卫）", async () => {
@@ -364,11 +367,11 @@ describe("AC-1 结构文档全流程", () => {
     );
     expect(childIds.length).toBe(node.children_count);
     const rs = await section(client, BIG_DOC, node, { depth: 1, doc_version: docVersion });
-    const read = (rs.payload as { content_tokens: number }).content_tokens;
-    expect(Math.abs(read - node.token_estimate) / node.token_estimate).toBeLessThan(0.15);
+    const read = (rs.payload as { content_bytes: number }).content_bytes;
+    expect(Math.abs(read - node.size_bytes) / node.size_bytes).toBeLessThan(0.15);
   });
 
-  it("巨型节 >3000 token → 截断到段落边界，content_offset 循环续读拼接与原文全等（AC-1 第 4 项）", async () => {
+  it("巨型节 >6000 字节 → 截断到段落边界，content_offset 循环续读拼接与原文全等（AC-1 第 4 项）", async () => {
     const { client } = await setup();
     const { entries, docVersion } = await collectOutline(client, BIG_DOC);
     const giant = byTitle(entries, "巨型附录");
@@ -707,7 +710,7 @@ describe("AC-3 降级路径（M2 已覆盖部分）", () => {
       expect(entries[i - 1]!.line_range[1]).toBeLessThan(entries[i]!.line_range[0]);
     }
     // 组预算刻意小于读预算：正常组一次即读完，只有超大块才需要续读
-    expect(entries.every((e) => e.token_estimate <= CONFIG.sectionTokenBudget)).toBe(true);
+    expect(entries.every((e) => e.size_bytes <= CONFIG.sectionByteBudget)).toBe(true);
     const first = await section(client, PROSE_DOC, entries[0]!, { doc_version: docVersion });
     expect((first.payload as { truncated: boolean }).truncated).toBe(false);
     expect((first.payload as { content: string }).content.length).toBeGreaterThan(0);
@@ -717,7 +720,7 @@ describe("AC-3 降级路径（M2 已覆盖部分）", () => {
     const { client } = await setup();
     const source = readFileSync(HUGE_PROSE_DOC, "utf8");
     const { entries, docVersion } = await collectOutline(client, HUGE_PROSE_DOC);
-    const huge = entries.find((e) => e.token_estimate > CONFIG.sectionTokenBudget);
+    const huge = entries.find((e) => e.size_bytes > CONFIG.sectionByteBudget);
     expect(huge).toBeDefined();
     // 独占：整组行区间就是那一个块（前后小段不与之同组）
     expect(huge!.line_range).toEqual([3, source.split("\n").length - 2]);

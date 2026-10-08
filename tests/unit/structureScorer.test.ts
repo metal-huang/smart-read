@@ -4,15 +4,14 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
 import { scoreStructure } from "../../src/pipeline/structureScorer.js";
-import { estimateTokens } from "../../src/tokenEstimator.js";
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
 const read = (name: string) => readFileSync(`${FIXTURES}${name}`, "utf8");
 
-/** 全文 token 由调用方算好传入（评分器自身不编码，反模式 10） */
+/** 全文字节数由调用方算好传入（评分器自身不编码，反模式 10） */
 const scoreOf = (text: string) => {
   const parse = parseStructure(text);
-  return scoreStructure(parse, estimateTokens(text));
+  return scoreStructure(parse, Buffer.byteLength(text, "utf8"));
 };
 
 describe("分档", () => {
@@ -31,7 +30,7 @@ describe("分档", () => {
   it("四指标均在合理数值范围", () => {
     const { metrics } = scoreOf(read("structured-3-levels.md"));
     expect(metrics.heading_density).toBeGreaterThan(0);
-    expect(metrics.avg_paragraph_tokens).toBeGreaterThan(0);
+    expect(metrics.avg_paragraph_bytes).toBeGreaterThan(0);
     expect(metrics.lexical_cohesion).toBeGreaterThanOrEqual(0);
     expect(metrics.lexical_cohesion).toBeLessThanOrEqual(1);
     expect(metrics.top_term_dispersion).toBeGreaterThanOrEqual(0);

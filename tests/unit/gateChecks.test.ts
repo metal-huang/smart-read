@@ -64,7 +64,7 @@ describe("guardedSrcModules（性能守卫触发名单反推）", () => {
     for (const rel of [
       "config.ts",
       "types.ts",
-      "tokenEstimator.ts",
+      "pipeline/sectionReader.ts",
       "router.ts",
       "pipeline/structureParser.ts",
       "search/bm25.ts",
@@ -83,7 +83,7 @@ describe("guardedSrcModules（性能守卫触发名单反推）", () => {
 describe("isGuardTrigger（确定性检查项触发判定）", () => {
   const set = guardedSrcModules(ROOT);
   it("闭包内 src 模块触发，闭包外不触发", () => {
-    expect(isGuardTrigger("src/tokenEstimator.ts", set)).toBe(true);
+    expect(isGuardTrigger("src/pipeline/sectionReader.ts", set)).toBe(true);
     expect(isGuardTrigger("src/index.ts", set)).toBe(false);
   });
   it("bench/ 与 tools/ 直接触发（P2-3①：度量台经 tools/csv 读语料）", () => {
