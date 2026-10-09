@@ -35,8 +35,8 @@ export interface HitFormatOptions {
   /** 每行原文的码位上限，超出加 `…` */
   lineChars: number;
   /**
-   * 查询词集（切词去重后的主层词表）：命中行超长时以任一词的最早出现为中心取窗。
-   * 词在行内无字面出现（fuzzy 扩展词不在本行等）时退回行首截；上下文行不聚焦。
+   * 本层实际命中的词集（runSearch 回带：主层=切词去重，兜底层=fuzzy 扩展词）：
+   * 命中行超长时以任一词的最早出现为中心取窗。词在行内无字面出现时退回行首截；上下文行不聚焦。
    */
   terms: readonly string[];
 }
@@ -73,10 +73,11 @@ function lineText(s: FormatState, n: number): string {
 }
 
 /**
- * 命中行的取窗（2026-10-10 真实反馈，方向 (a)）：行内定位任一查询词的最早出现位置
- * （码位对齐——查询词本就产自同一文本的切词，字面子串必然落在码位边界），以它为中心
+ * 命中行的取窗（2026-10-10 真实反馈，方向 (a)）：行内定位任一命中词的最早出现位置
+ * （码位对齐——词本就产自同一文本的切词，字面子串必然落在码位边界），以它为中心
  * 前后均分 `lineChars` 取窗；起点被截补前导 `…`、终点被截补尾随 `…`，命中点保证可见。
- * 行内找不到任何词、或行不超限时退回旧行为（行首截）。
+ * 词集来自 runSearch 回带的 terms（主层=切词、兜底层=fuzzy 扩展词，行内命中的就是它们），
+ * 字面找不到、或行不超限时退回旧行为（行首截）作理论兜底。
  */
 function hitLineText(s: FormatState, n: number): string {
   const raw = sliceLines(s.index.source, s.index.lineStarts, n, n);

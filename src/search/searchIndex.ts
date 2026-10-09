@@ -169,13 +169,16 @@ function collectHits(index: SearchIndex, terms: readonly string[], layer: "bm25"
  * 对一份已解析文档跑一次搜索。BM25 层有命中即返回；全文档零命中才走 fuzzy 兜底——
  * 两层绝不混合（裁定 3），`method` 让 Agent 自己判断信不信。query 切不出任何词
  * （纯标点/空白）或 fuzzy 也扩展不出词时返回空数组，由调用方走"空命中 + 建议"路径。
+ * 回带 `terms` = 本层实际使用的词集（主层=切词去重，兜底层=扩展后词表）：
+ * 命中行聚焦取窗的定位词源（2026-10-10）——兜底层命中的行含的是扩展词而非原始查询词，
+ * 聚焦必须拿扩展词去行内 indexOf 才找得到命中点。
  */
-export function runSearch(index: SearchIndex, query: string): SearchHit[] {
+export function runSearch(index: SearchIndex, query: string): { hits: SearchHit[]; terms: string[] } {
   const queryTerms = [...new Set(tokenize(query))];
-  if (queryTerms.length === 0) return [];
+  if (queryTerms.length === 0) return { hits: [], terms: [] };
   const hits = collectHits(index, queryTerms, "bm25");
-  if (hits.length > 0) return hits;
+  if (hits.length > 0) return { hits, terms: queryTerms };
   const expanded = [...new Set(queryTerms.flatMap((t) => fuzzyExpand(t, index.vocab)))];
-  if (expanded.length === 0) return [];
-  return collectHits(index, expanded, "fuzzy");
+  if (expanded.length === 0) return { hits: [], terms: [] };
+  return { hits: collectHits(index, expanded, "fuzzy"), terms: expanded };
 }

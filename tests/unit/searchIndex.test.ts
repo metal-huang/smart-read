@@ -27,7 +27,7 @@ const buildIndex = (text: string) => {
 
 const idx = buildIndex(DOC);
 const owner = (n: number) => idx.lineOwner.get(n)!;
-const search = (query: string, text = DOC) => runSearch(buildIndex(text), query);
+const search = (query: string, text = DOC) => runSearch(buildIndex(text), query).hits;
 
 describe("行归属（一行的属主是包含它的最深的节）", () => {
   it("子节行归子节——尾部内容到下个标题前都归该子节（Markdown 无显式闭合）", () => {
@@ -126,6 +126,14 @@ describe("fuzzy 兜底（裁定 3：BM25 零命中才触发，两层不混合）
     expect(hits.some((h) => h.method === "fuzzy")).toBe(false);
   });
 
+  it("terms 回带本层实际词集（命中行聚焦的定位词源）：主层=切词去重，兜底层=扩展词", () => {
+    // 兜底层命中的行含的是扩展词而非原始查询词——聚焦必须拿扩展词去行内定位才找得到命中点
+    const main = runSearch(buildIndex(DOC), "install install");
+    expect(main.terms).toEqual(["install"]);
+    const fuzzy = runSearch(buildIndex(DOC), "instal");
+    expect(fuzzy.terms).toEqual(["install"]); // 编辑距离 1 扩展出正文真词
+  });
+
   it("fuzzy 也扩展不出词时返回空（由调用方走空命中建议路径）", () => {
     expect(search("zzzzzz")).toEqual([]);
   });
@@ -147,13 +155,13 @@ describe("退化输入", () => {
     const prose = "第一段 install 在这里。\n\n第二段继续 install。";
     const idx2 = buildIndex(prose);
     expect(idx2.anchorable.size).toBe(0);
-    const hits = runSearch(idx2, "install");
+    const hits = runSearch(idx2, "install").hits;
     expect(hits.length).toBeGreaterThan(0);
     expect(hits[0]?.docId).toMatch(/^chunk-/);
   });
 
   it("空文档不抛错、零命中", () => {
-    expect(runSearch(buildIndex(""), "anything")).toEqual([]);
+    expect(runSearch(buildIndex(""), "anything").hits).toEqual([]);
   });
 });
 

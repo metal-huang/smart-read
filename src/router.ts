@@ -1168,7 +1168,8 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
   if (!loaded.ok) return loaded.envelope;
   const { docVersion, parsed: p, cacheHit, parseMs } = loaded;
 
-  const hits = runSearch(p.search, args.query);
+  // terms 取本层实际命中的词集（主层=切词，兜底层=扩展词）：命中行长行窗口聚焦的定位词源
+  const { hits, terms } = runSearch(p.search, args.query);
   // 裁定 1：固定上限不翻页——limit 只能把闸往下调，超出按 searchMaxHits 计
   const maxHits = Math.min(args.limit ?? CONFIG.searchMaxHits, CONFIG.searchMaxHits);
   // context 同款钳制（2026-09-26 审查返修）：无上限时巨型 context 会把交付单元撑过 40 KB 整响应闸
@@ -1179,8 +1180,7 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
       maxBytes,
       context,
       lineChars: CONFIG.searchHitLineChars,
-      // 命中行长行窗口聚焦的定位词集（2026-10-10 真实反馈）：主层切词去重后的词表
-      terms: [...new Set(tokenize(args.query))],
+      terms,
     });
 
   const build = (formatted: FormattedHits): { input: EnvelopeInput; envelope: Envelope } => {
