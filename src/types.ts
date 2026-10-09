@@ -147,7 +147,8 @@ export interface OutlineEntry {
   /** `summary_preview` 那句自己的行号（裁定 21 补④：追加行末尾报它，不报整节范围） */
   preview_line: number;
   children_count: number;
-  /** 本节高频词 tags（批 B 裁定 4）：top 5、每个 ≤20 码位、按词频降序；渲染在尾注后 `[a, b]` */
+  /** 本节 tags（DESIGN 20261009 裁定 T1/T6）：正文里超出标题的补充线索词——标题词已全额扣除、
+   *  扣完为空则空数组；top 5、每个 ≤20 码位、按词频降序；渲染在尾注后 `[a, b]` */
   tags: string[];
 }
 

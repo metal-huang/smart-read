@@ -14,6 +14,7 @@
 import { tokenize, tokenizeForIndex } from "./tokenizer.js";
 import { bm25Score, fuzzyExpand } from "./bm25.js";
 import { sliceLines } from "../pipeline/sectionIndexer.js";
+import { createIcuTokenizer, type WordTokenizer } from "./wordTokenizer.js";
 import type { IndexedNode } from "../types.js";
 
 /** 首标题之前那些行的建档桶 id（无对应 section，格式化时没有锚点） */
@@ -26,6 +27,8 @@ export interface SearchSectionDoc {
   lines: number[];
   /** 词频表（本桶全部行的索引侧 token 计数） */
   tf: Map<string, number>;
+  /** 按词切的词频表（大纲 tags 的候选源，DESIGN 20261009 裁定 T1；搜索打分不读它） */
+  wordTf: Map<string, number>;
 }
 
 export interface SearchIndex {
@@ -34,6 +37,8 @@ export interface SearchIndex {
   lineOwner: Map<number, string>;
   /** 词 → 出现在几个桶里（BM25 的 df；大纲 tags 的功能词过滤同用这份统计——裁定 4"共用索引"） */
   docFreq: Map<string, number>;
+  /** wordTf 词表自己的 df（tags 候选的 df 比率过滤，裁定 T5 读这份，与 bigram docFreq 分开记） */
+  wordDocFreq: Map<string, number>;
   /** 全文词表（fuzzy 扩展的候选池） */
   vocab: Set<string>;
   /** 可印锚点的节（结构化模式的真标题节；chunk 与 PREAMBLE 不在内）：id → 节点 */
@@ -64,20 +69,31 @@ function ownedLines(node: IndexedNode): number[] {
   return lines;
 }
 
-export function buildSearchIndex(roots: IndexedNode[], source: string, lineStarts: number[]): SearchIndex {
+export function buildSearchIndex(
+  roots: IndexedNode[],
+  source: string,
+  lineStarts: number[],
+  /** 词级切词策略（大纲 tags 用，裁定 T2）。缺省 = 内置 ICU；入口按配置解析后传实例 */
+  tokenizer: WordTokenizer = createIcuTokenizer(),
+): SearchIndex {
   const docs: SearchSectionDoc[] = [];
   const lineOwner = new Map<number, string>();
   const anchorable = new Map<string, IndexedNode>();
 
   const addDoc = (id: string, lines: number[]): void => {
     const tf = new Map<string, number>();
+    const wordTf = new Map<string, number>();
     for (const n of lines) {
       lineOwner.set(n, id);
-      for (const t of indexTokens(sliceLines(source, lineStarts, n, n))) {
+      const text = sliceLines(source, lineStarts, n, n);
+      for (const t of indexTokens(text)) {
         tf.set(t, (tf.get(t) ?? 0) + 1);
       }
+      for (const w of tokenizer.words(text)) {
+        wordTf.set(w, (wordTf.get(w) ?? 0) + 1);
+      }
     }
-    docs.push({ id, lines, tf });
+    docs.push({ id, lines, tf, wordTf });
   };
 
   // 首标题前的散行（无标题文档 = 全文都在这）：可搜索，无锚点
@@ -96,14 +112,18 @@ export function buildSearchIndex(roots: IndexedNode[], source: string, lineStart
   walk(roots);
 
   const docFreq = new Map<string, number>();
+  const wordDocFreq = new Map<string, number>();
   const vocab = new Set<string>();
   for (const doc of docs) {
     for (const t of doc.tf.keys()) {
       vocab.add(t);
       docFreq.set(t, (docFreq.get(t) ?? 0) + 1);
     }
+    for (const w of doc.wordTf.keys()) {
+      wordDocFreq.set(w, (wordDocFreq.get(w) ?? 0) + 1);
+    }
   }
-  return { docs, lineOwner, docFreq, vocab, anchorable, source, lineStarts };
+  return { docs, lineOwner, docFreq, wordDocFreq, vocab, anchorable, source, lineStarts };
 }
 
 export interface SearchHit {

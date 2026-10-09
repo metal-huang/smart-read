@@ -125,7 +125,7 @@ export const CONFIG = {
    * 1000 码位对"关键词或问题"已极宽限。
    */
   searchQueryMaxChars: 1_000,
-  /** 大纲 tags（批 B 裁定 4）：每节最多这么多个高频词 */
+  /** 大纲 tags（批 B 裁定 4）：每节最多这么多个候选词 */
   searchTagsMax: 5,
   /** 大纲 tags（批 B 裁定 4）：单个词的码位上限，超出直接截断 */
   searchTagChars: 20,

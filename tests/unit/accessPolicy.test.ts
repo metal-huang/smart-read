@@ -120,16 +120,22 @@ describe("失效方向：安全项 fail-closed，便利项回退", () => {
     expect(p.checkPath("/anything.md")).toContain("无法解读");
   });
 
-  it("便利字段解读正确：telemetry / outlineFirstLineEnabled / outlineFirstLineChars", () => {
+  it("便利字段解读正确：telemetry / outlineFirstLineEnabled / outlineFirstLineChars / tagTokenizer", () => {
     const p = new AccessPolicy(
       CONF(
         "convenience",
-        JSON.stringify({ telemetry: { enabled: true }, outlineFirstLineEnabled: true, outlineFirstLineChars: 60 }),
+        JSON.stringify({
+          telemetry: { enabled: true },
+          outlineFirstLineEnabled: true,
+          outlineFirstLineChars: 60,
+          tagTokenizer: "jieba",
+        }),
       ),
     );
     expect(p.convenience.telemetryEnabled).toBe(true);
     expect(p.convenience.outlineFirstLineEnabled).toBe(true);
     expect(p.convenience.outlineFirstLineChars).toBe(60);
+    expect(p.convenience.tagTokenizer).toBe("jieba");
     expect(p.warnings).toEqual([]); // 形态全对 ⇒ 无提醒
   });
 
@@ -138,6 +144,7 @@ describe("失效方向：安全项 fail-closed，便利项回退", () => {
     expect(p.convenience.telemetryEnabled).toBe(false);
     expect(p.convenience.outlineFirstLineEnabled).toBe(CONFIG.outlineFirstLineEnabled);
     expect(p.convenience.outlineFirstLineChars).toBe(CONFIG.outlineFirstLineChars);
+    expect(p.convenience.tagTokenizer).toBe("icu");
     expect(p.warnings).toEqual([]); // 没写不是写错，不点名
   });
 
@@ -151,11 +158,14 @@ describe("失效方向：安全项 fail-closed，便利项回退", () => {
     ["outlineFirstLineChars 是负数", '{"outlineFirstLineChars": -5}'],
     ["outlineFirstLineChars 是小数", '{"outlineFirstLineChars": 1.5}'],
     ["outlineFirstLineChars 是 string", '{"outlineFirstLineChars": "60"}'],
+    ["tagTokenizer 是 boolean", '{"tagTokenizer": true}'],
+    ["tagTokenizer 是未知取值", '{"tagTokenizer": "viterbi"}'],
   ])("便利字段类型错 ⇒ 回退默认且记提醒（不再全程无声，2026-10-06 §三-7）：%s", (_label, body) => {
     const p = new AccessPolicy(CONF(`bad-conv-${Math.random().toString(36).slice(2, 8)}`, body));
     expect(p.convenience.telemetryEnabled).toBe(false);
     expect(p.convenience.outlineFirstLineEnabled).toBe(CONFIG.outlineFirstLineEnabled);
     expect(p.convenience.outlineFirstLineChars).toBe(CONFIG.outlineFirstLineChars);
+    expect(p.convenience.tagTokenizer).toBe("icu");
     // 回退默认 ≠ 无声：warnings 必须点名是哪个字段、收到什么
     expect(p.warnings.length).toBeGreaterThanOrEqual(1);
     expect(p.warnings[0]).toContain("已回退默认");

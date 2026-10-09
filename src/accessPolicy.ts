@@ -43,6 +43,9 @@ function isWithin(dir: string, target: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
+/** 配置文件里 tagTokenizer 的合法取值（DESIGN 20261009 裁定 T3） */
+export type TagTokenizerChoice = "icu" | "jieba" | "auto";
+
 export class AccessPolicy {
   /** null = 未设白名单（全放行） */
   private allowedDirs: string[] | null = null;
@@ -51,7 +54,12 @@ export class AccessPolicy {
   private configError: string | undefined;
   readonly configPath: string;
   /** 便利字段解读结果（回退默认，不牵连读取） */
-  readonly convenience: { telemetryEnabled: boolean; outlineFirstLineEnabled: boolean; outlineFirstLineChars: number };
+  readonly convenience: {
+    telemetryEnabled: boolean;
+    outlineFirstLineEnabled: boolean;
+    outlineFirstLineChars: number;
+    tagTokenizer: TagTokenizerChoice;
+  };
   /** 便利字段形态提醒（2026-10-06 §三-7）：回退默认不再无声，服务入口启动时逐条 stderr 点名 */
   readonly warnings: string[] = [];
 
@@ -61,6 +69,7 @@ export class AccessPolicy {
       telemetryEnabled: false,
       outlineFirstLineEnabled: CONFIG.outlineFirstLineEnabled,
       outlineFirstLineChars: CONFIG.outlineFirstLineChars,
+      tagTokenizer: "icu",
     };
     this.load();
   }
@@ -155,6 +164,12 @@ export class AccessPolicy {
       const v = obj.outlineFirstLineChars;
       if (typeof v === "number" && Number.isInteger(v) && v >= 1) this.convenience.outlineFirstLineChars = v;
       else this.warnings.push(`outlineFirstLineChars 必须是正整数（收到 ${JSON.stringify(v)}），已回退默认`);
+    }
+    if ("tagTokenizer" in obj) {
+      const v = obj.tagTokenizer;
+      if (v === "icu" || v === "jieba" || v === "auto") this.convenience.tagTokenizer = v;
+      else
+        this.warnings.push(`tagTokenizer 必须是 "icu"/"jieba"/"auto"（收到 ${JSON.stringify(v)}），已回退默认（icu）`);
     }
   }
 }

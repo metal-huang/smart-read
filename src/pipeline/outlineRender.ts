@@ -88,7 +88,7 @@ function flatten(roots: IndexedNode[], keepLevels: number | null, tags: Readonly
  * @param present.firstLineChars 首行截断长度（必传，2026-10-06 缺陷 1 修复）：compact 满配成本判据
  *   与渲染截断都用它——曾是带 CONFIG 兜底的默认参数，"漏传"与"故意用默认"不可分辨，
  *   建缓存支因此静默回退 40 长达十天（同一 bug 的第二次断链）
- * @param tagsBySection 批 B 裁定 4 的高频词 tags（节 id → 词表）；缺省 = 无 tags（测试与旧调用点两态）
+ * @param tagsBySection tags（节 id → 词表，DESIGN 20261009 裁定 T1）；缺省 = 无 tags（测试与旧调用点两态）
  */
 export function renderOutline(
   roots: IndexedNode[],
@@ -180,8 +180,9 @@ export function stripTruncMark(raw: string): string {
 }
 
 /**
- * 大纲行的对外载体（裁定 20）：`标题原文 {起-止 子节数 规模}`，批 B 裁定 4 起尾注后再跟
- * 高频词 tags `[npm, install, 配置]`（该节主题线索，top 5 / 每个 ≤20 码位 / 按词频降序）。
+ * 大纲行的对外载体（裁定 20）：`标题原文 {起-止 子节数 规模}`，尾注后再跟补充线索词 tags
+ * `[npm, install, 配置]`（正文里超出标题的词，top 5 / 每个 ≤20 码位 / 按词频降序；
+ * 数据源与语义见 DESIGN 20261009 tags切词策略可插拔）。
  * **井号来自原文**——D1 逐字保真之后 `title` 本身就含源文件的 `#`，此处不再按 level 合成，
  * 于是层级列整列免掉，且这一行逐字等于源文件那一行（setext 标题因此不带井号，按裁定不补）。
  * 单行限长（裁定 22⑥）：标题超 `outlineLineMaxChars` 才动手——**2000 字符以内仍逐字**，只砍超出的部分，

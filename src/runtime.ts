@@ -11,6 +11,7 @@ import { AccessPolicy } from "./accessPolicy.js";
 import { noopMetricsSink, type MetricsSink } from "./metrics.js";
 import { ParseCache } from "./session/parseCache.js";
 import { createFileSink } from "./telemetry.js";
+import { createIcuTokenizer, type WordTokenizer } from "./search/wordTokenizer.js";
 
 export class Runtime {
   /** 进程级解析缓存（裁定 2）：跨调用共享，TTL + 字节预算双闸 */
@@ -22,6 +23,12 @@ export class Runtime {
    * 旧实现是模块级单例只装不拆，同进程第二个实例（配置关）的请求会继续写进第一个实例的 sink。
    */
   readonly metricsSink: MetricsSink;
+  /**
+   * 大纲 tags 的切词策略（DESIGN 20261009 裁定 T2/T3）：构造时先给内置 ICU（同步可用，
+   * 测试与默认路径零开销）。生产入口（index.ts）在启动时按配置异步解析（jieba 探测是
+   * 动态 import）后回填——解析在首个请求前完成，运行期只读。
+   */
+  tagTokenizer: WordTokenizer = createIcuTokenizer();
 
   constructor(options: { configPath?: string; metricsDir?: string; metricsSink?: MetricsSink } = {}) {
     this.policy = new AccessPolicy(options.configPath);

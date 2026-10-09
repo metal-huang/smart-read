@@ -186,6 +186,7 @@ function buildParsedDoc(
   source: string,
   firstLineInToc: boolean,
   firstLineChars: number,
+  tagTokenizer: Runtime["tagTokenizer"],
 ): { doc: ParsedDoc; parseMs: number } {
   const t0 = performance.now();
   const empty = source.trim().length === 0;
@@ -195,9 +196,10 @@ function buildParsedDoc(
   const structureLevel = empty ? "none" : indexed.structureLevel;
   const score = empty ? undefined : scoreStructure(parse, totalBytes);
   const lineStarts = buildLineStarts(source);
-  // 批 B：search 索引与大纲 tags 同源同建（裁定 4"一次建好两边用"），随解析产物进缓存
-  const search = buildSearchIndex(indexed.roots, source, lineStarts);
-  const tags = buildAllTags(search, { maxTags: CONFIG.searchTagsMax, maxChars: CONFIG.searchTagChars });
+  // 批 B：search 索引与大纲 tags 同源同建（裁定 4"一次建好两边用"），随解析产物进缓存。
+  // tags 候选源是按词切的 wordTf（DESIGN 20261009 裁定 T1），建索引时多跑一遍词切
+  const search = buildSearchIndex(indexed.roots, source, lineStarts, tagTokenizer);
+  const tags = buildAllTags(search, { maxTags: CONFIG.searchTagsMax, maxChars: CONFIG.searchTagChars }, tagTokenizer);
   const doc: ParsedDoc = {
     docVersion,
     absPath,
@@ -232,7 +234,8 @@ function buildParsedDoc(
     ),
     search,
     weightBytes: parsedWeight(source.length, indexed.index.size, {
-      termEntries: search.docs.reduce((sum, d) => sum + d.tf.size, 0),
+      // wordTf 与 bigram tf 并存于缓存条目，字节记账把两份词表都算进去（DESIGN 20261009 裁定 T1）
+      termEntries: search.docs.reduce((sum, d) => sum + d.tf.size + d.wordTf.size, 0),
       lines: search.lineOwner.size,
       vocabSize: search.vocab.size,
     }),
@@ -391,6 +394,7 @@ async function loadDocByPath(
       bytes.toString("utf8").replace(/^\uFEFF/, ""),
       rt.policy.convenience.outlineFirstLineEnabled,
       rt.policy.convenience.outlineFirstLineChars,
+      rt.tagTokenizer,
     );
     parsed = built.doc;
     parseMs = built.parseMs;

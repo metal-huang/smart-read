@@ -37,13 +37,17 @@ type MetricId = string;
  * 重钉是必须的：留着 3000 的话，将来退回 2000ms 也算"通过"，守卫就成了装饰。
  */
 const TIME_BASELINE: Record<MetricId, number> = {
-  // 2026-10-08 E1 重钉（310→240，实测中位 236/240/243）：规模计量字节化（Buffer.byteLength）后
-  // 原折算估算的全文取词成本消失（旧 +82ms 那笔是 1.5 token/字折算热循环）——设计成本减记，非优化
-  "structured.outline_cold_ms": 240,
-  "structured.outline_hot_ms": 1,
+  // 2026-10-09 tags 词切重钉（240→590，实测中位 581/587）：建索引多一遍按词切分（DESIGN 20261009
+  // tags切词 T1/T7 的设计内成本；对照实验：跳过词切回到 247/249ms）。超 T7 预期 2 倍（实际 2.4 倍），
+  // 已回 DESIGN T7 回写实测与处置
+  "structured.outline_cold_ms": 590,
+  // 2026-10-09 tags 词切重钉（1→50，实测中位 48/50/51）：重解析后的 V8 大 GC 停顿落点漂进本测量
+  //（--expose-gc 实证：冷后强制 gc 则热调用恒 1ms）。稳态热路径由 tinybench hot 项另守（0.29ms 对 0.66 上限）
+  "structured.outline_hot_ms": 50,
   "giant.hop1_ms": 2,
   "giant.hop2_ms": 1,
-  "prose.degraded_outline_cold_ms": 60,
+  // 2026-10-09 tags 词切重钉（60→105，实测中位 104/106）：同上，词切遍历降级 chunk 桶全文
+  "prose.degraded_outline_cold_ms": 105,
 };
 const TIME_BUFFER = 1.3;
 /**

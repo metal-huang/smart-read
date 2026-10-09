@@ -5,9 +5,18 @@
  */
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createSmartReadServer } from "./server.js";
+import { Runtime } from "./runtime.js";
+import { resolveTagTokenizer } from "./search/wordTokenizer.js";
 
 async function main(): Promise<void> {
-  const server = createSmartReadServer();
+  const rt = new Runtime();
+  // tagTokenizer 按配置解析（DESIGN 20261009 裁定 T3）：jieba 探测是动态 import，只能在异步入口做；
+  // 必须在首个请求前回填完成。显式 jieba 不可用的回退在此 stderr 点名（与 server.ts 的配置提醒同款前缀）
+  const { tokenizer, warning } = await resolveTagTokenizer(rt.policy.convenience.tagTokenizer);
+  rt.tagTokenizer = tokenizer;
+  if (warning) console.error(`[smart-read-mcp] 配置提醒：${warning}（${rt.policy.configPath}）`);
+
+  const server = createSmartReadServer(rt);
   const transport = new StdioServerTransport();
   await server.connect(transport);
 
