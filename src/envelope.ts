@@ -132,7 +132,7 @@ export function outlineFromLineHint(path: string, fromLine: number, docVersion?:
  * 裁定 32 §6.2：不再印 upto= 参数位（已删该入参），只给起始行。
  */
 export function unfoldHint(path: string, docVersion?: string): string {
-  return `深层已折叠：取目录里该行尾注 {起-止 …} 的起始行号，用 smart_read_section(section_line=<起始行>, depth=1, path=${qPath(path)}${stamp(docVersion)}) 展开一层，或带 outline_from_line=<下一窗首行的起始行>${stamp(docVersion)} 续读大纲`;
+  return `要看被折叠的深层子节：把目录里目标行的起始行号抄进来，smart_read_section(section_line=<起始行>, depth=1, path=${qPath(path)}${stamp(docVersion)}) 展开一层；或带 outline_from_line=<下一窗首行的起始行>${stamp(docVersion)} 续读大纲`;
 }
 
 export function searchHint(path: string): string {

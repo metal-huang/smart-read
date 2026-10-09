@@ -118,7 +118,7 @@ describe("hint 回放：outline 一族", () => {
       .structure;
     expect(structure.presentation.folded_below_level).not.toBeNull();
 
-    const hint = (first.next_actions_hint ?? []).find((h) => h.includes("深层已折叠"));
+    const hint = (first.next_actions_hint ?? []).find((h) => h.includes("深层") && h.includes("折叠"));
     expect(hint).toBeDefined();
     // 两条指示各带一次戳；证伪：摘掉 unfoldHint 里 outline_from_line 那半截的 stamp，本断言即红
     expect(hint!.match(/doc_version=/g)).toHaveLength(2);

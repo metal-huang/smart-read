@@ -563,12 +563,14 @@ function outlineEnvelope({
   if (window.truncated && window.next_outline_from_line !== null) {
     hints.push(outlineFromLineHint(p.absPath, window.next_outline_from_line, docVersion));
   }
+  // 折叠场景下展开提示排最前（2026-10-09 盲测：排在后面时 Agent 无感，把它当"自己知道的套路"）——
+  // 这是该场景里最反直觉、最需要心理占有率的一条
+  if (rendered.presentation.folded_below_level !== null) hints.push(unfoldHint(p.absPath, docVersion));
   hints.push(
     ...(window.entries.length > 0
       ? outlineHints(p.absPath, window.entries[0].line_range, docVersion)
       : [searchHint(p.absPath)]),
   );
-  if (rendered.presentation.folded_below_level !== null) hints.push(unfoldHint(p.absPath, docVersion));
 
   const notices: string[] = [];
   if (fromLine !== undefined && rendered.entries.length > 0 && window.entries.length === 0) {
