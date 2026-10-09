@@ -1,7 +1,8 @@
 /**
  * 文档引用守卫（2026-10-07）：仓内 .md 不写指向本地草稿目录 `docs/backlog/` 的链接。
  * 判据：受版本控制的 .md 里出现指向 backlog/ 的链接即判红——行内 `](…backlog/…)`、
- * reference-style 定义行 `[x]: …backlog/…`、URL 编码形 `backlog%2F`（先归一化再判）三种形态都抓。
+ * reference-style 定义行 `[x]: …backlog/…`、URL 编码形 `backlog%2F`（先归一化再判），
+ * 以及 `](` / `]:` 后换行再接目的地的跨行形态（opener 悬空行拼后续至多两行复判，坐标报 opener 行）。
  * 引用其中的条目只写条目名，例如「本地工程台账『条目名』」（AGENTS.md §3）。
  * 全仓扫描（git ls-files：docs/backlog 自身被 gitignore，天然不在其列；core.quotePath=false 与
  * fixture-hashes 同因——中文路径不被转义才能读文件）；--files=a.md,b.md 供测试注入（argv 注入先例
@@ -66,13 +67,34 @@ function lineIsDeadLink(line) {
   return targets.some(targetIsDead);
 }
 
+/**
+ * 跨行形态的行首线索（2026-10-09 CR P2-1）：CommonMark 允许 `](` 后与 reference 定义 `]:` 后
+ * 至多一个换行再接目的地（目的地与 `)` 之间同理）。逐行判定抓不到这种合法换行——行内形态
+ * 旧版大正则的 [^)]* 能跨行，逐行化后丢了这个面。只对 opener 悬空的行做拼接复判，普通行零成本。
+ */
+const OPEN_INLINE = /\]\([ \t]*$/;
+const OPEN_REF = /^\s*\[[^\]]*\]:[ \t]*$/;
+
 function check() {
   const files = listMarkdown();
   const bad = [];
   for (const rel of files) {
     const text = readFileSync(resolve(ROOT, rel), "utf8");
-    text.split("\n").forEach((line, i) => {
-      if (lineIsDeadLink(line)) bad.push(`${rel}:${i + 1}`);
+    const lines = text.split("\n");
+    lines.forEach((line, i) => {
+      if (lineIsDeadLink(line)) {
+        bad.push(`${rel}:${i + 1}`);
+        return;
+      }
+      // 跨行复判：opener 悬空时把后续至多两行拼进来，用同一套目的地判据（编码形照常 decode），
+      // 坐标仍报 opener 所在行。拼两行是为了覆盖 `](` 换行 `目的地` 换行 `)` 的三行合法形态。
+      if (!OPEN_INLINE.test(line) && !OPEN_REF.test(line)) return;
+      for (let extra = 1; extra <= 2 && i + extra < lines.length; extra++) {
+        if (lineIsDeadLink(lines.slice(i, i + extra + 1).join("\n"))) {
+          bad.push(`${rel}:${i + 1}`);
+          return;
+        }
+      }
     });
   }
   if (bad.length) {

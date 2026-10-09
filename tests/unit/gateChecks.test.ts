@@ -184,6 +184,33 @@ describe("doc-links 子进程（2026-10-07：仓内文档不写指向本地草�
     const r = runGate("gate/doc-links.mjs", [`--files=${ok}`]);
     expect(r.code, r.out).toBe(0);
   });
+  it(
+    "跨行行内链接：`](` 换行接 backlog 目的地 ⇒ 退出 1，坐标报 opener 行（2026-10-09 CR P2-1）",
+    { timeout: 20000 },
+    () => {
+      const dead = tmpFile("dead-cross-inline.md", "背景见[复审报告](\ndocs/backlog/some-entry.md)一节。\n");
+      const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("dead-cross-inline.md:1"); // 报的是 `[](` 所在行，不是目的地行
+    },
+  );
+  it("跨行 reference 定义：`[x]:` 换行接 backlog 目的地 ⇒ 退出 1", { timeout: 20000 }, () => {
+    const dead = tmpFile("dead-cross-ref.md", "背景见[复审报告]一节。\n\n[复审报告]:\ndocs/backlog/some-entry.md\n");
+    const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("dead-cross-ref.md:3");
+  });
+  it("三行形态：`](` 换行、目的地、再换行 `)` 也抓（目的地与 `)` 之间同样允许一个换行）", { timeout: 20000 }, () => {
+    const dead = tmpFile("dead-cross-3line.md", "见[复审报告](\ndocs/backlog/some-entry.md\n)一节。\n");
+    const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("dead-cross-3line.md:1");
+  });
+  it("跨行但目的地与 backlog 无关 ⇒ 放行（拼接复判不误伤普通换行链接）", { timeout: 20000 }, () => {
+    const ok = tmpFile("ok-cross.md", "见[设计文档](\ndocs/design/some-design.md)一节。\n");
+    const r = runGate("gate/doc-links.mjs", [`--files=${ok}`]);
+    expect(r.code, r.out).toBe(0);
+  });
 });
 
 describe("棘轮变松判据（2026-10-09 台账 P1-12：init 护栏与基线完整性守卫共用）", () => {
