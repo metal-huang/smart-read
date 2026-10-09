@@ -84,7 +84,7 @@ const TOOLS: Array<{
         type: "integer",
         default: 0,
         description:
-          "展开深度。0=仅该节标题下直接内容；1=包含一级子节完整内容；2=包含二级子节；3-6 同理继续递归展开更深子节。受总token 预算约束（超预算按文档顺序截断，被截子节在 children 中标注 omitted）",
+          "展开深度。0=仅该节标题下直接内容；1=包含一级子节完整内容；2=包含二级子节；3-6 同理继续递归展开更深子节。受总字节预算约束（超预算按文档顺序截断，被截子节在 children 中标注 omitted）",
       },
       content_offset: {
         type: "integer",

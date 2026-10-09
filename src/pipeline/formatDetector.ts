@@ -7,6 +7,7 @@
  * 而"能进缓存"的条目在写入时已过魔数检查，重复嗅探没有信息量。
  */
 import { extname, resolve } from "node:path";
+import { displayPath } from "../envelope.js";
 
 export type DetectResult = { ok: true; absPath: string } | { ok: false; reason: string };
 
@@ -46,11 +47,14 @@ export function detect(rawPath: string, firstBytes?: Buffer): DetectResult {
   if (!MARKDOWN_EXTENSIONS.has(ext)) {
     return {
       ok: false,
-      reason: `v1 仅支持 Markdown（.md / .markdown），当前扩展名 ${ext || "（无扩展名）"}：${absPath}。请转换为 .md 或改用原生 Read/Grep 工具`,
+      reason: `v1 仅支持 Markdown（.md / .markdown），当前扩展名 ${ext || "（无扩展名）"}：${displayPath(absPath)}。请转换为 .md 或改用原生 Read/Grep 工具`,
     };
   }
   if (firstBytes && looksBinary(headSample(firstBytes))) {
-    return { ok: false, reason: `文件头是二进制内容而非文本，拒绝按 Markdown 解析：${absPath}` };
+    return {
+      ok: false,
+      reason: `文件头是二进制内容而非文本，拒绝按 Markdown 解析：${displayPath(absPath)}。请确认文件类型——文本文件转存为 .md 再读；真二进制（图片/压缩包等）改用原生 Read/Grep 工具`,
+    };
   }
   return { ok: true, absPath };
 }

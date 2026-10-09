@@ -13,6 +13,7 @@ import { CONFIG } from "./config.js";
 import {
   buildEnvelope,
   makeEnvelope,
+  displayPath,
   outlineHint,
   outlineHints,
   outlineFromLineHint,
@@ -97,7 +98,11 @@ function businessFailure(
   reason: string,
   hints: string[],
   sink: MetricsSink,
-  opts: { docVersion?: string; structureLevel?: StructureLevel; structureLevelReason?: string } = {},
+  opts: {
+    docVersion?: string;
+    structureLevel?: StructureLevel;
+    structureLevelReason?: string;
+  } = {},
 ): Envelope {
   return makeEnvelope(
     {
@@ -118,6 +123,10 @@ function withNotice(envelope: Envelope, notice: string | undefined): Envelope {
   if (!notice || envelope.notices?.includes(notice)) return envelope;
   return { ...envelope, notices: [...(envelope.notices ?? []), notice] };
 }
+
+/** 读取失败的共用文案（E2-② 2026-10-09 补指引）：两处调用点（stat 后读、缓存重读）同因同果 */
+const readFailureReason = (shown: string): string =>
+  `文件读取失败: ${shown}。可稍后原样重试；持续失败请检查文件权限或是否被其他进程占用`;
 
 /**
  * §3.1.5 规则 3（裁定 28 后只剩"坐标查无"一支；裁定 31 无状态化后不再回带文档清单）：给可抄的重试路径。
@@ -156,7 +165,13 @@ function unresolvedFailure(
 }
 
 type Loaded =
-  | { ok: true; docVersion: string; parsed: ParsedDoc; cacheHit: boolean; parseMs: number }
+  | {
+      ok: true;
+      docVersion: string;
+      parsed: ParsedDoc;
+      cacheHit: boolean;
+      parseMs: number;
+    }
   | { ok: false; envelope: Envelope };
 
 /** 解析一份文档 → 进程级共享的解析产物（设计 §3.2-2：全文 BPE 只在这里付一次） */
@@ -180,7 +195,10 @@ function buildParsedDoc(
   const lineStarts = buildLineStarts(source);
   // 批 B：search 索引与大纲 tags 同源同建（裁定 4"一次建好两边用"），随解析产物进缓存
   const search = buildSearchIndex(indexed.roots, source, lineStarts);
-  const tags = buildAllTags(search, { maxTags: CONFIG.searchTagsMax, maxChars: CONFIG.searchTagChars });
+  const tags = buildAllTags(search, {
+    maxTags: CONFIG.searchTagsMax,
+    maxChars: CONFIG.searchTagChars,
+  });
   const doc: ParsedDoc = {
     docVersion,
     absPath,
@@ -238,7 +256,9 @@ async function resolveInputPath(
 ): Promise<{ absPath: string; notice?: string; envelope?: never } | { envelope: Envelope; absPath?: never }> {
   const resolved = await anchor.resolvePath(rawPath);
   if (!resolved.ok) {
-    return { envelope: businessFailure(tool, resolved.reason, [outlineHint("<绝对路径>")], sink) };
+    return {
+      envelope: businessFailure(tool, resolved.reason, [outlineHint("<绝对路径>")], sink),
+    };
   }
   return { absPath: resolved.absPath, notice: resolved.notice };
 }
@@ -275,7 +295,10 @@ async function loadDocByPath(
   // G3 白名单先于任何磁盘动作：越界路径连"存在与否"都不去探测
   const denied = rt.policy.checkPath(absPath);
   if (denied) {
-    return { ok: false, envelope: businessFailure(tool, denied, [outlineHint("<markdown 文件路径>")], rt.metricsSink) };
+    return {
+      ok: false,
+      envelope: businessFailure(tool, denied, [outlineHint("<markdown 文件路径>")], rt.metricsSink),
+    };
   }
   // G1 扩展名闸门同样在 stat 之前：非 Markdown 不必碰文件系统（.env / .py / .pdf 一律 Level 2）
   const byName = detect(absPath);
@@ -294,8 +317,8 @@ async function loadDocByPath(
       ok: false,
       envelope: businessFailure(
         tool,
-        `文件不存在或不可访问: ${absPath}`,
-        [outlineHint("<markdown 文件路径>")],
+        `文件不存在或不可访问: ${displayPath(absPath)}。请核对路径拼写（注意大小写与路径分隔符）；相对路径请改用绝对路径重试`,
+        [outlineHint(absPath)],
         rt.metricsSink,
       ),
     };
@@ -333,7 +356,12 @@ async function loadDocByPath(
     } catch {
       return {
         ok: false,
-        envelope: businessFailure(tool, `文件读取失败: ${absPath}`, [outlineHint(absPath)], rt.metricsSink),
+        envelope: businessFailure(
+          tool,
+          readFailureReason(displayPath(absPath)),
+          [outlineHint(absPath)],
+          rt.metricsSink,
+        ),
       };
     }
     material = `content:${createHash("sha256").update(bytes).digest("hex")}`;
@@ -359,7 +387,12 @@ async function loadDocByPath(
       } catch {
         return {
           ok: false,
-          envelope: businessFailure(tool, `文件读取失败: ${absPath}`, [outlineHint(absPath)], rt.metricsSink),
+          envelope: businessFailure(
+            tool,
+            readFailureReason(displayPath(absPath)),
+            [outlineHint(absPath)],
+            rt.metricsSink,
+          ),
         };
       }
     }
@@ -431,12 +464,19 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
       [outlineHint(p.absPath)],
       rt.metricsSink,
       // 裁定 32 §3.1 第 3 项：文档已解析在手，档位是已知事实，照实填
-      { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
+      {
+        docVersion,
+        structureLevel: p.structureLevel,
+        structureLevelReason: p.structureLevelReason,
+      },
     );
   }
 
   // 管线顺序钉死：先按评分折叠出呈现序列（已随文档缓存），再在序列上截窗（裁定 11）
-  const limits: OutlineLimits = { maxBytes: CONFIG.outlineWindowMaxBytes, maxLines: CONFIG.outlineWindowMaxLines };
+  const limits: OutlineLimits = {
+    maxBytes: CONFIG.outlineWindowMaxBytes,
+    maxLines: CONFIG.outlineWindowMaxLines,
+  };
   const firstLineChars = rt.policy.convenience.outlineFirstLineChars;
   const build = (window: OutlineWindow, fromLine: number | undefined) =>
     outlineEnvelope({
@@ -537,7 +577,11 @@ function outlineEnvelope({
     // 降级模式必带：伪目录不能把"这是在讲什么"弄丢（裁定 4）
     doc_meta: degraded || p.structureLevel === "none" ? { title: p.title } : undefined,
     structure_quality: p.score
-      ? { score: p.score.score, strategy_hint: p.score.strategy_hint, metrics: p.score.metrics }
+      ? {
+          score: p.score.score,
+          strategy_hint: p.score.strategy_hint,
+          metrics: p.score.metrics,
+        }
       : undefined,
     reading_guide: degraded
       ? `本文档未检测到标题结构，已按段落分组（${totalSections} 组）。建议使用 smart_read_section 逐 chunk 阅读，或使用 smart_read_search 定位内容。${pagingNote}`
@@ -759,7 +803,9 @@ function resolveByHeading(
 ): { node?: IndexedNode; miss?: string } {
   const want = headingForms(args.heading!);
   if (want.stripped === "")
-    return { miss: "heading 是空串：抄目录那一行的标题文本（不带井号也行），或改用 section_line=<起始行>" };
+    return {
+      miss: "heading 是空串：抄目录那一行的标题文本（不带井号也行），或改用 section_line=<起始行>",
+    };
   let effective = want;
   let picked = disambiguate(matchByHeading(nodes, effective), args.section_line);
   if (picked.length === 0) {
@@ -920,7 +966,11 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
       [outlineHint(p.absPath)],
       rt.metricsSink,
       // 裁定 32 §3.1：当前版本已解析在手，档位照实填（不归因于失败这件事本身）
-      { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
+      {
+        docVersion,
+        structureLevel: p.structureLevel,
+        structureLevelReason: p.structureLevelReason,
+      },
     );
   }
 
@@ -945,11 +995,15 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
       } else if (args.start_from_line > preambleEnd) {
         return businessFailure(
           "smart_read_section",
-          `start_from_line=${args.start_from_line} 落出了散行区（第 1-${preambleEnd} 行）——它只接受落在所读区域内的行号`,
+          `start_from_line=${args.start_from_line} 落出了散行区（第 1-${preambleEnd} 行）——它只接受落在所读区域内的行号。请把 start_from_line 改到该区间内，或去掉它、直接用 section_line=区内行号入场`,
           [outlineHint(p.absPath)],
           rt.metricsSink,
           // 裁定 32 §3.1 第 5 项：文档已解析在手，档位照实填
-          { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
+          {
+            docVersion,
+            structureLevel: p.structureLevel,
+            structureLevelReason: p.structureLevelReason,
+          },
         );
       } else {
         const { offset, paraLine } = paragraphStartOffset(p.source, p.lineStarts, 1, preambleEnd, args.start_from_line);
@@ -1022,7 +1076,11 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
         [sectionHint(p.absPath, node.lineRange, 0, docVersion), outlineHint(p.absPath)],
         rt.metricsSink,
         // 裁定 32 §3.1 第 4 项：文档已解析在手，档位照实填
-        { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
+        {
+          docVersion,
+          structureLevel: p.structureLevel,
+          structureLevelReason: p.structureLevelReason,
+        },
       );
     } else if (sfl > node.meta.directEndLine) {
       // 落进某个子节：递那一节的把手（找包含该行的最深子节）
@@ -1115,7 +1173,12 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
   // context 同款钳制（2026-09-26 审查返修）：无上限时巨型 context 会把交付单元撑过 40 KB 整响应闸
   const context = Math.min(args.context ?? 0, CONFIG.searchMaxContext);
   const format = (maxBytes: number): FormattedHits =>
-    formatHits(hits, p.search, { maxHits, maxBytes, context, lineChars: CONFIG.searchHitLineChars });
+    formatHits(hits, p.search, {
+      maxHits,
+      maxBytes,
+      context,
+      lineChars: CONFIG.searchHitLineChars,
+    });
 
   const build = (formatted: FormattedHits): { input: EnvelopeInput; envelope: Envelope } => {
     const empty = formatted.totalHits === 0;
@@ -1212,7 +1275,11 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
       ...formatted,
       text: "",
       shownHits: 0,
-      context: { ...formatted.context, lines: 0, trimmed: formatted.context.requested > 0 },
+      context: {
+        ...formatted.context,
+        lines: 0,
+        trimmed: formatted.context.requested > 0,
+      },
     });
     built.envelope.notices = [
       ...(built.envelope.notices ?? []),
