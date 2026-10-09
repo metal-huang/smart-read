@@ -1,6 +1,6 @@
 # IMPL：search 命中行标注分层（exact / partial / fuzzy）
 
-日期：2026-10-09。方案与裁定见 [DESIGN search命中标注分层](../../design/20261009_DESIGN_search命中标注分层.md)（裁定 S1-S5）；来源台账「search 精确命中与模糊不分」。本文记实现要点与验证。
+日期：2026-10-09。方案与裁定见 [DESIGN search命中标注分层](../../design/20261009_DESIGN_search命中标注分层.md)（裁定 S1-S5）；来源内部审查「search 精确命中与模糊不分」。本文记实现要点与验证。
 
 ## 一、实现落点
 

@@ -141,17 +141,17 @@ describe("fixture-hashes 子进程（fixture 内容变了清单没同笔更新 �
   });
 });
 
-describe("doc-links 子进程（2026-10-07：仓内文档不写指向本地草稿目录的链接）", () => {
+describe("doc-links 子进程（2026-10-07；2026-10-10 改判：不写链接，也不点名条目）", () => {
   it("仓内受控 .md 无此类链接 ⇒ 通过", { timeout: 20000 }, () => {
     const r = runGate("gate/doc-links.mjs");
     expect(r.code, r.out).toBe(0);
   });
-  it("带 ](…backlog/…) 链接 ⇒ 退出 1，消息点名规则出处与正确写法", { timeout: 20000 }, () => {
+  it("带 ](…backlog/…) 链接 ⇒ 退出 1，消息点名规则出处与新约定", { timeout: 20000 }, () => {
     const dead = tmpFile("dead-link.md", "背景见[复审报告](docs/backlog/some-entry.md)一节。\n");
     const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
     expect(r.code).toBe(1);
     expect(r.out).toContain("AGENTS.md §3");
-    expect(r.out).toContain("只写条目名");
+    expect(r.out).toContain("条目名引用");
   });
   it(
     "reference-style 定义行 [x]: ../backlog/y.md ⇒ 退出 1（2026-10-09 台账 P2尾巴①，亲测曾逃逸）",
@@ -179,8 +179,29 @@ describe("doc-links 子进程（2026-10-07：仓内文档不写指向本地草�
       expect(r.out).toContain("AGENTS.md §3");
     },
   );
-  it("纯文字台账表述（无 markdown 链接）放行", { timeout: 20000 }, () => {
-    const ok = tmpFile("ok.md", "见本地工程台账『复审报告』。\n");
+  it("条目名引用（无 markdown 链接）⇒ 退出 1（2026-10-10 改判：点名不依赖链接语法）", { timeout: 20000 }, () => {
+    const dead = tmpFile("mention-full.md", "见本地工程台账『复审报告』。\n");
+    const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("mention-full.md:1");
+  });
+  it("孤立「台账」+ 条目名引号（『「与弯直双引号）各形态 ⇒ 退出 1", { timeout: 20000 }, () => {
+    const dead = tmpFile(
+      "mention-quotes.md",
+      '见台账『甲』。\n见台账「乙」。\n对应台账“丙”条目。\n工程台账"丁"条目。\n',
+    );
+    const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("mention-quotes.md:1");
+    expect(r.out).toContain("mention-quotes.md:4");
+  });
+  it("`_BACKLOG_` 条目文件名样式 ⇒ 退出 1", { timeout: 20000 }, () => {
+    const dead = tmpFile("mention-filename.md", "细节见 20261004_BACKLOG_开源上线清单.md。\n");
+    const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
+    expect(r.code).toBe(1);
+  });
+  it("裸「台账」泛指散文（不带条目名引号）⇒ 放行", { timeout: 20000 }, () => {
+    const ok = tmpFile("ok-prose.md", "台账 §二-4 注已结清。\n见台账各条注记。\n（工程台账另有记录）\n");
     const r = runGate("gate/doc-links.mjs", [`--files=${ok}`]);
     expect(r.code, r.out).toBe(0);
   });

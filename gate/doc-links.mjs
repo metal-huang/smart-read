@@ -1,9 +1,12 @@
 /**
- * 文档引用守卫（2026-10-07）：仓内 .md 不写指向本地草稿目录 `docs/backlog/` 的链接。
- * 判据：受版本控制的 .md 里出现指向 backlog/ 的链接即判红——行内 `](…backlog/…)`、
- * reference-style 定义行 `[x]: …backlog/…`、URL 编码形 `backlog%2F`（先归一化再判），
- * 以及 `](` / `]:` 后换行再接目的地的跨行形态（opener 悬空行拼后续至多两行复判，坐标报 opener 行）。
- * 引用其中的条目只写条目名，例如「本地工程台账『条目名』」（AGENTS.md §3）。
+ * 文档引用守卫（2026-10-07；2026-10-10 改判扩展）：仓内 .md 不引用本地待办目录 `docs/backlog/` 的
+ * 内容——开源读者看不到该目录（AGENTS.md §3，原「只写条目名」约定作废）。拦两类形态：
+ * ① 链接：行内 `](…backlog/…)`、reference-style 定义行 `[x]: …backlog/…`、URL 编码形 `backlog%2F`
+ *    （先归一化再判），以及 `](` / `]:` 后换行再接目的地的跨行形态（opener 悬空行拼后续至多两行复判，
+ *    坐标报 opener 行）。
+ * ② 点名（2026-10-10 新增）：条目名引用——「本地工程台账」字样、「台账」后紧跟 『「"" 引号——与按
+ *    `BACKLOG_` 样式命名的条目文件名。裸「台账」泛指散文（如「台账 §二-4 注」）不拦：内容自足的
+ *    历史批注，避免大面积触碰快照。
  * 全仓扫描（git ls-files：docs/backlog 自身被 gitignore，天然不在其列；core.quotePath=false 与
  * fixture-hashes 同因——中文路径不被转义才能读文件）；--files=a.md,b.md 供测试注入（argv 注入先例
  * 同 fixture-hashes 的 --manifest）。
@@ -45,6 +48,13 @@ const INLINE_TARGET = /\]\(([^)]*)\)/g;
 const REF_TARGET = /^\s*\[[^\]]*\]:\s*(\S+)/;
 
 /**
+ * 条目点名形态（2026-10-10 改判）：逐行判，不走链接解析——点名不依赖 markdown 链接语法。
+ * 三种触发：`本地工程台账` 整词；`台账` 后紧跟条目名引号（『「“”" 弯直引号都认）；`_BACKLOG_`
+ * 文件名样式。裸「台账」泛指散文（「台账 §二-4 注」「台账各条注记」）不命中。
+ */
+const MENTION = /本地工程台账|台账[『「“”"]|_BACKLOG_/;
+
+/**
  * 单个链接目的地判违规：原文含 backlog/ 直接抓；否则 URL 解码后重判——`backlog%2F` 解码落成
  * `backlog/`（同上 ①）。**只解码目的地、不整行解码**（2026-10-09 CR P1）：整行解码时同行任何
  * 一处非法 %（如「完成度 100%」）会让 decodeURIComponent 抛 URIError，把本行已含的有效编码链接
@@ -82,6 +92,10 @@ function check() {
     const text = readFileSync(resolve(ROOT, rel), "utf8");
     const lines = text.split("\n");
     lines.forEach((line, i) => {
+      if (MENTION.test(line)) {
+        bad.push(`${rel}:${i + 1}`);
+        return;
+      }
       if (lineIsDeadLink(line)) {
         bad.push(`${rel}:${i + 1}`);
         return;
@@ -98,11 +112,13 @@ function check() {
     });
   }
   if (bad.length) {
-    console.error(`文档引用守卫：仓内 .md 出现指向 docs/backlog/ 的链接：\n  - ${bad.join("\n  - ")}`);
-    console.error("AGENTS.md §3：引用本地草稿台账的条目只写条目名，例如「本地工程台账『条目名』」，不写路径与链接。");
+    console.error(`文档引用守卫：仓内 .md 引用了本地待办目录的内容（链接或条目点名）：\n  - ${bad.join("\n  - ")}`);
+    console.error(
+      "AGENTS.md §3：主仓受控 .md 不得引用本地待办目录的内容——链接、条目名引用、条目文件名都不写；需要提及时只描述事件本身。",
+    );
     process.exit(1);
   }
-  console.log(`文档引用守卫：${files.length} 个受控 .md 无指向 docs/backlog/ 的链接 ✓`);
+  console.log(`文档引用守卫：${files.length} 个受控 .md 无指向 docs/backlog/ 的链接与条目点名 ✓`);
 }
 
 check();
