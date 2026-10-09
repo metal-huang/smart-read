@@ -178,7 +178,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 **用户配置文件：`~/.smartread/config.json`**（安全边界 + 便利开关，用文件不用环境变量）
 
 ```json
-{ "allowedDirs": ["D:/docs", "<local-docs-dir>"], "maxFileSizeBytes": 524288, "telemetry": { "enabled": true }, "outlineFirstLineEnabled": true, "outlineFirstLineChars": 40 }
+{ "allowedDirs": ["/path/to/docs", "/path/to/projects"], "maxFileSizeBytes": 524288, "telemetry": { "enabled": true }, "outlineFirstLineEnabled": true, "outlineFirstLineChars": 40 }
 ```
 
 - **没有这个文件 = 全放行**（个人使用零摩擦）。
