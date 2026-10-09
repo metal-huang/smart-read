@@ -3,6 +3,8 @@
  *
  * 输出形态：
  * - 命中一行一条 `行号 方式: 原文`，原文超 `lineChars` 个码位截断加 `…`；
+ *   命中行超长时窗口聚焦到查询词的首次出现处（2026-10-10 真实反馈：固定行首截会把
+ *   长行末尾的命中点藏进省略号，Agent 命中了还得再 section 复核一趟），上下文行维持行首取；
  * - 所属节变化时印锚点行 `## 标题 {起-止}`（run-length 分组，grep 多文件同款惯例；
  *   尾注只留行号对——子节数/规模是大纲"要不要展开"的决策依据，search 场景无此决策）；
  * - 降级文档（chunk）与首标题前的散行没有锚点可印，只给命中行，不硬凑；
@@ -32,6 +34,11 @@ export interface HitFormatOptions {
   context: number;
   /** 每行原文的码位上限，超出加 `…` */
   lineChars: number;
+  /**
+   * 查询词集（切词去重后的主层词表）：命中行超长时以任一词的最早出现为中心取窗。
+   * 词在行内无字面出现（fuzzy 扩展词不在本行等）时退回行首截；上下文行不聚焦。
+   */
+  terms: readonly string[];
 }
 
 export interface FormattedHits {
@@ -65,6 +72,31 @@ function lineText(s: FormatState, n: number): string {
   return Array.from(raw).length > s.opts.lineChars ? `${clipped}…` : clipped;
 }
 
+/**
+ * 命中行的取窗（2026-10-10 真实反馈，方向 (a)）：行内定位任一查询词的最早出现位置
+ * （码位对齐——查询词本就产自同一文本的切词，字面子串必然落在码位边界），以它为中心
+ * 前后均分 `lineChars` 取窗；起点被截补前导 `…`、终点被截补尾随 `…`，命中点保证可见。
+ * 行内找不到任何词、或行不超限时退回旧行为（行首截）。
+ */
+function hitLineText(s: FormatState, n: number): string {
+  const raw = sliceLines(s.index.source, s.index.lineStarts, n, n);
+  const chars = Array.from(raw);
+  if (chars.length <= s.opts.lineChars) return raw;
+  let focus = -1;
+  for (const t of s.opts.terms) {
+    if (t.length === 0) continue;
+    const i = raw.indexOf(t);
+    if (i >= 0) {
+      const cp = Array.from(raw.slice(0, i)).length;
+      if (focus < 0 || cp < focus) focus = cp;
+    }
+  }
+  if (focus < 0) return `${takeChars(raw, s.opts.lineChars)}…`;
+  const start = Math.max(0, focus - Math.floor(s.opts.lineChars / 2));
+  const window = chars.slice(start, start + s.opts.lineChars).join("");
+  return `${start > 0 ? "…" : ""}${window}${start + s.opts.lineChars < chars.length ? "…" : ""}`;
+}
+
 function contextRow(s: FormatState, n: number): string | null {
   if (s.printed.has(n) || s.hitLines.has(n)) return null;
   return `${n}-${lineText(s, n)}`;
@@ -91,7 +123,7 @@ function unitParts(s: FormatState, hit: SearchHit, lastAnchorDoc: string | null)
         : null,
     before: [],
     hitLine: hit.line,
-    hitRow: `${hit.line} ${hit.method}: ${lineText(s, hit.line)}`,
+    hitRow: `${hit.line} ${hit.method}: ${hitLineText(s, hit.line)}`,
     after: [],
   };
   for (let n = from; n < hit.line; n++) {

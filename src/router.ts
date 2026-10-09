@@ -1174,7 +1174,14 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
   // context 同款钳制（2026-09-26 审查返修）：无上限时巨型 context 会把交付单元撑过 40 KB 整响应闸
   const context = Math.min(args.context ?? 0, CONFIG.searchMaxContext);
   const format = (maxBytes: number): FormattedHits =>
-    formatHits(hits, p.search, { maxHits, maxBytes, context, lineChars: CONFIG.searchHitLineChars });
+    formatHits(hits, p.search, {
+      maxHits,
+      maxBytes,
+      context,
+      lineChars: CONFIG.searchHitLineChars,
+      // 命中行长行窗口聚焦的定位词集（2026-10-10 真实反馈）：主层切词去重后的词表
+      terms: [...new Set(tokenize(args.query))],
+    });
 
   const build = (formatted: FormattedHits): { input: EnvelopeInput; envelope: Envelope } => {
     const empty = formatted.totalHits === 0;

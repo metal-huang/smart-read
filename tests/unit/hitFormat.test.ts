@@ -32,7 +32,7 @@ const hit = (line: number, score: number, method: SearchHit["method"] = "exact")
   method,
 });
 
-const OPTS: HitFormatOptions = { maxHits: 100, maxBytes: 40_960, context: 0, lineChars: 200 };
+const OPTS: HitFormatOptions = { maxHits: 100, maxBytes: 40_960, context: 0, lineChars: 200, terms: [] };
 const fmt = (hits: SearchHit[], opts: Partial<HitFormatOptions> = {}) => formatHits(hits, idx, { ...OPTS, ...opts });
 
 describe("锚点 run-length 分组", () => {
@@ -86,6 +86,60 @@ describe("原文截断（紧凑配套①）", () => {
     const hits: SearchHit[] = [{ line: 2, docId: li.lineOwner.get(2)!, score: 1, method: "exact" }];
     const { text } = formatHits(hits, li, OPTS);
     expect(text).toBe(`# A {1-2}\n2 exact: ${"安".repeat(200)}…`);
+  });
+});
+
+describe("命中行长行窗口聚焦（2026-10-10 真实反馈）", () => {
+  // 命中点在 180 码位处、行总长 367 码位：旧行首截（200 码位）看不到命中词
+  const longDoc = ["# A", `${"前".repeat(180)}关键词${"后".repeat(180)}`, "tail"].join("\n");
+  const li = buildSearchIndex(indexSections(parseStructure(longDoc)).roots, longDoc, buildLineStarts(longDoc));
+  const hits: SearchHit[] = [{ line: 2, docId: li.lineOwner.get(2)!, score: 1, method: "exact" }];
+
+  const payloadOf = (row: string): string => row.slice(row.indexOf(": ") + 2);
+
+  it("命中点在窗内：窗口以词为中心取，前导 …+尾随 …，命中词可见", () => {
+    const { text } = formatHits(hits, li, { ...OPTS, terms: ["关键词"] });
+    const row = text.split("\n").find((l) => l.startsWith("2 exact: "))!;
+    const payload = payloadOf(row);
+    expect(payload.startsWith("…")).toBe(true);
+    expect(payload.endsWith("…")).toBe(true);
+    expect(payload).toContain("关键词");
+    // 窗口宽 = 前导 … + lineChars 个码位 + 尾随 …
+    expect(Array.from(payload).length).toBe(202);
+  });
+
+  it("命中点靠行首：起点不被截，无前导 …", () => {
+    const headDoc = ["# A", `关键词${"中".repeat(300)}`].join("\n");
+    const hi = buildSearchIndex(indexSections(parseStructure(headDoc)).roots, headDoc, buildLineStarts(headDoc));
+    const h: SearchHit[] = [{ line: 2, docId: hi.lineOwner.get(2)!, score: 1, method: "exact" }];
+    const { text } = formatHits(h, hi, { ...OPTS, terms: ["关键词"] });
+    const payload = payloadOf(text.split("\n")[1]);
+    expect(payload.startsWith("关键词")).toBe(true);
+    expect(payload.endsWith("…")).toBe(true);
+  });
+
+  it("行不超限时不加任何标记，原文原样", () => {
+    const { text } = formatHits(hits, li, { ...OPTS, terms: ["关键词"], lineChars: 400 });
+    expect(text.split("\n")[1]).toBe("2 exact: " + longDoc.split("\n")[1]);
+  });
+
+  it("词在行内无字面出现：退回行首截的旧行为", () => {
+    const { text } = formatHits(hits, li, { ...OPTS, terms: ["不存在的词"] });
+    expect(text.split("\n")[1]).toBe(`2 exact: ${"前".repeat(180)}关键词${"后".repeat(17)}…`);
+  });
+
+  it("多词取最早的词定位；上下文行不受聚焦影响，维持行首取", () => {
+    // 行 1 是命中行的前文上下文（长行、含后一个查询词）——聚焦只作用命中行
+    const ctxDoc = ["# A", `${"x".repeat(300)}关键词`, `${"y".repeat(180)}另一词${"z".repeat(180)}`].join("\n");
+    const ci = buildSearchIndex(indexSections(parseStructure(ctxDoc)).roots, ctxDoc, buildLineStarts(ctxDoc));
+    const h: SearchHit[] = [{ line: 3, docId: ci.lineOwner.get(3)!, score: 1, method: "exact" }];
+    const { text } = formatHits(h, ci, { ...OPTS, context: 1, terms: ["关键词", "另一词"] });
+    const [ctxRow, hitRow] = text.split("\n").slice(1);
+    expect(ctxRow).toBe(`2-${"x".repeat(200)}…`);
+    const payload = payloadOf(hitRow);
+    expect(payload.startsWith("…")).toBe(true);
+    expect(payload).toContain("另一词");
+    expect(payload).not.toContain("关键词");
   });
 });
 
@@ -194,7 +248,7 @@ describe("2026-09-26 审查返修", () => {
     const longDoc = [`# ${"长".repeat(2100)}`, "body hit"].join("\n");
     const li = buildSearchIndex(indexSections(parseStructure(longDoc)).roots, longDoc, buildLineStarts(longDoc));
     const hits: SearchHit[] = [{ line: 2, docId: li.lineOwner.get(2)!, score: 1, method: "exact" }];
-    const anchor = formatHits(hits, li, OPTS).text.split("\n")[0]!;
+    const anchor = formatHits(hits, li, OPTS).text.split("\n")[0];
     expect(anchor).toContain(LINE_TRUNC_MARK);
     expect(anchor).toMatch(/ \{1-2\}$/);
     expect(Array.from(anchor).length).toBeLessThan(2100 + 100);
