@@ -723,10 +723,10 @@ const copyableRanges = (nodes: IndexedNode[], limit: number): string =>
 type Located = { node: IndexedNode; notices: string[] } | { miss: string };
 
 /**
- * 尾注内芯的印刷格式（裁定 27）：`起-止 子节数 规模` 三段，规模有 `2.6k` 这种缩写形。
+ * 尾注内芯的印刷格式（裁定 27）：`起-止 子节数 规模` 三段，规模直印 UTF-8 字节数（2026-10-09 起 k 缩写形废止）。
  * 判定对象是我们自己印在目录行尾的提示（非 Markdown 结构），不在 §2.3 红线内；正则里也没有门禁盯的结构片段。
  */
-const PRINTED_NOTE_INNER = /^\d+-\d+ \d+ \d+(?:\.\d+)?k?$/;
+const PRINTED_NOTE_INNER = /^\d+-\d+ \d+ \d+$/;
 
 /**
  * 剥掉目录行尾我们自印的两段提示（裁定 27 第四级的剥子）：` {起-止 子节数 规模}` 尾注与可选的 ` [tags]`。
