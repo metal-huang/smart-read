@@ -83,11 +83,11 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 
 ```
 ### 1.1 要解决的问题 {11-22 0 366} [问题, 范式, 读取, 全文, 三种]
-└── 标题原文，逐字等于源文件那一行 ──┘└起-止 ┘ │ │    └ 该节规模（token 量级，≥1000 缩写成 k）
+└── 标题原文，逐字等于源文件那一行 ──┘└起-止 ┘ │ │    └ 该节子树规模（UTF-8 字节数，≥1000 缩写成 k）
                                             │ └ 子节数：0 = 叶子；>0 = 还有更深的没展开
                                             └ 起始行 = 下钻入口（这一行的标题文本同样是入口）
-尾注后的 [..] = 该节高频词 tags：top 5、词频降序、每个 ≤20 字符，扫读时帮你判断这节在讲什么
-（与 search 共用同一份按节索引；这节没有可挑的词就不印）
+尾注后的 [..] = 该节的补充线索词 tags：top 5、词频降序、每个 ≤20 字符，只含正文里超出标题的词
+（用 tags 判断这节额外讲了什么、要不要下钻；某节 tags 为空说明该节内容基本被标题覆盖，就不印）
 ```
 
 - 标题**不美化**：闭合井号 `## 标题 ##`、多余空格、行内标记一律原样保留，setext 标题（下面压 `====` 那种）就没有井号——因为"这一行逐字等于源文件那一行"比好看值钱。唯一的例外是**超长标题**：超过 2000 字符只留前 2000，并加 `...(超 2000 字符已截)`。
@@ -178,14 +178,15 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 **用户配置文件：`~/.smartread/config.json`**（安全边界 + 便利开关，用文件不用环境变量）
 
 ```json
-{ "allowedDirs": ["/path/to/docs", "/path/to/projects"], "maxFileSizeBytes": 524288, "telemetry": { "enabled": true }, "outlineFirstLineEnabled": true, "outlineFirstLineChars": 40 }
+{ "allowedDirs": ["/path/to/docs", "/path/to/projects"], "maxFileSizeBytes": 524288, "telemetry": { "enabled": true }, "outlineFirstLineEnabled": true, "outlineFirstLineChars": 40, "tagTokenizer": "icu" }
 ```
 
 - **没有这个文件 = 全放行**（个人使用零摩擦）。
 - 有文件但读不出来（JSON 语法错、字段类型错）= **拒绝一切读取并说明原因**：白名单是你显式划的边界，静默失效比报错危险。
 - 比对前先 `realpath` 解析，符号链接逃不出去；Windows 下大小写与正反斜杠已归一。
 - `allowedDirs` 里 `~` 可指主目录：`~/docs`、`~\docs`、`~` 本身都会展开；`~user`、`$HOME`、`%USERPROFILE%` 不展开也不报错（请写绝对路径）。展开只是写法便利、不圈禁在主目录内——`~/../etc` 与直接写绝对路径等价（配置文件本身就是信任根）。
-- 便利字段（`telemetry` / `outlineFirstLineEnabled` / `outlineFirstLineChars`）解读失败只回退默认，不牵连读取，但启动时会在 stderr 逐条点名是哪个字段写错了。`telemetry` 必须写成 `{ "enabled": true }` 这种对象形态，写成 `"telemetry": true` 会被忽略（会收到提醒）。
+- 便利字段（`telemetry` / `outlineFirstLineEnabled` / `outlineFirstLineChars` / `tagTokenizer`）解读失败只回退默认，不牵连读取，但启动时会在 stderr 逐条点名是哪个字段写错了。`telemetry` 必须写成 `{ "enabled": true }` 这种对象形态，写成 `"telemetry": true` 会被忽略（会收到提醒）。
+- `tagTokenizer`（大纲 tags 的切词策略，默认 `icu`）：`icu` 用 Node 内置的 `Intl.Segmenter`，零依赖零数据文件；`jieba` 会探测本机安装的 `@node-rs/jieba`（本工具不自带，需你在自己的项目里装），没装到则回退 `icu` 并在启动时点名；`auto` 有则用、无则静默回退 `icu`。
 - 遥测开了之后日志落在 **`~/.smartread/metrics/YYYYMMDD.jsonl`**（按日切分，只记元数据、永不记文档内容，写失败静默）。回读出周级轨迹报告：`npm run analyze:metrics [天数=7]`。
 
 **开关：正文首行进不进目录（默认关）**
