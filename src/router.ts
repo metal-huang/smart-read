@@ -50,6 +50,7 @@ import { buildSearchIndex, runSearch } from "./search/searchIndex.js";
 import { fuzzyExpandable } from "./search/bm25.js";
 import { formatHits, type FormattedHits } from "./search/hitFormat.js";
 import { buildAllTags } from "./search/outlineTags.js";
+import { wordStarts } from "./search/wordTokenizer.js";
 import { tokenize } from "./search/tokenizer.js";
 import type {
   Envelope,
@@ -1181,6 +1182,8 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
       context,
       lineChars: CONFIG.searchHitLineChars,
       terms,
+      // 词边界用可插拔分词器定界（与 tags 同一策略实例）：多片段省略切点不切词
+      wordStarts: (text) => wordStarts(rt.tagTokenizer, text),
     });
 
   const build = (formatted: FormattedHits): { input: EnvelopeInput; envelope: Envelope } => {

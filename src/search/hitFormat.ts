@@ -35,10 +35,17 @@ export interface HitFormatOptions {
   /** 每行原文的码位上限，超出加 `…` */
   lineChars: number;
   /**
-   * 本层实际命中的词集（runSearch 回带：主层=切词去重，兜底层=fuzzy 扩展词）：
-   * 命中行超长时以任一词的最早出现为中心取窗。词在行内无字面出现时退回行首截；上下文行不聚焦。
+   * 本层实际命中的词集（runSearch 回带：主层=切词去重，兜底层=fuzzy 扩展词，恒为小写）：
+   * 命中行超长时收齐全部词的全部出现位置做片段取窗（定位大小写不敏感，与命中判定同敏感度）。
+   * 词在行内（小写形）无出现时退回行首截；上下文行不聚焦。
    */
   terms: readonly string[];
+  /**
+   * 词边界函数（返回行的 UTF-16 词起点集合，wordTokenizer.wordStarts 提供）：
+   * 多片段取窗的省略切点只落词边界，可插拔分词器定界（默认 ICU，可配 jieba）——
+   * 用户裁定：中文两字词不许切半，不凭感觉按字切。缺省时切点不吸附（命中词仍完整）。
+   */
+  wordStarts?: (text: string) => Set<number>;
 }
 
 export interface FormattedHits {
@@ -72,30 +79,138 @@ function lineText(s: FormatState, n: number): string {
   return Array.from(raw).length > s.opts.lineChars ? `${clipped}…` : clipped;
 }
 
+/** 命中出现间隔 ≤ FOCUS_GAP 码位视作相邻，合并成一组连续展示（不省略） */
+const FOCUS_GAP = 20;
+
+/** UTF-16 下标 → 码位单遍映射（大小写变换改变码元长度的奇异字符下近似成立，窗口仍落命中邻域） */
+function buildCpMap(raw: string): Map<number, number> {
+  const cpOf = new Map<number, number>();
+  for (let i = 0, cp = 0; i < raw.length; cp++) {
+    cpOf.set(i, cp);
+    i += raw.codePointAt(i)! > 0xffff ? 2 : 1;
+  }
+  return cpOf;
+}
+
+/** 在行的小写形上收齐全部词的全部出现（码位区间，升序）；定位与命中判定同敏感度（对抗审查 P1） */
+function collectSpans(lower: string, terms: readonly string[], cpOf: Map<number, number>): Array<[number, number]> {
+  const spans: Array<[number, number]> = [];
+  for (const t of terms) {
+    if (t.length === 0) continue;
+    const w = Array.from(t).length;
+    for (let i = lower.indexOf(t); i >= 0; i = lower.indexOf(t, i + t.length)) {
+      const start = cpOf.get(i);
+      if (start !== undefined) spans.push([start, start + w]);
+    }
+  }
+  return spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+}
+
+/** 相邻出现间隔 ≤ FOCUS_GAP 合并成组（组内连续展示，不省略） */
+function mergeGroups(spans: Array<[number, number]>): Array<[number, number]> {
+  const groups: Array<[number, number]> = [];
+  for (const [a, b] of spans) {
+    const last = groups[groups.length - 1];
+    if (last && a - last[1] <= FOCUS_GAP) last[1] = Math.max(last[1], b);
+    else groups.push([a, b]);
+  }
+  return groups;
+}
+
+/** 单组：以命中点为中心前后均分取窗（首版行为，既有测试钉死） */
+function singleWindow(chars: string[], focus: number, lineChars: number): string {
+  const start = Math.max(0, focus - Math.floor(lineChars / 2));
+  const window = chars.slice(start, start + lineChars).join("");
+  return `${start > 0 ? "…" : ""}${window}${start + lineChars < chars.length ? "…" : ""}`;
+}
+
+/** 左缘向内吸附到词首（不越过命中起点 a）；l 本就在词首/无界可吸时原样 */
+function snapLeft(l: number, a: number, bcp: number[]): number {
+  for (const x of bcp) {
+    if (x >= a) break;
+    if (x > l) return x;
+  }
+  return l;
+}
+
+/** 右缘向内吸附到词首（不小于命中终点 b）；r 本身是词首则原样 */
+function snapRight(r: number, b: number, bcp: number[]): number {
+  let best = -1;
+  for (const x of bcp) {
+    if (x === r) return r;
+    if (x > r) break;
+    if (x >= b) best = x;
+  }
+  return best >= 0 ? best : r;
+}
+
+/** 窗口边缘向内吸附到词首（可插拔分词器定界，中文两字词不切半）；行首/行尾无截断不吸附，否则行尾命中词会被吸出窗外 */
+function snapWindow(
+  win: [number, number],
+  a: number,
+  b: number,
+  env: { bcp: number[] | null; lineLen: number },
+): [number, number] {
+  if (!env.bcp) return win;
+  const [l, r] = win;
+  return [l > 0 ? snapLeft(l, a, env.bcp) : l, r < env.lineLen ? snapRight(r, b, env.bcp) : r];
+}
+
+/** 重叠窗口连成一段（不印省略号） */
+function mergeWindows(wins: Array<[number, number]>): Array<[number, number]> {
+  const merged: Array<[number, number]> = [];
+  for (const [l, r] of wins) {
+    const last = merged[merged.length - 1];
+    if (last && l <= last[1]) last[1] = Math.max(last[1], r);
+    else merged.push([l, r]);
+  }
+  return merged;
+}
+
+/** 多组：上下文预算均分（预留省略号＝组间至多 1 个 + 首尾各至多 1 个），片段全展示、间歇省略 */
+function multiWindow(
+  chars: string[],
+  groups: Array<[number, number]>,
+  lineChars: number,
+  bcp: number[] | null,
+): string {
+  const hitChars = groups.reduce((sum, g) => sum + (g[1] - g[0]), 0);
+  const ctx = Math.max(0, Math.floor((lineChars - hitChars - (groups.length + 1)) / (groups.length * 2)));
+  const env = { bcp, lineLen: chars.length };
+  const wins = groups.map(([a, b]) => snapWindow([Math.max(0, a - ctx), Math.min(chars.length, b + ctx)], a, b, env));
+  const merged = mergeWindows(wins);
+  const parts: string[] = [];
+  if (merged[0][0] > 0) parts.push("…");
+  merged.forEach(([l, r], i) => {
+    if (i > 0) parts.push("…");
+    parts.push(chars.slice(l, r).join(""));
+  });
+  if (merged[merged.length - 1][1] < chars.length) parts.push("…");
+  return parts.join("");
+}
+
 /**
- * 命中行的取窗（2026-10-10 真实反馈，方向 (a)）：行内定位任一命中词的最早出现位置
- * （码位对齐——词本就产自同一文本的切词，字面子串必然落在码位边界），以它为中心
- * 前后均分 `lineChars` 取窗；起点被截补前导 `…`、终点被截补尾随 `…`，命中点保证可见。
- * 词集来自 runSearch 回带的 terms（主层=切词、兜底层=fuzzy 扩展词，行内命中的就是它们），
- * 字面找不到、或行不超限时退回旧行为（行首截）作理论兜底。
+ * 命中行取窗（2026-10-10 二次反馈改判：多词命中全展示、间歇省略，首版只认最早一处）。
+ * 定位在行的小写形上找（同日对抗审查 P1）：命中判定大小写不敏感（tokenizer 对索引与
+ * 查询两侧都 lowercase），定位必须同敏感度——否则行内 Install/INSTALL 这类真实出现
+ * 形式会让聚焦失效，恰是本特性要消灭的场景。terms 恒为小写（查询侧 lowercase、fuzzy 词表 lowercase）。
+ * 算法：收齐所有查询词的所有出现位置 → 间隔 ≤ FOCUS_GAP 合并成组 → 多组时上下文
+ * 预算均分（预留省略号），窗口边缘向内吸附到词边界（`opts.wordStarts`，可插拔分词器
+ * 定界——用户裁定：中文两字词不许切半，不得凭感觉按字切）；相邻窗口重叠则连成一段。
+ * 单组退化为以命中点为中心的连续 200 码位窗（首版行为，既有测试钉死）。
+ * 词在小写形里也找不到 → 退回旧行为（行首截）作理论兜底。
  */
 function hitLineText(s: FormatState, n: number): string {
   const raw = sliceLines(s.index.source, s.index.lineStarts, n, n);
   const chars = Array.from(raw);
   if (chars.length <= s.opts.lineChars) return raw;
-  let focus = -1;
-  for (const t of s.opts.terms) {
-    if (t.length === 0) continue;
-    const i = raw.indexOf(t);
-    if (i >= 0) {
-      const cp = Array.from(raw.slice(0, i)).length;
-      if (focus < 0 || cp < focus) focus = cp;
-    }
-  }
-  if (focus < 0) return `${takeChars(raw, s.opts.lineChars)}…`;
-  const start = Math.max(0, focus - Math.floor(s.opts.lineChars / 2));
-  const window = chars.slice(start, start + s.opts.lineChars).join("");
-  return `${start > 0 ? "…" : ""}${window}${start + s.opts.lineChars < chars.length ? "…" : ""}`;
+  const cpOf = buildCpMap(raw);
+  const groups = mergeGroups(collectSpans(raw.toLowerCase(), s.opts.terms, cpOf));
+  if (groups.length === 0) return `${takeChars(raw, s.opts.lineChars)}…`;
+  if (groups.length === 1) return singleWindow(chars, groups[0][0], s.opts.lineChars);
+  const rawStarts = s.opts.wordStarts?.(raw);
+  const bcp = rawStarts ? [...rawStarts].map((i) => cpOf.get(i) ?? 0).sort((a, b) => a - b) : null;
+  return multiWindow(chars, groups, s.opts.lineChars, bcp);
 }
 
 function contextRow(s: FormatState, n: number): string | null {

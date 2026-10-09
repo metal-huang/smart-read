@@ -53,6 +53,32 @@ export function createIcuTokenizer(): WordTokenizer {
   return { name: "icu", words: makeWords(segmentCjkIcu) };
 }
 
+/**
+ * 词边界集合（UTF-16 码元下标，每个词元的起点）：搜索命中行多片段取窗的省略切点只落词边界
+ * （2026-10-10 用户裁定：切点用可插拔分词器定界，不按字硬切——中文两字词不许切半）。
+ * 沿 makeWords 的同款迭代定位词元起点；策略词元定位失败（理论不可达）时跳过该词元。
+ * CJK 与拉丁混排的长 run（如「安装node」）内部无边界，切点落在 run 边缘。
+ */
+export function wordStarts(t: WordTokenizer, text: string): Set<number> {
+  const starts = new Set<number>();
+  for (const match of text.toLowerCase().matchAll(TOKEN_RE)) {
+    const run = match[0];
+    const base = match.index ?? 0;
+    if (!CJK_RUN.test(run)) {
+      starts.add(base);
+      continue;
+    }
+    let cursor = 0;
+    for (const w of t.words(run)) {
+      const i = run.indexOf(w, cursor);
+      if (i < 0) break;
+      starts.add(base + i);
+      cursor = i + w.length;
+    }
+  }
+  return starts;
+}
+
 /** jieba 可能吐出标点/空白/拉丁碎片（词颗粒度不纯），只留整段 CJK run 内的词 */
 export function createJiebaTokenizer(probe: JiebaProbe): WordTokenizer {
   return { name: "jieba", words: makeWords((run) => probe.cut(run).filter((w) => w.length > 0 && CJK_RUN.test(w))) };

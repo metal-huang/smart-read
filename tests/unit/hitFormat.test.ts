@@ -9,6 +9,7 @@ import { parseStructure } from "../../src/pipeline/structureParser.js";
 import { buildLineStarts, indexSections } from "../../src/pipeline/sectionIndexer.js";
 import { buildSearchIndex, type SearchHit } from "../../src/search/searchIndex.js";
 import { formatHits, type HitFormatOptions } from "../../src/search/hitFormat.js";
+import { createIcuTokenizer, wordStarts } from "../../src/search/wordTokenizer.js";
 import { LINE_TRUNC_MARK } from "../../src/pipeline/outlineRender.js";
 
 const DOC = [
@@ -34,6 +35,7 @@ const hit = (line: number, score: number, method: SearchHit["method"] = "exact")
 
 const OPTS: HitFormatOptions = { maxHits: 100, maxBytes: 40_960, context: 0, lineChars: 200, terms: [] };
 const fmt = (hits: SearchHit[], opts: Partial<HitFormatOptions> = {}) => formatHits(hits, idx, { ...OPTS, ...opts });
+const payloadOf = (row: string): string => row.slice(row.indexOf(": ") + 2);
 
 describe("锚点 run-length 分组", () => {
   it("节变化时印锚点；PREAMBLE 命中无锚点", () => {
@@ -95,8 +97,6 @@ describe("命中行长行窗口聚焦（2026-10-10 真实反馈）", () => {
   const li = buildSearchIndex(indexSections(parseStructure(longDoc)).roots, longDoc, buildLineStarts(longDoc));
   const hits: SearchHit[] = [{ line: 2, docId: li.lineOwner.get(2)!, score: 1, method: "exact" }];
 
-  const payloadOf = (row: string): string => row.slice(row.indexOf(": ") + 2);
-
   it("命中点在窗内：窗口以词为中心取，前导 …+尾随 …，命中词可见", () => {
     const { text } = formatHits(hits, li, { ...OPTS, terms: ["关键词"] });
     const row = text.split("\n").find((l) => l.startsWith("2 exact: "))!;
@@ -128,7 +128,7 @@ describe("命中行长行窗口聚焦（2026-10-10 真实反馈）", () => {
     expect(text.split("\n")[1]).toBe(`2 exact: ${"前".repeat(180)}关键词${"后".repeat(17)}…`);
   });
 
-  it("多词取最早的词定位；上下文行不受聚焦影响，维持行首取", () => {
+  it("行内不存在的词不干扰取窗；上下文行不受聚焦影响，维持行首取", () => {
     // 行 1 是命中行的前文上下文（长行、含后一个查询词）——聚焦只作用命中行
     const ctxDoc = ["# A", `${"x".repeat(300)}关键词`, `${"y".repeat(180)}另一词${"z".repeat(180)}`].join("\n");
     const ci = buildSearchIndex(indexSections(parseStructure(ctxDoc)).roots, ctxDoc, buildLineStarts(ctxDoc));
@@ -140,6 +140,80 @@ describe("命中行长行窗口聚焦（2026-10-10 真实反馈）", () => {
     expect(payload.startsWith("…")).toBe(true);
     expect(payload).toContain("另一词");
     expect(payload).not.toContain("关键词");
+  });
+});
+
+describe("命中行多片段全展示（2026-10-10 v1.9 改判：多词命中各成片段、间歇省略）", () => {
+  it("多词命中全展示：两个命中组各成片段，中间间歇省略，总长不超预算", () => {
+    const multiDoc = ["# A", `${"a".repeat(180)}bar${"b".repeat(280)}foo${"c".repeat(50)}`].join("\n");
+    const mi = buildSearchIndex(indexSections(parseStructure(multiDoc)).roots, multiDoc, buildLineStarts(multiDoc));
+    const h: SearchHit[] = [{ line: 2, docId: mi.lineOwner.get(2)!, score: 1, method: "exact" }];
+    const { text } = formatHits(h, mi, { ...OPTS, terms: ["foo", "bar"] });
+    const payload = payloadOf(text.split("\n")[1]);
+    expect(payload.startsWith("…")).toBe(true);
+    expect(payload.endsWith("…")).toBe(true);
+    expect(payload).toContain("bar");
+    expect(payload).toContain("foo");
+    // 首尾省略 + 组间省略共 3 个
+    expect((payload.match(/…/g) ?? []).length).toBe(3);
+    expect(Array.from(payload).length).toBeLessThanOrEqual(201);
+  });
+
+  it("多片段省略切点吸附词边界：中文两字词不被切半（wordStarts 用默认分词器 ICU）", () => {
+    const cjkDoc = ["# A", `安装${"配置".repeat(150)}词典`].join("\n"); // 304 码位
+    const ki = buildSearchIndex(indexSections(parseStructure(cjkDoc)).roots, cjkDoc, buildLineStarts(cjkDoc));
+    const h: SearchHit[] = [{ line: 2, docId: ki.lineOwner.get(2)!, score: 1, method: "exact" }];
+    const { text } = formatHits(h, ki, {
+      ...OPTS,
+      terms: ["安装", "词典"],
+      wordStarts: (t) => wordStarts(createIcuTokenizer(), t),
+    });
+    const payload = payloadOf(text.split("\n")[1]);
+    expect(payload.startsWith("安装")).toBe(true); // 左缘在行首，不截不吸附
+    expect(payload.endsWith("词典")).toBe(true); // 行尾命中词完整，不吸附出窗外
+    expect(payload).toContain("…");
+    // 每个片段都是完整词的序列（全部由两字词组成 ⇒ 片段长必为偶数，切了词必出奇数）
+    for (const seg of payload.split("…")) expect(Array.from(seg).length % 2).toBe(0);
+  });
+
+  it("定位大小写不敏感（对抗审查 P1）：行内 INSTALL 大写出现也聚焦", () => {
+    const csDoc = ["# A", `${"x".repeat(250)}INSTALL-CMD`].join("\n");
+    const si = buildSearchIndex(indexSections(parseStructure(csDoc)).roots, csDoc, buildLineStarts(csDoc));
+    const h: SearchHit[] = [{ line: 2, docId: si.lineOwner.get(2)!, score: 1, method: "exact" }];
+    const { text } = formatHits(h, si, { ...OPTS, terms: ["install"] });
+    const payload = payloadOf(text.split("\n")[1]);
+    expect(payload.startsWith("…")).toBe(true);
+    expect(payload.endsWith("INSTALL-CMD")).toBe(true);
+  });
+
+  it("命中词在行尾：窗口到行尾收住，无尾随 …（审查边界钉死）", () => {
+    const tailDoc = ["# A", `${"x".repeat(198)}关键词`].join("\n"); // 201 码位
+    const ti = buildSearchIndex(indexSections(parseStructure(tailDoc)).roots, tailDoc, buildLineStarts(tailDoc));
+    const h: SearchHit[] = [{ line: 2, docId: ti.lineOwner.get(2)!, score: 1, method: "exact" }];
+    const { text } = formatHits(h, ti, { ...OPTS, terms: ["关键词"] });
+    const payload = payloadOf(text.split("\n")[1]);
+    expect(payload.startsWith("…")).toBe(true);
+    expect(payload.endsWith("关键词")).toBe(true);
+    expect(payload.endsWith("…")).toBe(false);
+  });
+
+  it("行恰等于 lineChars 码位：原样无标记", () => {
+    const edgeDoc = ["# A", `${"x".repeat(197)}关键词`].join("\n"); // 200 码位
+    const ei = buildSearchIndex(indexSections(parseStructure(edgeDoc)).roots, edgeDoc, buildLineStarts(edgeDoc));
+    const h: SearchHit[] = [{ line: 2, docId: ei.lineOwner.get(2)!, score: 1, method: "exact" }];
+    const { text } = formatHits(h, ei, { ...OPTS, terms: ["关键词"] });
+    expect(text.split("\n")[1]).toBe("2 exact: " + edgeDoc.split("\n")[1]);
+  });
+
+  it("emoji 代理对行：窗口切在码位边界，无 U+FFFD（审查边界钉死）", () => {
+    const emojiDoc = ["# A", `${"😀".repeat(200)}关键词`].join("\n"); // 203 码位
+    const gi = buildSearchIndex(indexSections(parseStructure(emojiDoc)).roots, emojiDoc, buildLineStarts(emojiDoc));
+    const h: SearchHit[] = [{ line: 2, docId: gi.lineOwner.get(2)!, score: 1, method: "exact" }];
+    const { text } = formatHits(h, gi, { ...OPTS, terms: ["关键词"] });
+    const payload = payloadOf(text.split("\n")[1]);
+    expect(payload.startsWith("…")).toBe(true);
+    expect(payload.endsWith("关键词")).toBe(true);
+    expect(payload).not.toContain("\uFFFD");
   });
 });
 
