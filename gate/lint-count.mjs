@@ -6,7 +6,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { classifyDisableLine } from "./predicates.mjs";
+import { baselineShapeErrors, classifyDisableLine } from "./predicates.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const BASELINE = `${ROOT}gate/lint_baseline.json`;
@@ -87,6 +87,16 @@ function run() {
   const warnings = reports.reduce((s, r) => s + r.warningCount, 0);
   const baseline = JSON.parse(readFileSync(BASELINE, "utf8"));
   const { max_warnings: max, tool_version, scan_args } = baseline;
+
+  /** 阈值形态硬校验（2026-10-09 对抗审查补）：字符串/缺字段会让下方 warnings > max 静默失真（120 > "abc" 恒 false） */
+  const badShape = baselineShapeErrors(baseline, ["max_warnings"]);
+  if (badShape.length) {
+    console.error(
+      `lint 检查：基线 max_warnings 缺失或非有限数字（现值 ${JSON.stringify(baseline.max_warnings)}），拒绝比对——` +
+        `基线可能被手改损坏，请人工核对后重建（npm run ratchet:init -- --force 须配合真实工具版本变更）。`,
+    );
+    process.exit(1);
+  }
 
   /**
    * 基线可比性校验（门禁设计 §4 共同纪律，2026-10-06 补上零实现的那半，门禁假绿面 §二-5）：

@@ -88,11 +88,20 @@ export function classifyDisableLine(line) {
 
 /**
  * 棘轮基线「变松」判据（2026-10-09，台账 P1-12）：init 护栏与 baseline-integrity 守卫共用。
- * 返回 after 中高于 before 的数值维度名清单（空数组 = 未变松）；缺字段/非数字跳过，
- * 由读取侧 lint-count/dup-count 的既有报错兜住，这里不兼任格式校验。
+ * 返回 after 中高于 before 的数值维度名清单（空数组 = 未变松）；缺字段/非数字跳过——
+ * 那一类由 baselineShapeErrors 硬报错兜住（2026-10-09 对抗审查补：此前声称「读取侧兜住」，
+ * 实测 lint-count/dup-count 对字符串阈值静默放行，120 > "abc" 恒 false，前提为假）。
  */
 export const loosenedDims = (before, after, dims) =>
   dims.filter((d) => typeof before[d] === "number" && typeof after[d] === "number" && after[d] > before[d]);
+
+/**
+ * 基线模式校验（2026-10-09，同日补）：dims 字段必须存在且为有限数字，返回坏字段名清单
+ * （空数组 = 形态合法）。字符串阈值（含 "999" 这类数值形——JS 关系比较自动转型、等于静默抬上限）
+ * 与删字段（undefined）同根因，一律硬报错，不许进比对。
+ */
+export const baselineShapeErrors = (base, dims) =>
+  dims.filter((d) => typeof base?.[d] !== "number" || !Number.isFinite(base[d]));
 
 /**
  * 测量环境是否变更：tool_version 或 scan_args 任一不同即视为「重建」而非「变松」——

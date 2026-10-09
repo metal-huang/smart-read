@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   baselineEnvChanged,
+  baselineShapeErrors,
   classifyDisableLine,
   guardedSrcModules,
   initVerdict,
@@ -199,9 +200,20 @@ describe("棘轮变松判据（2026-10-09 台账 P1-12：init 护栏与基线完
       ]),
     ).toEqual(["percentage"]);
   });
-  it("loosenedDims：缺字段或非数字跳过（格式问题交给读取侧，这里不兼任）", () => {
+  it("loosenedDims：缺字段或非数字跳过（那一类由 baselineShapeErrors 硬报错兜住）", () => {
     expect(loosenedDims({}, { max_warnings: 99 }, ["max_warnings"])).toEqual([]);
     expect(loosenedDims({ max_warnings: "big" }, { max_warnings: 99 }, ["max_warnings"])).toEqual([]);
+  });
+  it("baselineShapeErrors：字符串（含数值形）、缺字段、非有限数全部报坏，合法数值放行", () => {
+    expect(baselineShapeErrors({ max_warnings: "abc" }, ["max_warnings"])).toEqual(["max_warnings"]);
+    expect(baselineShapeErrors({ max_warnings: "999" }, ["max_warnings"])).toEqual(["max_warnings"]); // 数值形字符串
+    expect(baselineShapeErrors({}, ["max_warnings"])).toEqual(["max_warnings"]); // 删字段
+    expect(
+      baselineShapeErrors({ clones: NaN, lines: Infinity, percentage: 0 }, ["clones", "lines", "percentage"]),
+    ).toEqual(["clones", "lines"]);
+    expect(baselineShapeErrors({ clones: 0, lines: 0, percentage: 0.5 }, ["clones", "lines", "percentage"])).toEqual(
+      [],
+    );
   });
   it("baselineEnvChanged：tool_version 或 scan_args 任一变更即算重建", () => {
     expect(baselineEnvChanged(env, { ...env })).toBe(false);
@@ -264,6 +276,23 @@ describe("baseline-integrity 子进程（工作区基线不得松于 HEAD）", (
     const r = runGate("gate/baseline-integrity.mjs", [`--head-lint=${rebuilt}`]);
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain("合法重建");
+  });
+  it("字符串阈值必红（2026-10-09 对抗审查）：工作区侧注入 'abc' 与数值形 '999' 都退出 1", { timeout: 20000 }, () => {
+    for (const v of ["abc", "999"]) {
+      const bad = tmpFile(`work-lint-${v}.json`, JSON.stringify({ ...realLint(), max_warnings: v }));
+      const r = runGate("gate/baseline-integrity.mjs", [`--work-lint=${bad}`]);
+      expect(r.code, `max_warnings=${JSON.stringify(v)} 应判红`).toBe(1);
+      expect(r.out).toContain("非有限数字");
+    }
+  });
+  it("HEAD 侧基线损坏（阈值缺字段）也判红——比对本身已不可信，不静默跳过", { timeout: 20000 }, () => {
+    const broken = tmpFile(
+      "head-lint-broken.json",
+      JSON.stringify({ tool_version: "v10.11.0", scan_args: "eslint ." }),
+    );
+    const r = runGate("gate/baseline-integrity.mjs", [`--head-lint=${broken}`]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("HEAD 基线阈值字段");
   });
 });
 

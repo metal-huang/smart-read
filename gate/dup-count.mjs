@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, rmSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { baselineShapeErrors } from "./predicates.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const OUT = join(ROOT, "gate", ".jscpd-out");
@@ -84,6 +85,15 @@ function run() {
   }
   const got = measure();
   const want = JSON.parse(readFileSync(BASELINE, "utf8"));
+  /** 阈值形态硬校验（2026-10-09 对抗审查补）：字符串/缺字段会让下方 > 比对静默失真（0 > "很多" 恒 false） */
+  const badShape = baselineShapeErrors(want, ["clones", "lines", "percentage"]);
+  if (badShape.length) {
+    console.error(
+      `重复代码检查：基线阈值字段缺失或非有限数字（${badShape.join("/")}），拒绝比对——` +
+        `基线可能被手改损坏，请人工核对后重建（npm run ratchet:init -- --force 须配合真实工具版本变更）。`,
+    );
+    process.exit(1);
+  }
   /** 基线可比性校验（同 lint-count，门禁设计 §4；2026-10-06 补）：版本/扫描参数不符即硬报错要求重建 */
   const SCAN_ARGS = "src --min-tokens 50（排除测试）";
   if (got.tool_version !== want.tool_version || want.scan_args !== SCAN_ARGS) {

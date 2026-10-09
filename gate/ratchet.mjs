@@ -12,7 +12,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { initVerdict } from "./predicates.mjs";
+import { baselineShapeErrors, initVerdict } from "./predicates.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const LINT_BASE = join(ROOT, "gate/lint_baseline.json");
@@ -110,6 +110,20 @@ function tighten() {
   }
   const lint = JSON.parse(readFileSync(LINT_BASE, "utf8"));
   const dup = JSON.parse(readFileSync(DUP_BASE, "utf8"));
+  /**
+   * 阈值形态硬校验（2026-10-09 对抗审查补）：字符串/缺字段的基线经 Math.min 会产出 NaN
+   * 并随 JSON.stringify 落成 null，把损坏写实——先拦。损坏基线的修复路径是人工核对后 init 重建
+   * （init 写出的恒为合法数值；其变松护栏对无数字可比维度不落阻，但提交时 baseline-integrity
+   * 会与 HEAD 数值对账，借损坏抬上限仍会被拦）。
+   */
+  const badShape = [
+    ...baselineShapeErrors(lint, ["max_warnings"]).map((d) => `lint ${d}`),
+    ...baselineShapeErrors(dup, ["clones", "lines", "percentage"]).map((d) => `dup ${d}`),
+  ];
+  if (badShape.length) {
+    console.error(`棘轮 tighten 中止：基线阈值字段缺失或非有限数字——\n  - ${badShape.join("\n  - ")}`);
+    process.exit(1);
+  }
   const now = { ...measureLint(), ...measureDup() };
   /**
    * 先校验测量环境再收紧（门禁设计 §4，2026-10-06 补，门禁假绿面 §二-5）：基线数字只在同一

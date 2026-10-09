@@ -6,36 +6,49 @@
  * 比对的是工作区而非暂存区。
  * 测量环境（tool_version/scan_args）变更 = 合法重建（换工具大版本），跳过数值比对——
  * 版本戳是否属实由 lint-count/dup-count 与实装工具的比对另守，伪造版本在那里硬报错。
+ * 阈值字段形态先于比对硬校验（2026-10-09 对抗审查补）：字符串（含 "999" 数值形）或缺字段
+ * 会直接判红——JS 关系比较对非数字静默不松口（120 > "abc" 恒 false），不校验等于留旁路。
  * 测试注入（同 fixture-hashes 的 --manifest 模式）：--head-lint=<路径>/--head-dup=<路径>
- * 用文件内容顶替 git show 的 HEAD 版本，供用例在不碰真仓库的前提下演出红绿两侧。
+ * 用文件内容顶替 git show 的 HEAD 版本，--work-lint=/--work-dup= 顶替工作区版本，
+ * 供用例在不碰真仓库的前提下演出红绿两侧。
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { baselineEnvChanged, loosenedDims } from "./predicates.mjs";
+import { baselineEnvChanged, baselineShapeErrors, loosenedDims } from "./predicates.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const FILES = [
-  { rel: "gate/lint_baseline.json", label: "lint", dims: ["max_warnings"], headArg: "--head-lint=" },
+  {
+    rel: "gate/lint_baseline.json",
+    label: "lint",
+    dims: ["max_warnings"],
+    headArg: "--head-lint=",
+    workArg: "--work-lint=",
+  },
   {
     rel: "gate/dup_baseline.json",
     label: "重复代码",
     dims: ["clones", "lines", "percentage"],
     headArg: "--head-dup=",
+    workArg: "--work-dup=",
   },
 ];
 
 const argValue = (prefix) => process.argv.find((a) => a.startsWith(prefix))?.slice(prefix.length);
 
+/** 注入替身必须存在（硬报错，不静默跳过）；返回文件文本 */
+function readInjected(p) {
+  if (!existsSync(p)) {
+    console.error(`基线完整性守卫：注入的替身 ${p} 不存在`);
+    process.exit(1);
+  }
+  return readFileSync(p, "utf8");
+}
+
 /** 取 HEAD 里的基线文本；返回 null 表示 HEAD 尚无此基线（首次引入，无从谈"比 HEAD 松"） */
 function headBaseline(rel, override) {
-  if (override) {
-    if (!existsSync(override)) {
-      console.error(`基线完整性守卫：注入的 HEAD 替身 ${override} 不存在`);
-      process.exit(1);
-    }
-    return readFileSync(override, "utf8");
-  }
+  if (override) return readInjected(override);
   try {
     return execFileSync("git", ["show", `HEAD:${rel}`], { cwd: ROOT, encoding: "utf8" });
   } catch {
@@ -43,8 +56,12 @@ function headBaseline(rel, override) {
   }
 }
 
+/** 取工作区基线文本（或注入替身）；null = 工作区缺该文件 */
+const workBaseline = (rel, override) =>
+  override ? readInjected(override) : existsSync(`${ROOT}${rel}`) ? readFileSync(`${ROOT}${rel}`, "utf8") : null;
+
 function run() {
-  if (!argValue("--head-lint=")) {
+  if (!argValue("--head-lint=") && !argValue("--work-lint=")) {
     try {
       execFileSync("git", ["rev-parse", "--verify", "HEAD"], { cwd: ROOT, stdio: "pipe" });
     } catch {
@@ -55,8 +72,9 @@ function run() {
   }
   const failures = [];
   const notes = [];
-  for (const { rel, label, dims, headArg } of FILES) {
-    if (!existsSync(`${ROOT}${rel}`)) {
+  for (const { rel, label, dims, headArg, workArg } of FILES) {
+    const workText = workBaseline(rel, argValue(workArg));
+    if (workText === null) {
       failures.push(`${label} 基线 ${rel} 在工作区缺失——基线必须提交（门禁设计 §4）`);
       continue;
     }
@@ -66,7 +84,13 @@ function run() {
       continue;
     }
     const head = JSON.parse(headText);
-    const work = JSON.parse(readFileSync(`${ROOT}${rel}`, "utf8"));
+    const work = JSON.parse(workText);
+    /** 形态校验先于一切比对：两侧阈值字段必须是有限数字，否则比对本身已不可信 */
+    const badHead = baselineShapeErrors(head, dims);
+    const badWork = baselineShapeErrors(work, dims);
+    if (badHead.length) failures.push(`${label} HEAD 基线阈值字段缺失或非有限数字：${badHead.join("/")}`);
+    if (badWork.length) failures.push(`${label} 工作区基线阈值字段缺失或非有限数字：${badWork.join("/")}`);
+    if (badHead.length || badWork.length) continue;
     if (baselineEnvChanged(head, work)) {
       notes.push(`${label} 基线测量环境已变更（tool_version/scan_args），视为合法重建、跳过数值比对`);
       continue;
@@ -77,7 +101,7 @@ function run() {
   for (const n of notes) console.log(`  · ${n}`);
   if (failures.length) {
     console.error(
-      `基线完整性守卫失败：工作区基线不得松于 HEAD——\n  - ${failures.join("\n  - ")}` +
+      `基线完整性守卫失败：工作区基线不得松于 HEAD、阈值字段必须是有限数字——\n  - ${failures.join("\n  - ")}` +
         `\n收紧请用 npm run ratchet:tighten；换工具大版本后的合法重建请 npm run ratchet:init -- --force。`,
     );
     process.exit(1);
