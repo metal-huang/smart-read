@@ -35,27 +35,35 @@ function filesGuard(out) {
   return files;
 }
 
-/** markdown 行内链接目的含 backlog/ 即违规：`](docs/backlog/x.md)`、`](../backlog/…)` 等相对形态全覆盖 */
-const INLINE_LINK = /\]\([^)]*backlog\//;
+/** markdown 行内链接目的地：`](docs/backlog/x.md)`、`](../backlog/…)` 等相对形态全覆盖 */
+const INLINE_TARGET = /\]\(([^)]*)\)/g;
 /**
- * reference-style 定义行（2026-10-09 台账 P2尾巴①）：`[x]: ../backlog/y.md` 不含 `](`，
- * 第一条模式抓不到它。只认行首定义形态（CommonMark 允许至多 3 空格缩进，\s* 覆盖）。
+ * reference-style 定义行的 URL 段（2026-10-09 台账 P2尾巴①）：`[x]: ../backlog/y.md` 不含 `](`，
+ * 行内模式抓不到它。只认行首定义形态（CommonMark 允许至多 3 空格缩进，\s* 覆盖）；URL 取首个非空白词。
  */
-const REF_DEF = /^\s*\[[^\]]*\]:\s*\S*backlog\//;
+const REF_TARGET = /^\s*\[[^\]]*\]:\s*(\S+)/;
 
 /**
- * 单行判违规：先判原文，再判 URL 解码后的形态——`backlog%2F` 这类编码形解码后落成 `backlog/`，
- * 不归一化就漏（同上 ①）。解码遇非法 % 序列按原样判（try/catch 兜住，不让坏输入炸掉守卫）。
- * 逐行判定（不走跨行 /g 全文匹配）：行号天然正确，解码也不会让坐标偏移。
+ * 单个链接目的地判违规：原文含 backlog/ 直接抓；否则 URL 解码后重判——`backlog%2F` 解码落成
+ * `backlog/`（同上 ①）。**只解码目的地、不整行解码**（2026-10-09 CR P1）：整行解码时同行任何
+ * 一处非法 %（如「完成度 100%」）会让 decodeURIComponent 抛 URIError，把本行已含的有效编码链接
+ * 一起放掉。目的地自身解码失败时退一档按编码字面量抓（大小写都认）。
  */
-function lineIsDeadLink(line) {
-  if (INLINE_LINK.test(line) || REF_DEF.test(line)) return true;
+function targetIsDead(dest) {
+  if (dest.includes("backlog/")) return true;
   try {
-    const decoded = decodeURIComponent(line);
-    return decoded !== line && (INLINE_LINK.test(decoded) || REF_DEF.test(decoded));
+    return decodeURIComponent(dest).includes("backlog/");
   } catch {
-    return false;
+    return /backlog%2f/i.test(dest);
   }
+}
+
+/** 逐行判定（不走跨行全文匹配）：行号天然正确。抽出本行全部链接目的地逐个判 */
+function lineIsDeadLink(line) {
+  const targets = [...line.matchAll(INLINE_TARGET)].map((m) => m[1]);
+  const ref = REF_TARGET.exec(line);
+  if (ref) targets.push(ref[1]);
+  return targets.some(targetIsDead);
 }
 
 function check() {

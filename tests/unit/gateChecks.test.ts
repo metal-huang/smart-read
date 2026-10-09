@@ -168,6 +168,16 @@ describe("doc-links 子进程（2026-10-07：仓内文档不写指向本地草�
     expect(r.code).toBe(1);
     expect(r.out).toContain("AGENTS.md §3");
   });
+  it(
+    "编码链接 + 同行杂散 % ⇒ 退出 1（2026-10-09 CR P1：整行解码被非法 % 炸掉、连累本行链接放行）",
+    { timeout: 20000 },
+    () => {
+      const dead = tmpFile("dead-stray-pct.md", "完成度 100% 见 [复审报告](docs/backlog%2Fsome-entry.md)。\n");
+      const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("AGENTS.md §3");
+    },
+  );
   it("纯文字台账表述（无 markdown 链接）放行", { timeout: 20000 }, () => {
     const ok = tmpFile("ok.md", "见本地工程台账『复审报告』。\n");
     const r = runGate("gate/doc-links.mjs", [`--files=${ok}`]);
