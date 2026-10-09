@@ -14,6 +14,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import { canonicalize, matchKey } from "./pathIdentity.js";
 import { CONFIG } from "./config.js";
+import { displayPath } from "./envelope.js";
 
 /** 配置文件默认位置（测试一律显式传 configPath，避免读到开发者本人的家目录配置） */
 function defaultConfigPath(): string {
@@ -67,12 +68,12 @@ export class AccessPolicy {
   /** 返回拒绝原因；undefined = 放行 */
   checkPath(absPath: string): string | undefined {
     if (this.configError) {
-      return `配置文件无法解读，已按 fail-closed 拒绝读取（安全边界不静默失效）：${this.configPath} — ${this.configError}。修好或删除该文件即恢复。`;
+      return `配置文件无法解读，已按 fail-closed 拒绝读取（安全边界不静默失效）：${displayPath(this.configPath)} — ${this.configError}。修好或删除该文件即恢复。`;
     }
     if (!this.allowedDirs) return undefined;
     const target = canonicalize(absPath);
     if (this.allowedDirs.some((dir) => isWithin(dir, target))) return undefined;
-    return `路径越出白名单：${absPath}（解析符号链接后 ${target}）。白名单见 ${this.configPath} 的 allowedDirs；如确需读取请把它加入白名单，或改用原生 Read/Grep 工具`;
+    return `路径越出白名单：${displayPath(absPath)}（解析符号链接后 ${displayPath(target)}）。白名单见 ${displayPath(this.configPath)} 的 allowedDirs；如确需读取请把它加入白名单，或改用原生 Read/Grep 工具`;
   }
 
   private load(): void {

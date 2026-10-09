@@ -14,7 +14,7 @@ import { createSmartReadServer } from "../../src/server.js";
 import { Runtime } from "../../src/runtime.js";
 import { CONFIG } from "../../src/config.js";
 import { outlineEntries, outlineWire } from "../../tools/csv.js";
-import { forwardSlash } from "../helpers/paths.js";
+import { forwardSlash, expectDisplayPath } from "../helpers/paths.js";
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
 /** 独占子目录：afterAll 会整棵删掉 TMP，与本根平级的其它套件（如 unit/accessPolicy 的 .tmp/policy）不能被连带清走 */
@@ -766,8 +766,41 @@ describe("AC-3 降级路径（M2 已覆盖部分）", () => {
     });
     expect(rs.structure_level).toBe("full");
     expect(rs.error).toContain("不落在");
+    // 2026-10-09 台账 P2尾巴③：失败文案里的文档路径过 displayPath（win32 正斜杠、POSIX 原样）
+    expectDisplayPath(rs.error!, `${FIXTURES}structured-3-levels.md`);
     // 失败也必须给出口：叫 Agent 回去取目录，而不是抛个错就完事
     expect((rs.next_actions_hint ?? []).some((h) => h.includes("smart_read_outline(path="))).toBe(true);
+  });
+});
+
+describe("失败文案的路径印刷（2026-10-09 台账 P2尾巴③）：错误原因里的路径一律过 displayPath", () => {
+  it("文件不存在：原因印 displayPath 形态（win32 正斜杠、POSIX 原样）", async () => {
+    const { client } = await setup();
+    const ghost = `${TMP}no-such-file.md`;
+    const e = await outline(client, ghost);
+    expect(e.structure_level).toBe("none");
+    expect(e.error).toContain("文件不存在或不可访问");
+    expectDisplayPath(e.error!, ghost);
+  });
+
+  it("目录伪装成 .md：读取失败原因印 displayPath 形态", async () => {
+    const { client } = await setup();
+    const dirAsMd = `${TMP}not-a-file.md`;
+    mkdirSync(dirAsMd, { recursive: true }); // stat 能过、readFile 抛 EISDIR——走「文件读取失败」支
+    const e = await outline(client, dirAsMd);
+    expect(e.structure_level).toBe("none");
+    expect(e.error).toContain("文件读取失败");
+    expectDisplayPath(e.error!, dirAsMd);
+  });
+
+  it("空文件里按行号定位：「没有任何可定位的章节」原因印 displayPath 形态", async () => {
+    const { client } = await setup();
+    const empty = `${FIXTURES}empty.md`;
+    const opened = await outline(client, empty);
+    expect(opened.structure_level).toBe("none"); // 前提：空文件无可读结构
+    const rs = await section(client, empty, 1, { doc_version: opened.doc_version! });
+    expect(rs.error).toContain("没有任何可定位的章节");
+    expectDisplayPath(rs.error!, empty);
   });
 });
 
@@ -867,6 +900,7 @@ describe("§6 结构保真端到端（D 组）", () => {
     });
     expect(missed.structure_level).toBe("paragraphs"); // 降级文档查无 ⇒ 档位是 paragraphs（真实值），不是 none
     expect(missed.error).toContain("不落在");
+    expectDisplayPath(missed.error!, PROSE_DOC); // 台账 P2尾巴③：失败文案路径过 displayPath
   });
 });
 
@@ -942,6 +976,7 @@ describe("§3.1.5 跨工具文档解析规则（裁定 10；2026-09-28 裁定 28
     const rs = await section(client, DUP_B, 999_999, { doc_version: b.doc_version! });
     expect(rs.structure_level).toBe("full");
     expect(rs.error).toContain("不落在");
+    expectDisplayPath(rs.error!, DUP_B); // 台账 P2尾巴③：失败文案路径过 displayPath
     const payload = rs.payload as { requested: string };
     expect(payload.requested).toBe("999999");
     // hint 指向真工具名且 path 写实（裁定 28：hint 里的每个值都必须让调用能直接成功）
@@ -989,6 +1024,9 @@ describe("§7.3 G 组安全边界（M2 之前任意文件皆可读）", () => {
     const denied = await outline(strict.client, OVERSIZE_DOC);
     expect(denied.structure_level).toBe("none");
     expect(denied.error).toContain("超过上限 1024 字节");
+    // 2026-10-09 台账 P2尾巴③：被拒文件与配置文件两处的路径都过 displayPath（win32 不裸印反斜杠）
+    expectDisplayPath(denied.error!, OVERSIZE_DOC);
+    expectDisplayPath(denied.error!, join(TMP, "cap-1k.json"));
     const loose = await setup(
       new Runtime({ configPath: writeConfig("cap-big", JSON.stringify({ maxFileSizeBytes: 10_000_000 })) }),
     );
@@ -1005,7 +1043,9 @@ describe("§7.3 G 组安全边界（M2 之前任意文件皆可读）", () => {
     const denied = await outline(w.client, outside);
     expect(denied.structure_level).toBe("none");
     expect(denied.error).toContain("越出白名单");
-    expect(denied.error).toContain(outside); // G4 裁定：本地进程不脱敏路径，绝对路径是有用的排障信息
+    // G4 裁定：本地进程不脱敏路径，绝对路径是有用的排障信息；
+    // 2026-10-09 台账 P2尾巴③：但印刷一律过 displayPath（win32 转正斜杠，不脱敏不等于裸印反斜杠）
+    expectDisplayPath(denied.error!, outside);
     const open = await setup(); // 默认无配置文件
     expect((await outline(open.client, outside)).structure_level).toBe("full");
   });
@@ -1016,7 +1056,7 @@ describe("§7.3 G 组安全边界（M2 之前任意文件皆可读）", () => {
     const e = await outline(client, BIG_DOC);
     expect(e.structure_level).toBe("none");
     expect(e.error).toContain("fail-closed");
-    expect(e.error).toContain(broken);
+    expectDisplayPath(e.error!, broken); // 台账 P2尾巴③：fail-closed 原因里的配置路径同样过 displayPath
   });
 
   it("开态端到端（裁定 21）：配置文件打开开关 ⇒ 目录行数 = 条目数 + 叶子数，追加行可还原且 {N} 指向源文件那句", async () => {

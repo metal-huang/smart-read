@@ -2,7 +2,9 @@
  * 格式闸门单测（设计 M2.5 §7.3 G1，M1 §4.2 冻结签名）：扩展名白名单 + 有界魔数嗅探。
  */
 import { describe, expect, it } from "vitest";
+import { resolve } from "node:path";
 import { detect, headSample, looksBinary } from "../../src/pipeline/formatDetector.js";
+import { expectDisplayPath } from "../helpers/paths.js";
 
 const mdBytes = Buffer.from("# 标题\n\n正文。\n", "utf8");
 const zipHead = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from("zipbody")]);
@@ -68,5 +70,22 @@ describe("G1② 魔数嗅探（防二进制伪装 .md）", () => {
   it("只给路径时不嗅探（解析缓存命中路径不读文件，F6/裁定 2）", () => {
     expect(detect("/a/fake.md").ok).toBe(true);
     expect(detect("/a/fake.md", Buffer.from("%PDF-1.4\u0000\u0001", "binary")).ok).toBe(false);
+  });
+});
+
+describe("拒读原因的路径印刷（2026-10-09 台账 P2尾巴③：一律过 displayPath）", () => {
+  // 反斜杠形态输入：win32 下 resolve 保留反斜杠，正是「照抄回 JSON 静默蒸发」的案发形态
+  it("扩展名拒读：路径是 displayPath 形态（win32 正斜杠、POSIX 原样）", () => {
+    const r = detect("C:\\docs\\secret.env");
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expectDisplayPath(r.reason, resolve("C:\\docs\\secret.env"));
+  });
+
+  it("二进制嗅探拒读：路径是 displayPath 形态", () => {
+    const r = detect("C:\\docs\\fake.md", zipHead);
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expectDisplayPath(r.reason, resolve("C:\\docs\\fake.md"));
   });
 });

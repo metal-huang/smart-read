@@ -8,6 +8,8 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONFIG } from "../../src/config.js";
 import { AccessPolicy, expandHome } from "../../src/accessPolicy.js";
+import { canonicalize } from "../../src/pathIdentity.js";
+import { expectDisplayPath } from "../helpers/paths.js";
 
 const TMP = resolve(fileURLToPath(new URL("../.tmp/policy/", import.meta.url)));
 const ALLOWED = join(TMP, "allowed");
@@ -56,7 +58,10 @@ describe("G3 白名单生效", () => {
     const denied = p.checkPath(join(OUTSIDE, "b.md"));
     expect(denied).toBeDefined();
     expect(denied).toContain("越出白名单");
-    expect(denied).toContain(p.configPath);
+    // 2026-10-09 台账 P2尾巴③：被拒路径、realpath 结果、配置文件位置三处都过 displayPath（win32 不裸印反斜杠）
+    expectDisplayPath(denied!, join(OUTSIDE, "b.md"));
+    expectDisplayPath(denied!, canonicalize(join(OUTSIDE, "b.md")));
+    expectDisplayPath(denied!, p.configPath);
   });
 
   it("空数组是「收紧到零目录」而非「没配置」", () => {
@@ -101,7 +106,7 @@ describe("失效方向：安全项 fail-closed，便利项回退", () => {
     const denied = p.checkPath("/anything.md");
     expect(denied).toContain("无法解读");
     expect(denied).toContain("fail-closed");
-    expect(denied).toContain(p.configPath);
+    expectDisplayPath(denied!, p.configPath);
   });
 
   it.each([

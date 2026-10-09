@@ -174,6 +174,15 @@ type Loaded =
     }
   | { ok: false; envelope: Envelope };
 
+/**
+ * 读取失败的共用装载结果（stat 后读 / 缓存重读两处调用点同构——E2-② 把文案收进 readFailureReason 后，
+ * 两个调用点剩下的信封构造逐字相同，被 jscpd 判成 14 行克隆块、2026-10-09 门禁拦下；构造也收进来）
+ */
+const readFailure = (tool: ToolName, absPath: string, rt: Runtime): Loaded => ({
+  ok: false,
+  envelope: businessFailure(tool, readFailureReason(displayPath(absPath)), [outlineHint(absPath)], rt.metricsSink),
+});
+
 /** 解析一份文档 → 进程级共享的解析产物（设计 §3.2-2：全文 BPE 只在这里付一次） */
 function buildParsedDoc(
   absPath: string,
@@ -329,7 +338,7 @@ async function loadDocByPath(
       ok: false,
       envelope: businessFailure(
         tool,
-        `文件 ${statResult.size} 字节，超过上限 ${rt.policy.maxFileSizeBytes} 字节：${absPath}。已拒读（不载入内存）；请拆分成小文件，或在 ${rt.policy.configPath} 调大 maxFileSizeBytes`,
+        `文件 ${statResult.size} 字节，超过上限 ${rt.policy.maxFileSizeBytes} 字节：${displayPath(absPath)}。已拒读（不载入内存）；请拆分成小文件，或在 ${displayPath(rt.policy.configPath)} 调大 maxFileSizeBytes`,
         [outlineHint("<更小的 markdown 文件路径>")],
         rt.metricsSink,
       ),
@@ -354,15 +363,7 @@ async function loadDocByPath(
     try {
       bytes = await readFile(absPath);
     } catch {
-      return {
-        ok: false,
-        envelope: businessFailure(
-          tool,
-          readFailureReason(displayPath(absPath)),
-          [outlineHint(absPath)],
-          rt.metricsSink,
-        ),
-      };
+      return readFailure(tool, absPath, rt);
     }
     material = `content:${createHash("sha256").update(bytes).digest("hex")}`;
   } else {
@@ -385,15 +386,7 @@ async function loadDocByPath(
       try {
         bytes = await readFile(absPath);
       } catch {
-        return {
-          ok: false,
-          envelope: businessFailure(
-            tool,
-            readFailureReason(displayPath(absPath)),
-            [outlineHint(absPath)],
-            rt.metricsSink,
-          ),
-        };
+        return readFailure(tool, absPath, rt);
       }
     }
     // G1 魔数嗅探 + BOM 剥离（BOM 留着会让首行标题变成 "\uFEFF# 标题"，D 组保真与文档头识别一起破）
@@ -826,7 +819,7 @@ function resolveByHeading(
   if (picked.length === 0) {
     const near = headingCandidates(nodes, want);
     return {
-      miss: `《${want.stripped}》在 ${p.absPath} 的目录里没有匹配的节。${
+      miss: `《${want.stripped}》在 ${displayPath(p.absPath)} 的目录里没有匹配的节。${
         near.length > 0 ? `相近的候选：${byLineAsc(near).map(headingLabel).join("、")}。` : ""
       }目录头部几条可抄的坐标：${copyableRanges(byLineAsc(nodes), 3)}。要么照抄其中一行，要么重取目录`,
     };
@@ -835,7 +828,7 @@ function resolveByHeading(
     // 候选按行号升序：`p.index` 是自底向上装配的，不排会输出"第 5 行、第 1 行"这种倒挂清单
     const listed = byLineAsc(picked);
     return {
-      miss: `《${effective.stripped}》在 ${p.absPath} 里命中 ${listed.length} 个候选节：${listed
+      miss: `《${effective.stripped}》在 ${displayPath(p.absPath)} 里命中 ${listed.length} 个候选节：${listed
         .slice(0, CONFIG.headingCandidateMax)
         .map(headingLabel)
         .join("、")}。把目录那一行的起始行号一起带上（section_line=…）来消歧，不替调用方猜一节出来`,
@@ -853,8 +846,8 @@ function resolveByLine(p: ParsedDoc, nodes: IndexedNode[], line: number): { node
   const near = nearestNode(nodes, line);
   return {
     miss: near
-      ? `第 ${line} 行不落在 ${p.absPath} 任何章节的行号范围内（全文 ${p.lineStarts.length} 行）。最近的一节是《${nodeHeading(near)}》，可抄坐标 section_line=${near.lineRange[0]}（该节范围 ${near.lineRange[0]}-${near.lineRange[1]} 行）——照抄它，或重取目录`
-      : `第 ${line} 行读不到内容：${p.absPath} 没有任何可定位的章节（全文 ${p.lineStarts.length} 行），请重取目录`,
+      ? `第 ${line} 行不落在 ${displayPath(p.absPath)} 任何章节的行号范围内（全文 ${p.lineStarts.length} 行）。最近的一节是《${nodeHeading(near)}》，可抄坐标 section_line=${near.lineRange[0]}（该节范围 ${near.lineRange[0]}-${near.lineRange[1]} 行）——照抄它，或重取目录`
+      : `第 ${line} 行读不到内容：${displayPath(p.absPath)} 没有任何可定位的章节（全文 ${p.lineStarts.length} 行），请重取目录`,
   };
 }
 

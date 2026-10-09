@@ -17,7 +17,7 @@ import { createSmartReadServer } from "../../src/server.js";
 import { Runtime } from "../../src/runtime.js";
 import { CONFIG } from "../../src/config.js";
 import { outlineEntries } from "../../tools/csv.js";
-import { forwardSlash } from "../helpers/paths.js";
+import { forwardSlash, expectDisplayPath } from "../helpers/paths.js";
 
 const TMP = fileURLToPath(new URL("../.tmp/ruling24/", import.meta.url));
 const DOC = `${TMP}locator.md`;
@@ -333,6 +333,7 @@ describe("裁定 24：三态", () => {
     expect(m).toBeTruthy();
     expect(wire).toContain(`{${m![2]}-${m![3]} `); // 报出来的那对坐标必须是目录上印着的一行
     expect(wire).toContain(m![1]); // 报出来的标题也在目录上
+    expectDisplayPath(textOf(rs), DOC); // 台账 P2尾巴③：查无文案里的文档路径过 displayPath
   });
 
   it("查无（标题不存在）：候选或目录头部坐标，总得给出能抄的东西", async () => {
@@ -346,6 +347,7 @@ describe("裁定 24：三态", () => {
     expect(rs.structure_level).toBe("full"); // 裁定 32 §3.1：文档已读，档位照实填（不再谎报 none）
     expect(textOf(rs)).toContain("没有匹配的节");
     expect(textOf(rs)).toMatch(/section_line=\d+/);
+    expectDisplayPath(textOf(rs), DOC); // 台账 P2尾巴③：查无文案里的文档路径过 displayPath
   });
 
   it("抄回来的标题比目录上印的还长：不许静默读成一节，回候选", async () => {
@@ -373,6 +375,7 @@ describe("裁定 24：三态", () => {
     });
     expect(ambiguous.structure_level).toBe("full"); // 裁定 32 §3.1：文档已读，档位照实填（不再谎报 none）
     expect(textOf(ambiguous)).toContain(`命中 ${dup.length} 个候选节`);
+    expectDisplayPath(textOf(ambiguous), DOC); // 台账 P2尾巴③：候选清单文案里的文档路径过 displayPath
     for (const entry of dup) {
       const resolved = await call(client, "smart_read_section", {
         heading: "2.1 配置",
