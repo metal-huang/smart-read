@@ -132,13 +132,10 @@ export function renderOutline(
 }
 
 /**
- * 规模缩写：≥1000 给一位小数的 k（2629 → `2.6k`，1000 → `1k`），以下直给。
- * E1 起语义是 UTF-8 字节数（显示层给人看的模糊缩写，k 按 1000 进制；精确值在 size_bytes 字段里）。
- * **格式不得擅动**：裁定 27 的剥自印尾注匹配以本函数的输出格式为准（含 `2.6k` 缩写形）。
+ * 规模段直印 UTF-8 字节数（2026-10-09 开发者拍板：k 缩写形废止）——盲测实证真 Agent 会猜错
+ * `2.6k` 的单位（猜成千字符），缩写省下的两三个字符买不回单位歧义；全仓与 E1 后一把尺一致。
+ * 精确值同源：尾注印的就是 size_bytes 本身。
  */
-function compactSize(n: number): string {
-  return n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(n);
-}
 
 /** 按码位取前 n 个字符（标题与正文首行都可能含 emoji 代理对，不按 UTF-16 码元切半） */
 function takeChars(text: string, n: number): string {
@@ -204,7 +201,7 @@ export function truncateHeading(title: string, limit: number = CONFIG.outlineLin
 export function outlineLine(entry: OutlineEntry): string {
   const [start, end] = entry.line_range;
   const tags = entry.tags.length > 0 ? ` [${entry.tags.join(", ")}]` : "";
-  const note = ` {${start}-${end} ${entry.children_count} ${compactSize(entry.size_bytes)}}${tags}`;
+  const note = ` {${start}-${end} ${entry.children_count} ${entry.size_bytes}}${tags}`;
   return truncateHeading(entry.title) + note;
 }
 

@@ -3,7 +3,7 @@
  * 一、RFC 4180 读取器（`parseCsv`）：行式 CSV 的通用解析，现作为目录行读取器的内部引擎——
  * 历史语义曾是 `src/rowTable.ts` 行式输出的消费方，该编码器 2026-10-09 已随裁定删除。
  * 二、目录行读取器（裁定 20）：把 `structure.outline` 的 Markdown 行还原成条目对象，
- * 让断言不必关心尾注语法。注意**还原是有损的**：`section_id` 不出网，规模是缩写值（`2.6k` 还原成 2600）；
+ * 让断言不必关心尾注语法。注意**还原是有损的**：`section_id` 不出网，规模自 2026-10-09 起是直印字节数（无缩写、可精确断言）；
  * 开态（裁定 21）下叶子节的正文首行与它的行号随 `- ` 追加行出网，读者把它归回上一条。
  */
 import type { OutlineEntry } from "../src/types.js";
@@ -49,15 +49,15 @@ export function parseCsv(text: string): string[][] {
  * （如标题 `## P {1-2 0 3} [x`），非贪婪 title 会提前收口、tags 段吞过真尾注——只影响本读取器
  * （生产端从不回读大纲行），遇到请改标题，不为它加语法。 */
 const OUTLINE_LINE =
-  /^(?<title>.*?) \{(?<start>\d+)-(?<end>\d+) (?<children>\d+) (?<scale>[\d.]+k?)\}(?: \[(?<tags>[^\]]*)\])?$/;
+  /^(?<title>.*?) \{(?<start>\d+)-(?<end>\d+) (?<children>\d+) (?<scale>\d+)\}(?: \[(?<tags>[^\]]*)\])?$/;
 
 /** 开态追加行（裁定 21）：`- 正文首行前 40 字… {那句话自己的行号}`，归属上一条目录行。
  * 文本段要求非空白起头（索引期 preview 已 trim）：`-  ` 双空格前缀直接不认——那是对外形态的偏差，不是可读变体。 */
 const FIRST_LINE_ROW = /^- (?<text>\S.*) \{(?<line>\d+)\}$/;
 
-/** 尾注里的规模是缩写值：`2.6k` → 2600、`400` → 400（不可用于精确断言） */
+/** 尾注里的规模：2026-10-09 起直印 UTF-8 字节数（k 缩写形废止），此处直接取数即可精确断言 */
 function parseScale(text: string): number {
-  return text.endsWith("k") ? Math.round(Number(text.slice(0, -1)) * 1000) : Number(text);
+  return Number(text);
 }
 
 /**

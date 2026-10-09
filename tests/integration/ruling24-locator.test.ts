@@ -30,7 +30,7 @@ const SIB_DOC = `${TMP}siblings.md`;
 const CHUNKS_DOC = `${TMP}multi-chunks.md`;
 /** 裁定 27 钉子载体：一节高频词足够多，目录行印出 {…} 尾注与 [tags] 两段（对齐"服务划分"真实现场） */
 const WHOLE_DOC = `${TMP}whole-line.md`;
-/** 裁定 27 钉子载体：单节 token 估算破千，尾注规模段印成 k 缩写形（2.6k 那类） */
+/** 裁定 27 钉子载体：单节 UTF-8 字节数破千（正文量足够大），尾注规模段印成 4-5 位数直印字节 */
 const KSCALE_DOC = `${TMP}k-scale.md`;
 /** 裁定 27 对抗载体：真标题自带尾巴——非数字 {…}、逐字撞尾注数字格式，外加《2 参考》短标题 */
 const ADV_DOC = `${TMP}adversarial-tail.md`;
@@ -79,7 +79,7 @@ const WHOLE_BODY = [
   "部署正文。",
 ].join("\n");
 
-/** 裁定 27：单节正文顶到 token 估算破千，尾注规模段印 k 缩写形 */
+/** 裁定 27：单节正文顶到 UTF-8 字节数破千，尾注规模段直印千位以上数字 */
 const KSCALE_BODY = [
   "# 长节文档",
   "引子。",
@@ -654,12 +654,12 @@ describe("裁定 27：整行照抄（含自印尾巴）走第四级", () => {
     }
   });
 
-  it("规模段是 k 缩写形（2.6k 那类）：整行照抄同样直达", async () => {
+  it("规模段是千位以上直印字节（2026-10-09 起 k 缩写形废止）：整行照抄同样直达", async () => {
     const { client } = await setup();
     const { env, entries, wire } = await toc(client, KSCALE_DOC);
     const target = byTitle(entries, "业务连续性设计");
     const line = wire.split("\n").find((l) => l.startsWith("## 业务连续性设计 {"))!;
-    expect(line).toMatch(/\{\d+-\d+ \d+ [\d.]+k\}/); // 前提：规模段印的真是 k 缩写形
+    expect(line).toMatch(/\{\d+-\d+ \d+ \d{4,}\}/); // 前提：规模段印的真是千位以上直印字节
     const clean = await call(client, "smart_read_section", {
       heading: "## 业务连续性设计",
       path: KSCALE_DOC,

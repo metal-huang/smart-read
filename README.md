@@ -67,7 +67,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
       "total_sections": 30, "max_depth": 3,
       "truncated": false, "next_outline_from_line": null, "remaining_entries": 0,
       "presentation": { "form": "tree", "folded_below_level": null, "encoding": "markdown" },
-      "outline": "# PRD：SmartRead MCP —— 面向 Agent 的结构感知渐进式文档阅读工具 {1-410 8 28.2k} [裁定, v1, 标题, 大纲, 行号]\n## 第一部分：背景与动机 {9-81 5 3.2k} [部分, 动机, 背景]\n### 1.1 要解决的问题 {11-22 0 366} [问题, 范式, 读取, 全文, 三种]"
+      "outline": "# PRD：SmartRead MCP —— 面向 Agent 的结构感知渐进式文档阅读工具 {1-410 8 28200} [裁定, v1, 标题, 大纲, 行号]\n## 第一部分：背景与动机 {9-81 5 3200} [部分, 动机, 背景]\n### 1.1 要解决的问题 {11-22 0 366} [问题, 范式, 读取, 全文, 三种]"
     },
     "structure_quality": { "score": 0.47, "strategy_hint": "结构中等，建议下钻与 smart_read_search 结合",
       "metrics": { "heading_density": 1.24, "avg_paragraph_tokens": 867, "lexical_cohesion": 0.111, "top_term_dispersion": 0.53 } }
@@ -91,11 +91,11 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 ```
 
 - 标题**不美化**：闭合井号 `## 标题 ##`、多余空格、行内标记一律原样保留，setext 标题（下面压 `====` 那种）就没有井号——因为"这一行逐字等于源文件那一行"比好看值钱。唯一的例外是**超长标题**：超过 2000 字符只留前 2000，并加 `...(超 2000 字符已截)`。
-- 层级看井号，我们**不按深度补写**；`{}` 从**行尾往前**剥，所以标题里自己写成一串 `{5-24 4 2.6k}` 也能完整还原。
+- 层级看井号，我们**不按深度补写**；`{}` 从**行尾往前**剥，所以标题里自己写成一串 `{5-24 4 2629}` 也能完整还原。
 
 **2）取那一节的正文：**`smart_read_section({ path: "docs/prd/....md", section_line: 11, doc_version: "<第 1 步回带的戳>" })`——或者只把标题抄回来 `smart_read_section({ path: "docs/prd/....md", heading: "### 1.1 要解决的问题", doc_version: "..." })`，标题与行号至少给一个，两个都给时以标题定位、行号当核对。**要从这里学两句**：目录那一行里不含文档坐标，所以 **`path` 必填**（2026-09-28 裁定 28）——它就是这次读哪份文档的锚；**`doc_version` 同必填**（2026-10-02 裁定 30）——它就是"你手里坐标取自哪个版本"的戳，outline/search 响应回带，照抄即可。戳对不上时本次调用直接失败（裁定 32 §7），请重取目录拿当前版本的戳重试。
 
-返回 `content`（含标题行原文）、`section_id`、`line_range`、`breadcrumb`（父/前/后 + 同级总数）、`children`。正文超过 3000 token 就切在段落边界并给 `next_content_offset`，回传即续读——**绝不会截了就算**。
+返回 `content`（含标题行原文）、`section_id`、`line_range`、`breadcrumb`（父/前/后 + 同级总数）、`children`。正文超过单节预算（`sectionByteBudget`，默认 6000 字节）就切在段落边界并给 `next_content_offset`，回传即续读——**绝不会截了就算**。
 
 文件在你取完目录后被改过？这一节照样给你，只是在 `notices` 里明说：
 

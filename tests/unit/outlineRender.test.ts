@@ -314,11 +314,16 @@ describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判�
 
   it("尾注形状回归（DESIGN §11 待办 9 欠的那条）：标题里连两段都像尾注，还原仍逐字正确", () => {
     // 防的是将来有人把"从行尾往前剥最后一段"改成"从左往右找第一个花括号"——那会悄悄吃掉标题
-    const src = "# 正常节\n\n正文。\n\n## 配置 {5-24 4 2.6k}\n\n内容。\n\n## 更狠 {1-1 0 1k} {2-2 0 2k}\n\n内容。\n";
+    const src =
+      "# 正常节\n\n正文。\n\n## 配置 {5-24 4 2629}\n\n内容。\n\n## 更狠 {1-1 0 1000} {2-2 0 2000}\n\n内容。\n";
     const rendered = renderOutline(rootsOf(src), GOOD, Buffer.byteLength(src, "utf8"), OFF);
     const wire = renderOutlineLines(rendered.entries, FLC);
     const parsed = outlineEntries({ presentation: rendered.presentation, outline: wire });
-    expect(parsed.map((e) => e.title)).toEqual(["# 正常节", "## 配置 {5-24 4 2.6k}", "## 更狠 {1-1 0 1k} {2-2 0 2k}"]);
+    expect(parsed.map((e) => e.title)).toEqual([
+      "# 正常节",
+      "## 配置 {5-24 4 2629}",
+      "## 更狠 {1-1 0 1000} {2-2 0 2000}",
+    ]);
   });
 });
 
