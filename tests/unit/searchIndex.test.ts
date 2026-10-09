@@ -54,7 +54,7 @@ describe("BM25 命中与排序", () => {
   it("命中按节 BM25 分降序：tf 更高的 Beta 排在 Alpha 前", () => {
     const hits = search("install");
     expect(hits.map((h) => h.line)).toEqual([6, 4]);
-    expect(hits.every((h) => h.method === "bm25")).toBe(true);
+    expect(hits.every((h) => h.method === "exact")).toBe(true);
   });
 
   it("PREAMBLE 桶同样参与命中", () => {
@@ -84,7 +84,33 @@ describe("CJK：bigram 与单字 unigram", () => {
   it("单字查询靠 unigram 命中（tokenizer 只出 bigram，不补 unigram 则单字永远查无）", () => {
     const hits = search("装", CJK_DOC);
     expect(hits.map((h) => h.line).sort()).toEqual([1, 2]);
-    expect(hits.every((h) => h.method === "bm25")).toBe(true);
+    expect(hits.every((h) => h.method === "exact")).toBe(true);
+  });
+});
+
+describe("命中标注分层（DESIGN search命中标注分层，裁定 S1/S2）", () => {
+  it("多词查询：含全部查询词的行标 exact", () => {
+    const hits = search("alpha install");
+    expect(hits.find((h) => h.line === 4)!.method).toBe("exact");
+  });
+
+  it("多词查询：只含部分查询词的行标 partial（旧行为在此丢弃命中词信息）", () => {
+    // 行 6 只含 install、行 7 只含 alpha——任一命中词即命中，但都不齐
+    const hits = search("alpha install");
+    expect(hits.find((h) => h.line === 6)!.method).toBe("partial");
+    expect(hits.find((h) => h.line === 7)!.method).toBe("partial");
+  });
+
+  it("查询词去重：重复词不抬高全中门槛", () => {
+    const hits = search("install install install");
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits.every((h) => h.method === "exact")).toBe(true);
+  });
+
+  it("子串语义钉死：双字查询命中包含它的长词所在行，落 exact（对标 Grep）", () => {
+    const hits = search("走神", "# 甲\n迷走神经张力。");
+    expect(hits.map((h) => h.line)).toEqual([2]);
+    expect(hits[0].method).toBe("exact");
   });
 });
 

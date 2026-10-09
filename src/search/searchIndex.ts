@@ -131,11 +131,18 @@ export interface SearchHit {
   docId: string;
   /** 属主节的 BM25 分（同节命中同分，排序键；不进呈现） */
   score: number;
-  method: "bm25" | "fuzzy";
+  /**
+   * 命中档位（DESIGN search命中标注分层，裁定 S1/S2）：exact=该行含**全部**查询词；
+   * partial=该行只含部分查询词（多词查询才有）；fuzzy=拼写容错兜底层（整层恒标，裁定 3）。
+   * 主层每条命中都要求该行切词后确含查询词之一——exact/partial 只表达"命中词齐不齐"，
+   * 单词查询的主层命中恒为 exact，即确定性存在性核对的依据。
+   */
+  method: "exact" | "partial" | "fuzzy";
 }
 
-/** 用打分词集扫正分节的属主行，产出行级命中；按（分降序, 行号升序）排序 */
-function collectHits(index: SearchIndex, terms: readonly string[], method: SearchHit["method"]): SearchHit[] {
+/** 用打分词集扫正分节的属主行，产出行级命中；按（分降序, 行号升序）排序。
+ *  layer 只区分主层/兜底：兜底整层恒标 fuzzy（裁定 3 不混合）；主层按行级命中词数分 exact/partial。 */
+function collectHits(index: SearchIndex, terms: readonly string[], layer: "bm25" | "fuzzy"): SearchHit[] {
   const termSet = new Set(terms);
   const corpus = { docFreq: index.docFreq, docCount: index.docs.length };
   const hits: SearchHit[] = [];
@@ -144,12 +151,15 @@ function collectHits(index: SearchIndex, terms: readonly string[], method: Searc
     if (score <= 0) continue;
     for (const n of doc.lines) {
       const lineTokens = new Set(indexTokens(sliceLines(index.source, index.lineStarts, n, n)));
-      for (const t of termSet) {
-        if (lineTokens.has(t)) {
-          hits.push({ line: n, docId: doc.id, score, method });
-          break;
-        }
-      }
+      let matched = 0;
+      for (const t of termSet) if (lineTokens.has(t)) matched++;
+      if (matched === 0) continue;
+      hits.push({
+        line: n,
+        docId: doc.id,
+        score,
+        method: layer === "fuzzy" ? "fuzzy" : matched === termSet.size ? "exact" : "partial",
+      });
     }
   }
   return hits.sort((a, b) => b.score - a.score || a.line - b.line);

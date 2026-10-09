@@ -74,7 +74,7 @@ interface SearchPayload {
 const searchPayload = (e: Envelope): SearchPayload => e.payload as SearchPayload;
 
 /** 命中行 `行号 方式: 原文` / 上下文行 `行号-原文` / 锚点行 `## 标题 {起-止}` 的三类读者 */
-const HIT_ROW = /^(\d+) (bm25|fuzzy): (.*)$/;
+const HIT_ROW = /^(\d+) (exact|partial|fuzzy): (.*)$/;
 const CONTEXT_ROW = /^\d+-/;
 const ANCHOR_ROW = /^## .+ \{\d+-\d+\}$/;
 
@@ -199,7 +199,7 @@ describe("smart_read_search 端到端（AC-4）", () => {
     expect(enLines[0]).toMatch(ANCHOR_ROW);
     expect(enLines[0]).toContain("## 安装");
     expect(hitRows(en.results).map((m) => Number(m[1]))).toEqual([5, 6]);
-    expect(en.results).toContain("5 bm25: 使用 npm install 安装全部依赖。");
+    expect(en.results).toContain("5 exact: 使用 npm install 安装全部依赖。");
     // 默认 context=0：没有任何 `行号-原文` 上下文行
     expect(enLines.some((l) => CONTEXT_ROW.test(l))).toBe(false);
 
@@ -358,7 +358,7 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
     const p = searchPayload(envelope);
     expect(p.total_hits).toBe(2);
     // frontmatter 行经 PREAMBLE 桶可搜（无锚点）；裁定①后 line 把手对散行区同样有效
-    expect(p.results.split("\n")[0]).toBe("3 bm25: zqxy: 甲乙丙");
+    expect(p.results.split("\n")[0]).toBe("3 exact: zqxy: 甲乙丙");
     expect(p.results).toContain("# 正文 {6-8}");
     expect(envelope.next_actions_hint).toContain(
       `smart_read_section(section_line=3, path=${JSON.stringify(forwardSlash(FM_DOC))}, doc_version=${JSON.stringify(envelope.doc_version)})`,

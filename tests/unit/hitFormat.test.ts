@@ -25,7 +25,7 @@ const DOC = [
 
 const idx = buildSearchIndex(indexSections(parseStructure(DOC)).roots, DOC, buildLineStarts(DOC));
 const owner = (n: number) => idx.lineOwner.get(n)!;
-const hit = (line: number, score: number, method: SearchHit["method"] = "bm25"): SearchHit => ({
+const hit = (line: number, score: number, method: SearchHit["method"] = "exact"): SearchHit => ({
   line,
   docId: owner(line),
   score,
@@ -41,19 +41,19 @@ describe("锚点 run-length 分组", () => {
     expect(text).toBe(
       [
         "## Beta {5-7}",
-        "6 bm25: beta install install",
+        "6 exact: beta install install",
         "# Alpha {3-7}",
-        "4 bm25: alpha body install",
+        "4 exact: alpha body install",
         "# Gamma {8-9}",
-        "9 bm25: gamma body",
-        "1 bm25: 前言 lead paragraph",
+        "9 exact: gamma body",
+        "1 exact: 前言 lead paragraph",
       ].join("\n"),
     );
   });
 
   it("同节连续命中锚点只印一次", () => {
     const { text } = fmt([hit(5, 2), hit(6, 1)]);
-    expect(text).toBe("## Beta {5-7}\n5 bm25: ## Beta\n6 bm25: beta install install");
+    expect(text).toBe("## Beta {5-7}\n5 exact: ## Beta\n6 exact: beta install install");
   });
 
   it("按分数不相邻地折返同节时锚点重印（run-length 的代价，裁定在案）", () => {
@@ -66,11 +66,11 @@ describe("锚点 run-length 分组", () => {
     const prose = "第一段 install 在这里。\n\n第二段继续 install。";
     const pi = buildSearchIndex(indexSections(parseStructure(prose)).roots, prose, buildLineStarts(prose));
     const hits: SearchHit[] = [
-      { line: 1, docId: "chunk-1", score: 2, method: "bm25" },
-      { line: 3, docId: "chunk-1", score: 1, method: "bm25" },
+      { line: 1, docId: "chunk-1", score: 2, method: "exact" },
+      { line: 3, docId: "chunk-1", score: 1, method: "exact" },
     ];
     const { text } = formatHits(hits, pi, OPTS);
-    expect(text).toBe("1 bm25: 第一段 install 在这里。\n3 bm25: 第二段继续 install。");
+    expect(text).toBe("1 exact: 第一段 install 在这里。\n3 exact: 第二段继续 install。");
   });
 
   it("method 标在每条命中上（fuzzy 层整层标注）", () => {
@@ -83,16 +83,16 @@ describe("原文截断（紧凑配套①）", () => {
   it("超 lineChars 码位截断并加 …，CJK 按码位不按码元", () => {
     const longDoc = ["# A", "安".repeat(250)].join("\n");
     const li = buildSearchIndex(indexSections(parseStructure(longDoc)).roots, longDoc, buildLineStarts(longDoc));
-    const hits: SearchHit[] = [{ line: 2, docId: li.lineOwner.get(2)!, score: 1, method: "bm25" }];
+    const hits: SearchHit[] = [{ line: 2, docId: li.lineOwner.get(2)!, score: 1, method: "exact" }];
     const { text } = formatHits(hits, li, OPTS);
-    expect(text).toBe(`# A {1-2}\n2 bm25: ${"安".repeat(200)}…`);
+    expect(text).toBe(`# A {1-2}\n2 exact: ${"安".repeat(200)}…`);
   });
 });
 
 describe("context=N（grep 的 :/- 惯例）", () => {
   it("命中行前后各 N 行以 行号-原文 给出", () => {
     const { text } = fmt([hit(6, 1)], { context: 1 });
-    expect(text).toBe("## Beta {5-7}\n5-## Beta\n6 bm25: beta install install\n7-tail of alpha");
+    expect(text).toBe("## Beta {5-7}\n5-## Beta\n6 exact: beta install install\n7-tail of alpha");
   });
 
   it("本身就是命中的行不当上下文重复印", () => {
@@ -103,10 +103,10 @@ describe("context=N（grep 的 :/- 惯例）", () => {
         "# Alpha {3-7}",
         "2-",
         "3-# Alpha",
-        "4 bm25: alpha body install",
+        "4 exact: alpha body install",
         "5-## Beta",
         "## Beta {5-7}",
-        "6 bm25: beta install install",
+        "6 exact: beta install install",
         "7-tail of alpha",
         "8-# Gamma",
       ].join("\n"),
@@ -136,7 +136,7 @@ describe("双闸（条数 + 字节，先到先停）", () => {
     const r = fmt([hit(6, 1)], { maxBytes: 1, context: 2 });
     expect(r.shownHits).toBe(1);
     // 预算连必保件都不够时必保件照给（防死锁），但上下文一行都不许漏进来
-    expect(r.text).toBe("## Beta {5-7}\n6 bm25: beta install install");
+    expect(r.text).toBe("## Beta {5-7}\n6 exact: beta install install");
   });
 
   it("相邻命中共享的上下文行只印一次（printed 去重，P4 审查补测）", () => {
@@ -193,7 +193,7 @@ describe("2026-09-26 审查返修", () => {
   it("锚点标题与大纲同尺限长（超 2000 码位截断加后缀，锚点行与目录行逐字可比对）", () => {
     const longDoc = [`# ${"长".repeat(2100)}`, "body hit"].join("\n");
     const li = buildSearchIndex(indexSections(parseStructure(longDoc)).roots, longDoc, buildLineStarts(longDoc));
-    const hits: SearchHit[] = [{ line: 2, docId: li.lineOwner.get(2)!, score: 1, method: "bm25" }];
+    const hits: SearchHit[] = [{ line: 2, docId: li.lineOwner.get(2)!, score: 1, method: "exact" }];
     const anchor = formatHits(hits, li, OPTS).text.split("\n")[0]!;
     expect(anchor).toContain(LINE_TRUNC_MARK);
     expect(anchor).toMatch(/ \{1-2\}$/);

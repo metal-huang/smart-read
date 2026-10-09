@@ -997,7 +997,7 @@ describe("§3.1.5 跨工具文档解析规则（裁定 10；2026-09-28 裁定 28
     // 批 B 落地后的真实行为：grep 式命中清单，path 指定的 B 的标题行命中
     const payload = hitB.payload as { total_hits: number; results: string; truncated: boolean };
     expect(payload.total_hits).toBeGreaterThan(0);
-    expect(payload.results).toContain("bm25:");
+    expect(payload.results).toContain("exact:");
     expect(payload.results).toContain("# 共享标题 {1-");
     // 换 path 即换文档：A 的命中回带 A 的版本戳
     const hitA = await search(client, DUP_A, "共享标题", {});
