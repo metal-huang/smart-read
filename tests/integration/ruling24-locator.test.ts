@@ -538,6 +538,33 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
     ]);
   });
 
+  it("读完容器节：hint 两种走法并列给全——第一个子节（展开）与文档顺序下一节（跳过子树），行号由服务端算好", async () => {
+    const { client } = await setup();
+    const { env, entries } = await toc(client, DOC);
+    // 「安装指南」是容器节：第一个子节是首个「2.1 配置」，文档序下一节（跳过子树）是「# 运行」
+    const guide = byTitle(entries, "安装指南");
+    const cfg = byTitle(entries, "2.1 配置");
+    const run = byTitle(entries, "运行");
+    const rs = await call(client, "smart_read_section", {
+      section_line: guide.line_range[0],
+      path: DOC,
+      doc_version: env.doc_version!,
+    });
+    expect(rs.next_actions_hint).toEqual([
+      `smart_read_section(section_line=${cfg.line_range[0]}, depth=0, path=${JSON.stringify(forwardSlash(DOC))}, doc_version=${JSON.stringify(env.doc_version!)})`,
+      `smart_read_section(section_line=${run.line_range[0]}, depth=0, path=${JSON.stringify(forwardSlash(DOC))}, doc_version=${JSON.stringify(env.doc_version!)})`,
+      `smart_read_search(query='<关键词或问题>', path=${JSON.stringify(forwardSlash(DOC))})`,
+    ]);
+    // 第二条（跳过子树）照抄即读：必须落在「# 运行」那一节，而不是容器节的子树里
+    const copied = await call(client, "smart_read_section", {
+      section_line: run.line_range[0],
+      path: DOC,
+      doc_version: env.doc_version!,
+    });
+    expect(rangeOf(copied)).toEqual(run.line_range);
+    expect(contentOf(copied)).toContain("正文乙");
+  });
+
   it("降级文档（chunk）：把手同样可抄——breadcrumb.next 指下一组、无父节键，叶子 hint 同款", async () => {
     const { client } = await setup();
     const { env, entries } = await toc(client, CHUNKS_DOC);

@@ -635,6 +635,30 @@ function nextInDocOrder(roots: IndexedNode[], node: IndexedNode): IndexedNode | 
   return nxt;
 }
 
+/**
+ * 跳过 node 整棵子树后的下一个标题（先根序里 node 子树之后访问的第一个节点）。
+ * 与 nextInDocOrder 的分工：后者是严格先根后继——对容器节返回第一个子节（「往下展开」）；
+ * 本函数是兄弟后继——对容器节返回子树之后的首个标题（「顺序读完往后翻」），对叶子节两者恒等。
+ * 找到但本层无右侧兄弟 ⇒ 返回 undefined（真答案，答案不在更深祖先层）；整棵树找不到 node ⇒ 同样
+ * undefined，但那只发生在 node 不属于 roots 的调用错误下，调用点两侧都拿真节点进来。
+ */
+function nextAfterSubtree(roots: IndexedNode[], node: IndexedNode): IndexedNode | undefined {
+  const NOT_FOUND = Symbol("not-found");
+  const walk = (nodes: IndexedNode[]): IndexedNode | undefined | typeof NOT_FOUND => {
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      if (n === node) return nodes[i + 1]; // 右侧兄弟标题即答案；本层到头则交由返回 undefined 表达
+      if (n.children.length > 0) {
+        const r = walk(n.children);
+        if (r !== NOT_FOUND) return r;
+      }
+    }
+    return NOT_FOUND;
+  };
+  const r = walk(roots);
+  return r === NOT_FOUND ? undefined : r;
+}
+
 /** 空白字符判定用集合而不是正则：§2.3 的门禁规则会拦"行首井号"式正则，这里也就不留歧义 */
 const SPACE_CHARS = new Set([" ", "\t", "\n", "\r", "\v", "\f"]);
 
@@ -1094,7 +1118,15 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
   } else if (startHints.length > 0) {
     hints = [...startHints, searchHint(p.absPath)];
   } else if (node.children.length > 0) {
-    hints = [sectionHint(p.absPath, node.children[0].lineRange, 0, docVersion), searchHint(p.absPath)];
+    // 容器节的两种合法走法并列给全（台账 20261009「容器节hint双轨」）：①第一个子节=往下展开
+    // （严格先根后继）；②nextAfterSubtree=跳过子树顺序读（兄弟后继）。两条行号都由服务端算好，
+    // 调用方抄即用、不必自己遍历标题树；语义区别在 section 工具描述里说明。已是全文最后一节时只有①。
+    const nxt = nextAfterSubtree(p.roots, node);
+    hints = [
+      sectionHint(p.absPath, node.children[0].lineRange, 0, docVersion),
+      ...(nxt ? [sectionHint(p.absPath, nxt.lineRange, 0, docVersion)] : []),
+      searchHint(p.absPath),
+    ];
   } else {
     // 裁定 25：读完叶子节的下一步是文档顺序上的下一节（前序扁平序列的下一个节点）；
     // 已是全文最后一节时回退 search——原来一律指 status，而 status 给不出"接下来读哪"
