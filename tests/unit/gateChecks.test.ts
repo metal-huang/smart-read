@@ -144,6 +144,22 @@ describe("doc-links 子进程（2026-10-07：仓内文档不写指向本地草�
     expect(r.out).toContain("AGENTS.md §3");
     expect(r.out).toContain("只写条目名");
   });
+  it(
+    "reference-style 定义行 [x]: ../backlog/y.md ⇒ 退出 1（2026-10-09 台账 P2尾巴①，亲测曾逃逸）",
+    { timeout: 20000 },
+    () => {
+      const dead = tmpFile("dead-ref.md", "背景见[复审报告]一节。\n\n[复审报告]: ../backlog/some-entry.md\n");
+      const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("AGENTS.md §3");
+    },
+  );
+  it("URL 编码形 backlog%2F ⇒ 退出 1（先归一化再判）", { timeout: 20000 }, () => {
+    const dead = tmpFile("dead-encoded.md", "背景见[复审报告](docs/backlog%2Fsome-entry.md)一节。\n");
+    const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("AGENTS.md §3");
+  });
   it("纯文字台账表述（无 markdown 链接）放行", { timeout: 20000 }, () => {
     const ok = tmpFile("ok.md", "见本地工程台账『复审报告』。\n");
     const r = runGate("gate/doc-links.mjs", [`--files=${ok}`]);
