@@ -85,7 +85,7 @@ describe("反斜杠静默无响应（本地工程台账 2026-10-05 条）", () =
       });
       expect(await waitFor(() => s.responseFor(1) !== undefined)).toBe(true);
 
-      // 关键行：hint 解码后的单反斜杠路径被照抄回请求——\P \. 是非法 JSON 转义。
+      // 关键行：hint 解码后的单反斜杠路径被照抄回请求——\d \x 是非法 JSON 转义。
       // 手工拼串（不走 JSON.stringify，那会把转义做合法、测不到断点）。
       const badLine =
         '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"smart_read_outline","arguments":{"path":"D:\\docs\\x.md"}}}'.replace(
