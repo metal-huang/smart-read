@@ -641,24 +641,28 @@ function nextInDocOrder(roots: IndexedNode[], node: IndexedNode): IndexedNode | 
  * 跳过 node 整棵子树后的下一个标题（先根序里 node 子树之后访问的第一个节点）。
  * 与 nextInDocOrder 的分工：后者是严格先根后继——对容器节返回第一个子节（「往下展开」）；
  * 本函数是兄弟后继——对容器节返回子树之后的首个标题（「顺序读完往后翻」），对叶子节两者恒等。
- * 找到但本层无右侧兄弟 ⇒ 返回 undefined（真答案，答案不在更深祖先层）；整棵树找不到 node ⇒ 同样
- * undefined，但那只发生在 node 不属于 roots 的调用错误下，调用点两侧都拿真节点进来。
+ * 三态回传（2026-10-10 对抗审查红项修复：初版把「本层无右兄弟」的 undefined 当已找到上抛，
+ * 嵌套末容器——如 甲一乙——会丢掉祖先层的 甲二）：NOT_FOUND=node 不在本子树；EXHAUSTED=node
+ * 在本子树且子树后本层再无兄弟——上层收到 EXHAUSTED 在**自己这层**的余下兄弟里接着找，逐层接力。
  */
 function nextAfterSubtree(roots: IndexedNode[], node: IndexedNode): IndexedNode | undefined {
   const NOT_FOUND = Symbol("not-found");
-  const walk = (nodes: IndexedNode[]): IndexedNode | undefined | typeof NOT_FOUND => {
+  const EXHAUSTED = Symbol("exhausted");
+  const walk = (nodes: IndexedNode[]): IndexedNode | typeof NOT_FOUND | typeof EXHAUSTED => {
     for (let i = 0; i < nodes.length; i++) {
       const n = nodes[i];
-      if (n === node) return nodes[i + 1]; // 右侧兄弟标题即答案；本层到头则交由返回 undefined 表达
+      if (n === node) return nodes[i + 1] ?? EXHAUSTED;
       if (n.children.length > 0) {
         const r = walk(n.children);
-        if (r !== NOT_FOUND) return r;
+        if (r === NOT_FOUND) continue;
+        if (r === EXHAUSTED) return nodes[i + 1] ?? EXHAUSTED;
+        return r;
       }
     }
     return NOT_FOUND;
   };
   const r = walk(roots);
-  return r === NOT_FOUND ? undefined : r;
+  return r === NOT_FOUND || r === EXHAUSTED ? undefined : r;
 }
 
 /** 空白字符判定用集合而不是正则：§2.3 的门禁规则会拦"行首井号"式正则，这里也就不留歧义 */
@@ -1218,9 +1222,14 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
     } else if (formatted.truncated) {
       // 2026-10-09 盲测战利品（台账「search 的 refine 建议 notice 触发条件不透明」）：原英文
       // "Refine query…" 在 26 命中/limit=5 时照样印，把「显示条数被截断」说成「该收紧查询」，
-      // 提示与事实打架。改为先报命中总数事实，再给对症指引（台账既定方向：中文+事实+指引）。
+      // 提示与事实打架。改为先报命中总数事实，再按闸型给对症指引（2026-10-10 对抗审查黄项：
+      // 字节闸场景「调高 limit」无效——shown < maxHits 即字节闸先停，条数闸场景 shown==maxHits）。
       notices.push(
-        `命中 ${formatted.totalHits} 条，只显示前 ${formatted.shownHits} 条：调高 limit 可看更多，或收紧查询缩小范围`,
+        formatted.shownHits >= maxHits
+          ? args.limit !== undefined && args.limit < CONFIG.searchMaxHits
+            ? `命中 ${formatted.totalHits} 条，本次按 limit=${args.limit} 只显示前 ${formatted.shownHits} 条——要看更多调高 limit（上限 ${CONFIG.searchMaxHits}），或收紧查询缩小范围`
+            : `命中 ${formatted.totalHits} 条，只显示前 ${formatted.shownHits} 条——limit 已到上限 ${CONFIG.searchMaxHits}，收紧查询缩小范围`
+          : `命中 ${formatted.totalHits} 条，整次响应 40 KB 预算只装下前 ${formatted.shownHits} 条——收紧查询缩小范围，或用 smart_read_section 精读命中所在节`,
       );
     }
     // P2-9 双通道之二：人话说明裁减为什么发生（整次响应 40 KB 主闸），并指路 section 精读

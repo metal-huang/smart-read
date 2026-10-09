@@ -34,6 +34,8 @@ const WHOLE_DOC = `${TMP}whole-line.md`;
 const KSCALE_DOC = `${TMP}k-scale.md`;
 /** 裁定 27 对抗载体：真标题自带尾巴——非数字 {…}、逐字撞尾注数字格式，外加《2 参考》短标题 */
 const ADV_DOC = `${TMP}adversarial-tail.md`;
+/** 双后继对抗载体（2026-10-10 对抗审查红项）：嵌套末容器（东一乙）与全文末容器（西）两种形态 */
+const NEST_DOC = `${TMP}nested-container.md`;
 
 /** 首标题前有散文、末尾有无标题散文、中间有一对同名节 */
 const BODY = [
@@ -143,6 +145,38 @@ beforeAll(() => {
   writeFileSync(DOC, BODY, "utf8");
   writeFileSync(LONG_DOC, `# 头部\n引子。\n\n## ${LONG_TITLE}\n这一节的正文。\n`, "utf8");
   writeFileSync(HASH_DOC, "# #define 用法\n甲文。\n\n## #define 用法\n乙文。\n", "utf8");
+  writeFileSync(
+    NEST_DOC,
+    [
+      "# 东",
+      "东正文。",
+      "",
+      "## 东一",
+      "东一正文。",
+      "",
+      "### 东一甲",
+      "东一甲正文。",
+      "",
+      "### 东一乙",
+      "东一乙正文。",
+      "",
+      "#### 东一乙丙",
+      "东一乙丙正文。",
+      "",
+      "## 东二",
+      "东二正文。",
+      "",
+      "# 西",
+      "西正文。",
+      "",
+      "## 西一",
+      "西一正文。",
+      "",
+      "### 西一甲",
+      "西一甲正文。",
+    ].join("\n"),
+    "utf8",
+  );
   writeFileSync(FLAT_DOC, FLAT_BODY, "utf8");
   writeFileSync(
     SIB_DOC,
@@ -563,6 +597,41 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
     });
     expect(rangeOf(copied)).toEqual(run.line_range);
     expect(contentOf(copied)).toContain("正文乙");
+  });
+
+  it("双后继对抗形态：嵌套末容器不丢祖先层兄弟，全文末容器只有展开一条（2026-10-10 对抗审查红项钉子）", async () => {
+    const { client } = await setup();
+    const { env, entries } = await toc(client, NEST_DOC);
+    const sec = (e: OutlineEntry) =>
+      `smart_read_section(section_line=${e.line_range[0]}, depth=0, path=${JSON.stringify(forwardSlash(NEST_DOC))}, doc_version=${JSON.stringify(env.doc_version!)})`;
+    // 嵌套末容器「东一乙」：子树后本层无右兄弟，答案在祖先层「东二」——三态接力必须逐层找到它
+    const mid = await call(client, "smart_read_section", {
+      section_line: byTitle(entries, "东一乙").line_range[0],
+      path: NEST_DOC,
+      doc_version: env.doc_version!,
+    });
+    expect(mid.next_actions_hint).toEqual([
+      sec(byTitle(entries, "东一乙丙")),
+      sec(byTitle(entries, "东二")),
+      expect.stringContaining("smart_read_search("),
+    ]);
+    // 照抄第二条即落在祖先层兄弟，而不是本层兜圈子
+    const copied = await call(client, "smart_read_section", {
+      section_line: byTitle(entries, "东二").line_range[0],
+      path: NEST_DOC,
+      doc_version: env.doc_version!,
+    });
+    expect(rangeOf(copied)).toEqual(byTitle(entries, "东二").line_range);
+    // 全文末容器「西」：子树后整棵树到头——只有展开①，没有②
+    const last = await call(client, "smart_read_section", {
+      section_line: byTitle(entries, "西").line_range[0],
+      path: NEST_DOC,
+      doc_version: env.doc_version!,
+    });
+    expect(last.next_actions_hint).toEqual([
+      sec(byTitle(entries, "西一")),
+      expect.stringContaining("smart_read_search("),
+    ]);
   });
 
   it("降级文档（chunk）：把手同样可抄——breadcrumb.next 指下一组、无父节键，叶子 hint 同款", async () => {

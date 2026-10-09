@@ -231,10 +231,16 @@ describe("smart_read_search 端到端（AC-4）", () => {
 
   it("limit 往下调闸；context=N 按 grep 惯例给前后行，命中行不重复当上下文", async () => {
     const { client } = await setup();
-    const lim = searchPayload(await search(client, "令牌桶", { path: SEARCH_DOC, limit: 1 }));
+    const limEnvelope = await search(client, "令牌桶", { path: SEARCH_DOC, limit: 1 });
+    const lim = searchPayload(limEnvelope);
     expect(lim.shown_hits).toBe(1);
     expect(lim.total_hits).toBe(2);
     expect(lim.truncated).toBe(true);
+    // 闸型分叉（2026-10-10 对抗审查黄项）：用户自设 limit 的条数闸，指引「调高 limit」才对症
+    expect(limEnvelope.notices).toHaveLength(1);
+    expect(limEnvelope.notices![0]).toContain("命中 2 条");
+    expect(limEnvelope.notices![0]).toContain("按 limit=1 只显示前 1 条");
+    expect(limEnvelope.notices![0]).toContain("调高 limit");
 
     const ctx = searchPayload(await search(client, "install", { path: SEARCH_DOC, context: 1 }));
     const ctxLines = ctx.results.split("\n");
@@ -257,6 +263,8 @@ describe("smart_read_search 端到端（AC-4）", () => {
     expect(envelope.notices![0]).toContain("命中 120 条");
     expect(envelope.notices![0]).toContain("只显示前 100 条");
     expect(envelope.notices![0]).toContain("limit");
+    // limit 被钳满的场景：不再建议「调高 limit」（那要落空），只指收紧查询
+    expect(envelope.notices![0]).toContain("已到上限 100");
     // 截断时给"换个更准的词"的指引；命中行号单调升（同节同分按行号排）
     expect(envelope.next_actions_hint).toContain(
       `smart_read_search(query='<关键词或问题>', path=${JSON.stringify(forwardSlash(MANY_HITS_DOC))})`,
