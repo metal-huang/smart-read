@@ -27,7 +27,7 @@ npm install && npm run build
 claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 ```
 
-`<repo>` 换成你克隆下来的仓库绝对路径（Windows 例：`<repo>`，macOS/Linux 例：`~/proj/smart-read-markdown-mcp`）。
+`<repo>` 换成你克隆下来的仓库绝对路径（Windows 例：`C:/path/to/smart-read-markdown-mcp`，macOS/Linux 例：`/path/to/smart-read-markdown-mcp`）。
 
 会话里 `/mcp` 应看到 `smartread` connected 与三个工具；没看到就重启一次客户端。
 
