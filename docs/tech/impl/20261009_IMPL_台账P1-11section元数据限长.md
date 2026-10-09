@@ -47,7 +47,7 @@
 - `tests/unit/sectionIndexer.test.ts`：slug 段限长按码位切（astral 不腰斩）、同前缀撞名去重后缀保唯一。
 - 存量回归：`hint-replay`（hint 全族回放）、`ruling24-locator`、`titleFidelity`、`sectionReader` 等全绿——截断不破既有定位契约。
 
-**性能守卫**（2026-10-09 本机）：`npm run check` 11/11 全绿。`check:perf` 冷启动耗时 5 项全绿；稳态项的均值四轮均在限内（section_chunk_hot 四轮 mean 0.108/0.281/0.363/0.108，rme 超 5% 时按守卫自身规则「本轮数不可信」），但 `section_chunk_hot` / `section_heading_hot` 的样本离散度 rme 反复超 5% 判噪。**对照实验**：`git worktree` 起纯净 HEAD（a2e0f1d，不含本条改动）同机同刻跑同一守卫，同样两项同样判噪（section_chunk_hot rme ±14.65%）——判红与本条实现无关，是本机多路并行会话 CPU 争抢所致（当时 node 进程约 20 个、负载约 47%）。本条在热路径上的新增开销是 children/breadcrumb/section_path 的 O(标题长) 字符串截断，与既有 outline 行截断同族，无新增 IO 与解析。机器空闲后应重跑一次确认复绿。
+**性能守卫**（2026-10-09 本机）：`npm run check` 11/11 全绿。`check:perf` 冷启动耗时 5 项全绿；稳态项的均值四轮均在限内（section_chunk_hot 四轮 mean 0.108/0.281/0.363/0.108，rme 超 5% 时按守卫自身规则「本轮数不可信」），但 `section_chunk_hot` / `section_heading_hot` 的样本离散度 rme 反复超 5% 判噪。**对照实验**：`git worktree` 起纯净 HEAD（38df7f6，不含本条改动）同机同刻跑同一守卫，同样两项同样判噪（section_chunk_hot rme ±14.65%）——判红与本条实现无关，是本机多路并行会话 CPU 争抢所致（当时 node 进程约 20 个、负载约 47%）。本条在热路径上的新增开销是 children/breadcrumb/section_path 的 O(标题长) 字符串截断，与既有 outline 行截断同族，无新增 IO 与解析。机器空闲后应重跑一次确认复绿。
 
 ## 4. 文件清单
 
