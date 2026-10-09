@@ -51,6 +51,25 @@ export const CONFIG = {
   /** 大纲单行限长（裁定 22⑥）：超出即截标题并加后缀，尾注保留。D1 逐字保真唯一的例外 */
   outlineLineMaxChars: 2_000,
   /**
+   * section 响应里标题类元数据的码位限长（2026-10-09 台账 P1-11）：children[].title、
+   * breadcrumb 把手 title、section_path 组件、notice 里回声的节标题。超出截断并加同族可见标记。
+   * 与大纲行 2000 不同尺：这些字段是导航标签（标题全文在 content 与大纲里），取与
+   * searchHitLineChars 同级的 200；同节同名前缀撞名时由 children[].line / breadcrumb.line 消歧。
+   */
+  sectionMetaTitleChars: 200,
+  /**
+   * section_path 整链总长上限（码位，2026-10-09 台账 P1-11）。组件已各受 sectionMetaTitleChars
+   * 封顶、嵌套深度又受标题级别（≤6）封顶，本闸是双保险：将来组件限长上调时整链仍不外溢。
+   */
+  sectionPathMaxChars: 2_000,
+  /**
+   * section_id 单个 slug 段的码位限长（2026-10-09 台账 P1-11）：id 由标题派生，不限长则
+   * 6000 码位标题带出 18 KB 的 id（payload.section_id 与 children[].section_id 双双回带）。
+   * id 只作交叉引用、不作入口（定位凭据是标题+行号），截断不带标记；同前缀撞名由既有
+   * 同名去重后缀（-2/-3…）保唯一，稳定性（同版本同节同 id）不受影响。
+   */
+  sectionIdSlugMaxChars: 120,
+  /**
    * "大目录先给骨架"的门槛（2026-09-22 裁定）：条目数超它，大纲默认只呈现前两层轮廓。
    * 动机不是省 token 而是换视角——1040 条的目录按首窗 13 条算要翻 86 趟，Agent 看到的
    * 全是第一章的细目、摸不到全书轮廓；折叠后同一预算装进来的是一条章节骨架。

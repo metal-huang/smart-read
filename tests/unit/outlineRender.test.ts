@@ -8,7 +8,15 @@
 import { describe, expect, it } from "vitest";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
 import { indexSections } from "../../src/pipeline/sectionIndexer.js";
-import { outlineLine, paginateOutline, renderOutline, renderOutlineLines } from "../../src/pipeline/outlineRender.js";
+import {
+  LINE_TRUNC_MARK,
+  outlineLine,
+  paginateOutline,
+  renderOutline,
+  renderOutlineLines,
+  stripTruncMark,
+  truncateHeading,
+} from "../../src/pipeline/outlineRender.js";
 import { CONFIG } from "../../src/config.js";
 import { outlineEntries } from "../../tools/csv.js";
 import type { StructureScore } from "../../src/types.js";
@@ -402,5 +410,23 @@ describe("paginate：双闸 + 行号游标（裁定 22）", () => {
     );
     expect(w.entries[0].section_id).toBe(folded[1].section_id);
     expect(w.next_outline_from_line).toBeNull();
+  });
+});
+
+describe("截断标记同族化（2026-10-09 台账 P1-11：闸值参数化 + 任意闸值剥尾）", () => {
+  it("truncateHeading 默认走大纲行闸（2000），显式闸值走自己的标记", () => {
+    const long = "题".repeat(3000);
+    expect(truncateHeading(long)).toBe(`${"题".repeat(CONFIG.outlineLineMaxChars)}${LINE_TRUNC_MARK}`);
+    expect(truncateHeading(long, 200)).toBe(`${"题".repeat(200)}...(超 200 字符已截)`);
+    expect(truncateHeading("短标题", 200)).toBe("短标题"); // 闸内原样
+  });
+
+  it("stripTruncMark 剥任意闸值的同族标记，数字不对/无标记一律不动", () => {
+    expect(stripTruncMark("## 甲...(超 2000 字符已截)")).toBe("## 甲");
+    expect(stripTruncMark("乙...(超 200 字符已截)")).toBe("乙");
+    expect(stripTruncMark("无标记标题")).toBe("无标记标题");
+    expect(stripTruncMark("标题...(超 abc 字符已截)")).toBe("标题...(超 abc 字符已截)"); // 非数字拒剥
+    expect(stripTruncMark("标题...(超 字符已截)")).toBe("标题...(超 字符已截)"); // 空数字拒剥
+    expect(stripTruncMark("前缀...(超 9 字符已截) 后缀")).toBe("前缀...(超 9 字符已截) 后缀"); // 不在末尾拒剥
   });
 });

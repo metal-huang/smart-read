@@ -12,8 +12,8 @@ import { basename, resolve } from "node:path";
 import { CONFIG } from "./config.js";
 import {
   buildEnvelope,
-  makeEnvelope,
   displayPath,
+  makeEnvelope,
   outlineHint,
   outlineHints,
   outlineFromLineHint,
@@ -36,10 +36,11 @@ import { parseStructure } from "./pipeline/structureParser.js";
 import { detect } from "./pipeline/formatDetector.js";
 import { buildLineStarts, indexSections, sliceLines } from "./pipeline/sectionIndexer.js";
 import {
-  LINE_TRUNC_MARK,
   paginateOutline,
   renderOutline,
   renderOutlineLines,
+  stripTruncMark,
+  truncateHeading,
   type OutlineLimits,
   type OutlineWindow,
 } from "./pipeline/outlineRender.js";
@@ -98,11 +99,7 @@ function businessFailure(
   reason: string,
   hints: string[],
   sink: MetricsSink,
-  opts: {
-    docVersion?: string;
-    structureLevel?: StructureLevel;
-    structureLevelReason?: string;
-  } = {},
+  opts: { docVersion?: string; structureLevel?: StructureLevel; structureLevelReason?: string } = {},
 ): Envelope {
   return makeEnvelope(
     {
@@ -157,7 +154,9 @@ function unresolvedFailure(
       structureLevel: opts.structureLevel ?? "none",
       structureLevelReason: opts.structureLevelReason,
       error: reason,
-      payload: { requested: opts.requested },
+      // requested 回声调用方入参（heading 原文）：2026-10-09 台账 P1-11 同类闸——入参长度不受文件上限约束，
+      // 一条超长 heading 查无就能让失败信封裸奔。截断带同族可见标记（与 search query 的码位上限同族思路）
+      payload: { requested: opts.requested === undefined ? undefined : echoTitle(opts.requested) },
       nextActionsHint: hints,
     },
     sink,
@@ -165,13 +164,7 @@ function unresolvedFailure(
 }
 
 type Loaded =
-  | {
-      ok: true;
-      docVersion: string;
-      parsed: ParsedDoc;
-      cacheHit: boolean;
-      parseMs: number;
-    }
+  | { ok: true; docVersion: string; parsed: ParsedDoc; cacheHit: boolean; parseMs: number }
   | { ok: false; envelope: Envelope };
 
 /**
@@ -204,10 +197,7 @@ function buildParsedDoc(
   const lineStarts = buildLineStarts(source);
   // 批 B：search 索引与大纲 tags 同源同建（裁定 4"一次建好两边用"），随解析产物进缓存
   const search = buildSearchIndex(indexed.roots, source, lineStarts);
-  const tags = buildAllTags(search, {
-    maxTags: CONFIG.searchTagsMax,
-    maxChars: CONFIG.searchTagChars,
-  });
+  const tags = buildAllTags(search, { maxTags: CONFIG.searchTagsMax, maxChars: CONFIG.searchTagChars });
   const doc: ParsedDoc = {
     docVersion,
     absPath,
@@ -265,9 +255,7 @@ async function resolveInputPath(
 ): Promise<{ absPath: string; notice?: string; envelope?: never } | { envelope: Envelope; absPath?: never }> {
   const resolved = await anchor.resolvePath(rawPath);
   if (!resolved.ok) {
-    return {
-      envelope: businessFailure(tool, resolved.reason, [outlineHint("<绝对路径>")], sink),
-    };
+    return { envelope: businessFailure(tool, resolved.reason, [outlineHint("<绝对路径>")], sink) };
   }
   return { absPath: resolved.absPath, notice: resolved.notice };
 }
@@ -304,10 +292,7 @@ async function loadDocByPath(
   // G3 白名单先于任何磁盘动作：越界路径连"存在与否"都不去探测
   const denied = rt.policy.checkPath(absPath);
   if (denied) {
-    return {
-      ok: false,
-      envelope: businessFailure(tool, denied, [outlineHint("<markdown 文件路径>")], rt.metricsSink),
-    };
+    return { ok: false, envelope: businessFailure(tool, denied, [outlineHint("<markdown 文件路径>")], rt.metricsSink) };
   }
   // G1 扩展名闸门同样在 stat 之前：非 Markdown 不必碰文件系统（.env / .py / .pdf 一律 Level 2）
   const byName = detect(absPath);
@@ -457,19 +442,12 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
       [outlineHint(p.absPath)],
       rt.metricsSink,
       // 裁定 32 §3.1 第 3 项：文档已解析在手，档位是已知事实，照实填
-      {
-        docVersion,
-        structureLevel: p.structureLevel,
-        structureLevelReason: p.structureLevelReason,
-      },
+      { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
     );
   }
 
   // 管线顺序钉死：先按评分折叠出呈现序列（已随文档缓存），再在序列上截窗（裁定 11）
-  const limits: OutlineLimits = {
-    maxBytes: CONFIG.outlineWindowMaxBytes,
-    maxLines: CONFIG.outlineWindowMaxLines,
-  };
+  const limits: OutlineLimits = { maxBytes: CONFIG.outlineWindowMaxBytes, maxLines: CONFIG.outlineWindowMaxLines };
   const firstLineChars = rt.policy.convenience.outlineFirstLineChars;
   const build = (window: OutlineWindow, fromLine: number | undefined) =>
     outlineEnvelope({
@@ -570,11 +548,7 @@ function outlineEnvelope({
     // 降级模式必带：伪目录不能把"这是在讲什么"弄丢（裁定 4）
     doc_meta: degraded || p.structureLevel === "none" ? { title: p.title } : undefined,
     structure_quality: p.score
-      ? {
-          score: p.score.score,
-          strategy_hint: p.score.strategy_hint,
-          metrics: p.score.metrics,
-        }
+      ? { score: p.score.score, strategy_hint: p.score.strategy_hint, metrics: p.score.metrics }
       : undefined,
     reading_guide: degraded
       ? `本文档未检测到标题结构，已按段落分组（${totalSections} 组）。建议使用 smart_read_section 逐 chunk 阅读，或使用 smart_read_search 定位内容。${pagingNote}`
@@ -676,15 +650,15 @@ function stripMarker(t: string): string {
  * `text` 是原样那一行，`stripped` 是去掉标记后的标题文字；截断尾巴先摘掉（抄回来的就是被截的样子）。
  */
 function headingForms(raw: string): { text: string; stripped: string } {
-  let t = raw.trim();
-  if (t.endsWith(LINE_TRUNC_MARK)) t = t.slice(0, -LINE_TRUNC_MARK.length).trim();
+  // 同族截断标记先摘（任意闸值：大纲行 2000、section 元数据 200、section_path 整链 2000——
+  // 2026-10-09 台账 P1-11 起这三处都可能被抄回来）
+  const t = stripTruncMark(raw.trim()).trim();
   return { text: t, stripped: stripMarker(t) };
 }
 
 /** 节点侧的 `stripped` 按 `level` 剥它该带的那几个井号——井号数是 mdast 给的真值，不在字符串上重猜结构 */
 function nodeForms(node: IndexedNode): { text: string; stripped: string } {
-  let text = node.title.trim();
-  if (text.endsWith(LINE_TRUNC_MARK)) text = text.slice(0, -LINE_TRUNC_MARK.length).trim();
+  const text = stripTruncMark(node.title.trim()).trim();
   const marker = "#".repeat(node.level);
   const stripped = text.startsWith(marker) ? text.slice(marker.length).trimStart() : text;
   return { text, stripped };
@@ -692,7 +666,13 @@ function nodeForms(node: IndexedNode): { text: string; stripped: string } {
 
 const nodeHeading = (node: IndexedNode): string => nodeForms(node).stripped;
 
-const headingLabel = (node: IndexedNode): string => `《${nodeHeading(node)}》第 ${node.lineRange[0]} 行`;
+/**
+ * 失败/提示文案里回声节标题的统一限长（2026-10-09 台账 P1-11）：node.title 是标题行原文、
+ * 长度只受文件上限约束，6000 码位标题进 miss/notice 文本就是 18 KB 一条。截断带同族可见标记。
+ */
+const echoTitle = (text: string): string => truncateHeading(text, CONFIG.sectionMetaTitleChars);
+
+const headingLabel = (node: IndexedNode): string => `《${echoTitle(nodeHeading(node))}》第 ${node.lineRange[0]} 行`;
 
 /** 与给定行号最近的一节（区间外的垂直距离优先，等距取靠前的）——查无时要能给"可抄的坐标" */
 function nearestNode(nodes: IndexedNode[], line: number): IndexedNode | undefined {
@@ -796,9 +776,7 @@ function resolveByHeading(
 ): { node?: IndexedNode; miss?: string } {
   const want = headingForms(args.heading!);
   if (want.stripped === "")
-    return {
-      miss: "heading 是空串：抄目录那一行的标题文本（不带井号也行），或改用 section_line=<起始行>",
-    };
+    return { miss: "heading 是空串：抄目录那一行的标题文本（不带井号也行），或改用 section_line=<起始行>" };
   let effective = want;
   let picked = disambiguate(matchByHeading(nodes, effective), args.section_line);
   if (picked.length === 0) {
@@ -819,7 +797,7 @@ function resolveByHeading(
   if (picked.length === 0) {
     const near = headingCandidates(nodes, want);
     return {
-      miss: `《${want.stripped}》在 ${displayPath(p.absPath)} 的目录里没有匹配的节。${
+      miss: `《${echoTitle(want.stripped)}》在 ${displayPath(p.absPath)} 的目录里没有匹配的节。${
         near.length > 0 ? `相近的候选：${byLineAsc(near).map(headingLabel).join("、")}。` : ""
       }目录头部几条可抄的坐标：${copyableRanges(byLineAsc(nodes), 3)}。要么照抄其中一行，要么重取目录`,
     };
@@ -828,7 +806,7 @@ function resolveByHeading(
     // 候选按行号升序：`p.index` 是自底向上装配的，不排会输出"第 5 行、第 1 行"这种倒挂清单
     const listed = byLineAsc(picked);
     return {
-      miss: `《${effective.stripped}》在 ${displayPath(p.absPath)} 里命中 ${listed.length} 个候选节：${listed
+      miss: `《${echoTitle(effective.stripped)}》在 ${displayPath(p.absPath)} 里命中 ${listed.length} 个候选节：${listed
         .slice(0, CONFIG.headingCandidateMax)
         .map(headingLabel)
         .join("、")}。把目录那一行的起始行号一起带上（section_line=…）来消歧，不替调用方猜一节出来`,
@@ -846,7 +824,7 @@ function resolveByLine(p: ParsedDoc, nodes: IndexedNode[], line: number): { node
   const near = nearestNode(nodes, line);
   return {
     miss: near
-      ? `第 ${line} 行不落在 ${displayPath(p.absPath)} 任何章节的行号范围内（全文 ${p.lineStarts.length} 行）。最近的一节是《${nodeHeading(near)}》，可抄坐标 section_line=${near.lineRange[0]}（该节范围 ${near.lineRange[0]}-${near.lineRange[1]} 行）——照抄它，或重取目录`
+      ? `第 ${line} 行不落在 ${displayPath(p.absPath)} 任何章节的行号范围内（全文 ${p.lineStarts.length} 行）。最近的一节是《${echoTitle(nodeHeading(near))}》，可抄坐标 section_line=${near.lineRange[0]}（该节范围 ${near.lineRange[0]}-${near.lineRange[1]} 行）——照抄它，或重取目录`
       : `第 ${line} 行读不到内容：${displayPath(p.absPath)} 没有任何可定位的章节（全文 ${p.lineStarts.length} 行），请重取目录`,
   };
 }
@@ -878,7 +856,7 @@ function locateSection(p: ParsedDoc, args: SectionArgs): Located {
   if (wrong.length > 0) {
     // 戳与当前一致才有资格说"文件版本没变"（裁定 32 §7.2：此刻它是真话）；不许无凭据下版本断言
     notices.push(
-      `你给的坐标（${wrong.join("、")}）与这一节当前的坐标不符（文件版本没变——你带的版本戳与当前一致）：《${nodeHeading(node)}》的行号范围是 ${start}-${end}，已照读`,
+      `你给的坐标（${wrong.join("、")}）与这一节当前的坐标不符（文件版本没变——你带的版本戳与当前一致）：《${echoTitle(nodeHeading(node))}》的行号范围是 ${start}-${end}，已照读`,
     );
   }
   return { node, notices };
@@ -959,11 +937,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
       [outlineHint(p.absPath)],
       rt.metricsSink,
       // 裁定 32 §3.1：当前版本已解析在手，档位照实填（不归因于失败这件事本身）
-      {
-        docVersion,
-        structureLevel: p.structureLevel,
-        structureLevelReason: p.structureLevelReason,
-      },
+      { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
     );
   }
 
@@ -992,11 +966,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
           [outlineHint(p.absPath)],
           rt.metricsSink,
           // 裁定 32 §3.1 第 5 项：文档已解析在手，档位照实填
-          {
-            docVersion,
-            structureLevel: p.structureLevel,
-            structureLevelReason: p.structureLevelReason,
-          },
+          { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
         );
       } else {
         const { offset, paraLine } = paragraphStartOffset(p.source, p.lineStarts, 1, preambleEnd, args.start_from_line);
@@ -1065,15 +1035,11 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     } else if (sfl < node.lineRange[0] || sfl > node.lineRange[1]) {
       return businessFailure(
         "smart_read_section",
-        `start_from_line=${sfl} 落出了《${node.title}》的范围（第 ${node.lineRange[0]}-${node.lineRange[1]} 行）——它只接受落在本节直接内容内的行号`,
+        `start_from_line=${sfl} 落出了《${echoTitle(node.title)}》的范围（第 ${node.lineRange[0]}-${node.lineRange[1]} 行）——它只接受落在本节直接内容内的行号`,
         [sectionHint(p.absPath, node.lineRange, 0, docVersion), outlineHint(p.absPath)],
         rt.metricsSink,
         // 裁定 32 §3.1 第 4 项：文档已解析在手，档位照实填
-        {
-          docVersion,
-          structureLevel: p.structureLevel,
-          structureLevelReason: p.structureLevelReason,
-        },
+        { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
       );
     } else if (sfl > node.meta.directEndLine) {
       // 落进某个子节：递那一节的把手（找包含该行的最深子节）
@@ -1085,7 +1051,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
       }
       if (owner) {
         startNotices.push(
-          `start_from_line=${sfl} 落在子节《${nodeHeading(owner)}》（第 ${owner.lineRange[0]}-${owner.lineRange[1]} 行）而非本节直接内容——已从头给本节；要直读那一节用 hint`,
+          `start_from_line=${sfl} 落在子节《${echoTitle(nodeHeading(owner))}》（第 ${owner.lineRange[0]}-${owner.lineRange[1]} 行）而非本节直接内容——已从头给本节；要直读那一节用 hint`,
         );
         startHints = [sectionHint(p.absPath, owner.lineRange, 0, docVersion)];
       }
@@ -1166,12 +1132,7 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
   // context 同款钳制（2026-09-26 审查返修）：无上限时巨型 context 会把交付单元撑过 40 KB 整响应闸
   const context = Math.min(args.context ?? 0, CONFIG.searchMaxContext);
   const format = (maxBytes: number): FormattedHits =>
-    formatHits(hits, p.search, {
-      maxHits,
-      maxBytes,
-      context,
-      lineChars: CONFIG.searchHitLineChars,
-    });
+    formatHits(hits, p.search, { maxHits, maxBytes, context, lineChars: CONFIG.searchHitLineChars });
 
   const build = (formatted: FormattedHits): { input: EnvelopeInput; envelope: Envelope } => {
     const empty = formatted.totalHits === 0;
@@ -1268,11 +1229,7 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
       ...formatted,
       text: "",
       shownHits: 0,
-      context: {
-        ...formatted.context,
-        lines: 0,
-        trimmed: formatted.context.requested > 0,
-      },
+      context: { ...formatted.context, lines: 0, trimmed: formatted.context.requested > 0 },
     });
     built.envelope.notices = [
       ...(built.envelope.notices ?? []),

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
 import { indexSections, slugify } from "../../src/pipeline/sectionIndexer.js";
+import { CONFIG } from "../../src/config.js";
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
 const read = (name: string) => readFileSync(`${FIXTURES}${name}`, "utf8");
@@ -20,6 +21,20 @@ describe("slugify", () => {
     const a = slugify("标题🚀表情");
     expect(a).toBe(slugify("标题🚀表情"));
     expect(a).not.toMatch(/^-|-$/);
+  });
+
+  it("超长标题的 slug 段按 sectionIdSlugMaxChars 限长且按码位切（2026-10-09 台账 P1-11）", () => {
+    const slug = slugify("长".repeat(5000));
+    expect([...slug].length).toBe(CONFIG.sectionIdSlugMaxChars);
+    // astral 字符不按 UTF-16 码元腰斩
+    const astral = slugify("🚀".repeat(5000));
+    expect([...astral].length).toBeLessThanOrEqual(CONFIG.sectionIdSlugMaxChars);
+    // 同前缀撞名靠既有同名去重后缀保唯一
+    const src = `# 父\n\n## ${"同".repeat(5000)}甲\n\nx\n\n## ${"同".repeat(5000)}乙\n\ny\n`;
+    const { roots } = indexSections(parseStructure(src));
+    const ids = roots[0]!.children.map((c) => c.id);
+    expect(new Set(ids).size).toBe(2);
+    expect(ids[1]).toBe(`${ids[0]}-2`);
   });
 });
 

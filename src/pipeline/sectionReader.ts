@@ -3,6 +3,7 @@
  * content_offset = 节完整原文 content 字符串上的 UTF-16 code unit 偏移（String.slice 语义）。
  */
 import { CONFIG } from "../config.js";
+import { truncateHeading } from "./outlineRender.js";
 import { sliceLines } from "./sectionIndexer.js";
 import type { IndexedNode, SectionHandle } from "../types.js";
 
@@ -38,6 +39,16 @@ export interface ReadSectionPayload {
   breadcrumb: { parent?: SectionHandle; prev?: SectionHandle; next?: SectionHandle; siblings_total: number };
 }
 
+/**
+ * 标题类元数据的出网形态（2026-10-09 台账 P1-11）：截到 sectionMetaTitleChars 码位并带同族可见标记。
+ * 根因是 node.title = 标题行原文、长度只受文件上限约束——6000 码位标题的 children/breadcrumb/section_path
+ * 曾把 section 响应撑到 40 KB 闸的 9 倍。截断后回传定位不破：抄回 heading 时入口先剥同族标记
+ * （stripTruncMark）、再走既有的前缀匹配一级；同前缀撞名由同响应里的 line 消歧。
+ */
+function metaTitle(text: string): string {
+  return truncateHeading(text, CONFIG.sectionMetaTitleChars);
+}
+
 /** 标题去掉 "# " 前缀（wire 的 section_path 用纯文本） */
 function plainTitle(node: IndexedNode): string {
   // 剥的是**已知标题**行首的井号：节点由 remark 的 heading 节点给出，此处不判定任何结构，
@@ -52,20 +63,20 @@ function plainTitle(node: IndexedNode): string {
  * 印刷面保留纯为导航——「这节到哪行结束」是有用信息。`line` 侧对应入参名是 `section_line`。
  */
 function sectionHandle(node: IndexedNode): SectionHandle {
-  return { line: node.lineRange[0], upto: node.lineRange[1], title: plainTitle(node) };
+  return { line: node.lineRange[0], upto: node.lineRange[1], title: metaTitle(plainTitle(node)) };
 }
 
-/** section_path：祖先标题链 "A > B > C"（经 parentId 上溯，与 id 同源稳定） */
+/** section_path：祖先标题链 "A > B > C"（经 parentId 上溯，与 id 同源稳定）。组件与整链双闸（台账 P1-11） */
 function sectionPath(node: IndexedNode, index: Map<string, IndexedNode>): string {
-  const chain: string[] = [plainTitle(node)];
+  const chain: string[] = [metaTitle(plainTitle(node))];
   let cur = node;
   while (cur.meta.parentId !== undefined) {
     const parent = index.get(cur.meta.parentId);
     if (!parent) break;
-    chain.unshift(plainTitle(parent));
+    chain.unshift(metaTitle(plainTitle(parent)));
     cur = parent;
   }
-  return chain.join(" > ");
+  return truncateHeading(chain.join(" > "), CONFIG.sectionPathMaxChars);
 }
 
 /** depth 组装：目标节直接内容 + ≤depth 层后代各节直接内容（文档序，语义上不连续处在 span 间留空隙） */
@@ -261,7 +272,8 @@ export function readSection(
     return {
       section_id: child.id,
       line: child.lineRange[0],
-      title: child.title,
+      // 台账 P1-11：标题原文直出曾是响应无预算的根因之一；children[].title 带 ATX 井号（与目录行同形）
+      title: metaTitle(child.title),
       size_bytes: child.sizeBytes,
       omitted,
     };

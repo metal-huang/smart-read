@@ -148,9 +148,36 @@ function takeChars(text: string, n: number): string {
 
 /**
  * 裁定 22⑥ 的截断标记：砍了要看得见，后缀里的数字就是闸值本身。
- * 导出给 `heading` 入参用（裁定 24）：调用方从目录行上抄回来的标题可能带着这个尾巴。
+ * 2026-10-09 台账 P1-11 起按闸值参数化——section 元数据（sectionMetaTitleChars）与
+ * section_path（sectionPathMaxChars）用各自的闸，标记同族。抄回来的标题可能带着这个尾巴，
+ * 入口匹配先剥（见 stripTruncMark / router 的 headingForms）。
  */
-export const LINE_TRUNC_MARK = `...(超 ${CONFIG.outlineLineMaxChars} 字符已截)`;
+export function truncMark(limit: number): string {
+  return `...(超 ${limit} 字符已截)`;
+}
+
+/** 大纲行闸值的截断标记（裁定 22⑥ 的原始形态，存量引用保持不变） */
+export const LINE_TRUNC_MARK = truncMark(CONFIG.outlineLineMaxChars);
+
+const TRUNC_MARK_HEAD = "...(超 ";
+const TRUNC_MARK_TAIL = " 字符已截)";
+
+/**
+ * 摘掉同族截断标记尾巴（任意闸值）：`...(超 N 字符已截)`，N 必须全数字，对不上就一个字符都不动
+ * （真标题恰好以这种尾巴结尾时原样优先，与裁定 27「先原样对、全落空才剥」同族保护）。
+ * 判定对象是我们自己印的标记而非 Markdown 结构，且不用正则——门禁盯的结构片段一个不沾。
+ */
+export function stripTruncMark(raw: string): string {
+  if (!raw.endsWith(TRUNC_MARK_TAIL)) return raw;
+  const head = raw.lastIndexOf(TRUNC_MARK_HEAD);
+  if (head === -1) return raw;
+  const digits = raw.slice(head + TRUNC_MARK_HEAD.length, raw.length - TRUNC_MARK_TAIL.length);
+  if (digits.length === 0) return raw;
+  for (const c of digits) {
+    if (c < "0" || c > "9") return raw;
+  }
+  return raw.slice(0, head);
+}
 
 /**
  * 大纲行的对外载体（裁定 20）：`标题原文 {起-止 子节数 规模}`，批 B 裁定 4 起尾注后再跟
@@ -162,13 +189,15 @@ export const LINE_TRUNC_MARK = `...(超 ${CONFIG.outlineLineMaxChars} 字符已�
  * 这是 D1 逐字保真唯一的例外（整行因此最多比闸值多出"标记 + 尾注"那几十字符）。
  */
 /**
- * 标题单行限长（裁定 22⑥）：超出即截并加后缀。大纲行与 search 锚点共用同一把尺子——
- * 锚点行由此与目录行逐字可比对（2026-09-26 审查返修：锚点此前印未截断全文标题）。
+ * 标题单行限长（裁定 22⑥）：超出即截并加后缀。大纲行与 search 锚点共用同一把尺子（默认
+ * outlineLineMaxChars）——锚点行由此与目录行逐字可比对（2026-09-26 审查返修：锚点此前印未截断
+ * 全文标题）。2026-10-09 台账 P1-11 起闸值做成参数：section 响应的标题类元数据走
+ * `sectionMetaTitleChars` 的独立限长，截断标记同族（`truncMark`），入口匹配照样能剥。
  */
-export function truncateHeading(title: string): string {
+export function truncateHeading(title: string, limit: number = CONFIG.outlineLineMaxChars): string {
   const chars = Array.from(title);
-  if (chars.length <= CONFIG.outlineLineMaxChars) return title;
-  return `${chars.slice(0, CONFIG.outlineLineMaxChars).join("")}${LINE_TRUNC_MARK}`;
+  if (chars.length <= limit) return title;
+  return `${chars.slice(0, limit).join("")}${truncMark(limit)}`;
 }
 
 export function outlineLine(entry: OutlineEntry): string {

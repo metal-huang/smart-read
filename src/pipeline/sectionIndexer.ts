@@ -50,12 +50,17 @@ export function sliceLines(
 
 /** §5.1 slug：NFC → ASCII 小写 → 保留 \p{L}\p{N}_-（含 CJK）→ 其余折叠为单个 - → 去首尾 */
 export function slugify(titleText: string): string {
-  return titleText
+  const slug = titleText
     .normalize("NFC")
     .replace(/[A-Z]/g, (c) => c.toLowerCase())
     .replace(/[^\p{L}\p{N}_-]+/gu, "-")
     .replace(/-{2,}/gu, "-")
     .replace(/^-+|-+$/gu, "");
+  // 2026-10-09 台账 P1-11：slug 由标题派生，不限长时 6000 码位标题带出约 18 KB 的 section_id
+  // （payload.section_id 与 children[].section_id 双双回带，响应 bytes 一半是它们）。id 只作
+  // 交叉引用不作入口，截断不带标记；同前缀撞名由 assignIds 的同名去重后缀保唯一
+  const chars = Array.from(slug);
+  return chars.length > CONFIG.sectionIdSlugMaxChars ? chars.slice(0, CONFIG.sectionIdSlugMaxChars).join("") : slug;
 }
 
 interface FlatEntry {
