@@ -252,7 +252,11 @@ describe("smart_read_search 端到端（AC-4）", () => {
     expect(p.total_hits).toBe(120);
     expect(p.shown_hits).toBe(100);
     expect(p.truncated).toBe(true);
-    expect(envelope.notices).toContain("Refine query for more specific results");
+    expect(envelope.notices).toHaveLength(1);
+    // 截断提示（2026-10-09 起中文带事实）：报命中总数与显示数的事实 + 对症指引，钉数字不钉整句
+    expect(envelope.notices![0]).toContain("命中 120 条");
+    expect(envelope.notices![0]).toContain("只显示前 100 条");
+    expect(envelope.notices![0]).toContain("limit");
     // 截断时给"换个更准的词"的指引；命中行号单调升（同节同分按行号排）
     expect(envelope.next_actions_hint).toContain(
       `smart_read_search(query='<关键词或问题>', path=${JSON.stringify(forwardSlash(MANY_HITS_DOC))})`,

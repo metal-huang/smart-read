@@ -1214,7 +1214,12 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
             : "没有命中：试试更宽泛或更短的关键词，或换大纲逐节浏览",
       );
     } else if (formatted.truncated) {
-      notices.push("Refine query for more specific results");
+      // 2026-10-09 盲测战利品（台账「search 的 refine 建议 notice 触发条件不透明」）：原英文
+      // "Refine query…" 在 26 命中/limit=5 时照样印，把「显示条数被截断」说成「该收紧查询」，
+      // 提示与事实打架。改为先报命中总数事实，再给对症指引（台账既定方向：中文+事实+指引）。
+      notices.push(
+        `命中 ${formatted.totalHits} 条，只显示前 ${formatted.shownHits} 条：调高 limit 可看更多，或收紧查询缩小范围`,
+      );
     }
     // P2-9 双通道之二：人话说明裁减为什么发生（整次响应 40 KB 主闸），并指路 section 精读
     if (formatted.context.trimmed) {

@@ -117,7 +117,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
     "results": "### 1.2 产品定位：反向 RAG {23-41}\n23 bm25: ### 1.2 产品定位：反向 RAG\n25 bm25: RAG 与 SmartRead 是同一问题的两种相反时序——...\n27 bm25: - **RAG 在写入时切**：..."
   },
   "next_actions_hint": ["smart_read_section(section_line=23, path=\"<文档路径>\", doc_version=\"0cf1b7351f09\")", "smart_read_search(query='<关键词或问题>', path=\"<文档路径>\")"],
-  "notices": ["Refine query for more specific results"]
+  "notices": ["命中 8 条，只显示前 3 条：调高 limit 可看更多，或收紧查询缩小范围"]
 }
 ```
 
