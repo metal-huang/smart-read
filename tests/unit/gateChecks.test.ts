@@ -10,7 +10,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { classifyDisableLine, guardedSrcModules, isDocsOnlyChange, isGuardTrigger } from "../../gate/predicates.mjs";
+import {
+  baselineEnvChanged,
+  classifyDisableLine,
+  guardedSrcModules,
+  initVerdict,
+  isDocsOnlyChange,
+  isGuardTrigger,
+  loosenedDims,
+} from "../../gate/predicates.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 /** 探针拼写：审计逐行扫本文件，连续写出指令字样会把自己判成违规 */
@@ -164,6 +172,88 @@ describe("doc-links 子进程（2026-10-07：仓内文档不写指向本地草�
     const ok = tmpFile("ok.md", "见本地工程台账『复审报告』。\n");
     const r = runGate("gate/doc-links.mjs", [`--files=${ok}`]);
     expect(r.code, r.out).toBe(0);
+  });
+});
+
+describe("棘轮变松判据（2026-10-09 台账 P1-12：init 护栏与基线完整性守卫共用）", () => {
+  const env = { tool_version: "v10.0.0", scan_args: "eslint ." };
+  it("loosenedDims：任一数维上涨即列出，收紧与持平不算", () => {
+    expect(loosenedDims({ max_warnings: 10 }, { max_warnings: 11 }, ["max_warnings"])).toEqual(["max_warnings"]);
+    expect(loosenedDims({ max_warnings: 10 }, { max_warnings: 10 }, ["max_warnings"])).toEqual([]);
+    expect(loosenedDims({ max_warnings: 10 }, { max_warnings: 9 }, ["max_warnings"])).toEqual([]);
+    expect(
+      loosenedDims({ clones: 0, lines: 0, percentage: 0 }, { clones: 0, lines: 0, percentage: 0.5 }, [
+        "clones",
+        "lines",
+        "percentage",
+      ]),
+    ).toEqual(["percentage"]);
+  });
+  it("loosenedDims：缺字段或非数字跳过（格式问题交给读取侧，这里不兼任）", () => {
+    expect(loosenedDims({}, { max_warnings: 99 }, ["max_warnings"])).toEqual([]);
+    expect(loosenedDims({ max_warnings: "big" }, { max_warnings: 99 }, ["max_warnings"])).toEqual([]);
+  });
+  it("baselineEnvChanged：tool_version 或 scan_args 任一变更即算重建", () => {
+    expect(baselineEnvChanged(env, { ...env })).toBe(false);
+    expect(baselineEnvChanged(env, { ...env, tool_version: "v11.0.0" })).toBe(true);
+    expect(baselineEnvChanged(env, { ...env, scan_args: "eslint src" })).toBe(true);
+  });
+  it("initVerdict：冷启动（无既有基线）不报变松", () => {
+    const v = initVerdict([
+      { label: "lint", dims: ["max_warnings"], before: null, after: { max_warnings: 999, ...env } },
+    ]);
+    expect(v.loose).toEqual([]);
+    expect(v.envChanged).toBe(false);
+  });
+  it("initVerdict：变松且环境未变更 ⇒ 必须被拦（loose 非空、envChanged false）", () => {
+    const v = initVerdict([
+      {
+        label: "lint",
+        dims: ["max_warnings"],
+        before: { max_warnings: 100, ...env },
+        after: { max_warnings: 110, ...env },
+      },
+      { label: "重复代码", dims: ["clones"], before: { clones: 0, ...env }, after: { clones: 0, ...env } },
+    ]);
+    expect(v.loose).toEqual(["lint max_warnings：100 → 110"]);
+    expect(v.envChanged).toBe(false);
+  });
+  it("initVerdict：变松但 tool_version 确已变更 ⇒ envChanged true，留给 --force 放行", () => {
+    const v = initVerdict([
+      {
+        label: "lint",
+        dims: ["max_warnings"],
+        before: { max_warnings: 100, ...env },
+        after: { max_warnings: 110, tool_version: "v11.0.0", scan_args: "eslint ." },
+      },
+    ]);
+    expect(v.loose).toHaveLength(1);
+    expect(v.envChanged).toBe(true);
+  });
+});
+
+describe("baseline-integrity 子进程（工作区基线不得松于 HEAD）", () => {
+  const realLint = () =>
+    JSON.parse(readFileSync(join(ROOT, "gate/lint_baseline.json"), "utf8")) as Record<string, unknown>;
+  it("仓内工作区基线与 HEAD 一致 ⇒ 通过", { timeout: 20000 }, () => {
+    const r = runGate("gate/baseline-integrity.mjs");
+    expect(r.code, r.out).toBe(0);
+  });
+  it("注入更紧的 HEAD 基线（模拟工作区被改松）⇒ 退出 1 且点名变松维度", { timeout: 20000 }, () => {
+    const tighter = tmpFile("head-lint.json", JSON.stringify({ ...realLint(), max_warnings: 0 }));
+    const r = runGate("gate/baseline-integrity.mjs", [`--head-lint=${tighter}`]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("max_warnings");
+    expect(r.out).toContain("变松");
+  });
+  it("HEAD 基线测量环境已变更 ⇒ 视为合法重建跳过数值比对，不误红", { timeout: 20000 }, () => {
+    const rebuilt = tmpFile(
+      "head-lint-rebuilt.json",
+      JSON.stringify({ ...realLint(), max_warnings: 0, tool_version: "v0.0.0-老版本" }),
+    );
+    const r = runGate("gate/baseline-integrity.mjs", [`--head-lint=${rebuilt}`]);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("合法重建");
   });
 });
 

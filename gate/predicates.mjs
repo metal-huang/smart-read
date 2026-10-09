@@ -85,3 +85,34 @@ export function classifyDisableLine(line) {
   if (!/--\s*\S/.test(rest)) return "豁免未写理由";
   return null;
 }
+
+/**
+ * 棘轮基线「变松」判据（2026-10-09，台账 P1-12）：init 护栏与 baseline-integrity 守卫共用。
+ * 返回 after 中高于 before 的数值维度名清单（空数组 = 未变松）；缺字段/非数字跳过，
+ * 由读取侧 lint-count/dup-count 的既有报错兜住，这里不兼任格式校验。
+ */
+export const loosenedDims = (before, after, dims) =>
+  dims.filter((d) => typeof before[d] === "number" && typeof after[d] === "number" && after[d] > before[d]);
+
+/**
+ * 测量环境是否变更：tool_version 或 scan_args 任一不同即视为「重建」而非「变松」——
+ * 换工具大版本后基线数字与旧上限本就不比同一个东西（门禁设计 §4 共同纪律）。
+ */
+export const baselineEnvChanged = (before, after) =>
+  before.tool_version !== after.tool_version || before.scan_args !== after.scan_args;
+
+/**
+ * init 护栏判定：entries 形如 { label, dims, before, after }，before 为既有基线（无则该文件跳过，
+ * 冷启动不在护栏射程内）。返回 { loose, envChanged }；放行规则由调用方执行——
+ * loose 为空直接放行，否则须 --force 且 envChanged（tool_version 确已变更）才放行。
+ */
+export function initVerdict(entries) {
+  const loose = [];
+  let envChanged = false;
+  for (const { label, dims, before, after } of entries) {
+    if (!before) continue;
+    if (baselineEnvChanged(before, after)) envChanged = true;
+    for (const d of loosenedDims(before, after, dims)) loose.push(`${label} ${d}：${before[d]} → ${after[d]}`);
+  }
+  return { loose, envChanged };
+}

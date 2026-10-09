@@ -106,6 +106,16 @@ const dupLoose = (out) => {
  * 这类问题恰好都长在 docs 提交里，快速通道漏了它这条约定就没有牙。
  */
 const DOCLINKS = { label: "文档引用守卫（草稿目录不写链接）", cmd: "node", args: ["gate/doc-links.mjs"] };
+/**
+ * 基线完整性守卫（2026-10-09，台账 P1-12 第二层）：工作区棘轮基线不得松于 HEAD 基线。
+ * 挂 CORE 的同时也进 G16 文档快速通道——lint-count/dup-count 读的是工作区基线文件，
+ * 未提交的手改松基线同样会让计数对账放水，与本次提交暂存了什么无关。
+ */
+const BASELINE_GUARD = {
+  label: "棘轮基线完整性（工作区不松于 HEAD）",
+  cmd: "node",
+  args: ["gate/baseline-integrity.mjs"],
+};
 const CORE = [
   { label: "脏区守护（冲突标记与行尾空白）", cmd: "git", args: ["diff", "--check", "--cached"] },
   { label: "依赖白名单 R3", cmd: "node", args: ["gate/deps-allowlist.mjs"] },
@@ -113,6 +123,7 @@ const CORE = [
   { label: "重复代码计数对基线", cmd: "node", args: ["gate/dup-count.mjs"], loose: dupLoose },
   { label: "fixture 哈希钉死", cmd: "node", args: ["gate/fixture-hashes.mjs"] },
   DOCLINKS,
+  BASELINE_GUARD,
 ];
 const FORMAT = { label: "定向格式检查（仅暂存文件）", fn: checkFormatStaged };
 const TYPED = { label: "类型检查（含 tests/bench）", cmd: "npm", args: ["run", "--silent", "typecheck"] };
@@ -131,7 +142,7 @@ const TIERS = {
 
 async function main() {
   const docs = await docsOnly();
-  const plan = docs ? [CORE[0], DOCLINKS, FORMAT] : TIERS[TIER];
+  const plan = docs ? [CORE[0], DOCLINKS, BASELINE_GUARD, FORMAT] : TIERS[TIER];
   const parallel = plan.filter((p) => !p.serial);
   const serial = plan.filter((p) => p.serial);
   console.log(

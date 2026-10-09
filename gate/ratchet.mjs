@@ -2,11 +2,17 @@
  * 棘轮基线：init 冷启动建基线（lint 上限按 G7 = 实测 + 10），tighten 只向下写。
  * 基线文件自描述（tool_version／扫描参数一并写入），换工具版本或改扫描范围时必须重建，
  * 否则"警告数可比"这个前提就不成立了。
+ * init 护栏（2026-10-09，台账 P1-12）：init 曾是随时可重跑、无护栏的变松后门——违规堆积后
+ * 跑 init 会把基线重写为"实测 + 缓冲"再与违规同笔提交。现与既有基线对账，任一维度变松即中止；
+ * 唯一放行是 --force 且测量环境（tool_version/scan_args）确已变更（换 ESLint 大版本重建是
+ * init 的合法用途）。手改基线 JSON 绕过本护栏的另一条路，由 check 里的 baseline-integrity
+ * 守卫（工作区基线不得松于 HEAD 基线）兜住。
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { initVerdict } from "./predicates.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const LINT_BASE = join(ROOT, "gate/lint_baseline.json");
@@ -45,7 +51,10 @@ function measureLint() {
 const measureDup = () =>
   JSON.parse(execFileSync(process.execPath, ["gate/dup-count.mjs", "--print"], { cwd: ROOT, encoding: "utf8" }));
 
+const readBaseline = (p) => (existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : null);
+
 function init() {
+  const force = process.argv.includes("--force");
   const { errors, warnings } = measureLint();
   if (errors) {
     console.error(`棘轮 init 中止：当前有 ${errors} 条 error。error 不进棘轮（G19），须先改掉。`);
@@ -67,6 +76,24 @@ function init() {
     tool_version: dup.tool_version,
     scan_args: "src --min-tokens 50（排除测试）",
   };
+  /**
+   * 变松护栏：init 写出的总是"实测 + 缓冲"，而 tighten 会把基线压到实测值——护栏缺位时
+   * 任何一次 init 重跑都把压下来的余量又抬回去。冷启动（基线不存在）不在护栏射程内。
+   */
+  const { loose, envChanged } = initVerdict([
+    { label: "lint", dims: ["max_warnings"], before: readBaseline(LINT_BASE), after: lint },
+    { label: "重复代码", dims: ["clones", "lines", "percentage"], before: readBaseline(DUP_BASE), after: dupBase },
+  ]);
+  if (loose.length && !(force && envChanged)) {
+    console.error(
+      `棘轮 init 中止：新基线比既有基线松，拒绝重写——\n  - ${loose.join("\n  - ")}` +
+        `\n收紧请用 npm run ratchet:tighten；换工具大版本后的合法重建须带 --force（且 tool_version 须确已变更）。`,
+    );
+    process.exit(1);
+  }
+  if (loose.length) {
+    console.warn(`棘轮 init：测量环境已变更且带 --force，放行变松重建——\n  - ${loose.join("\n  - ")}`);
+  }
   writeFileSync(LINT_BASE, `${JSON.stringify(lint, null, 2)}\n`);
   writeFileSync(DUP_BASE, `${JSON.stringify(dupBase, null, 2)}\n`);
   console.log(
@@ -122,7 +149,7 @@ function tighten() {
 
 const cmd = process.argv[2];
 if (cmd !== "init" && cmd !== "tighten") {
-  console.error("用法：node gate/ratchet.mjs init|tighten");
+  console.error("用法：node gate/ratchet.mjs init [--force]|tighten");
   process.exit(2);
 }
 try {

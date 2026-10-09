@@ -215,7 +215,7 @@ SmartRead MCP 是面向 Agent 的结构感知渐进式文档阅读 MCP Server。
   - `commit-msg`：`type(scope): 中文描述`，≤72 字，禁句号结尾。规则在 `gate/commit-msg.mjs`。
   - `post-commit` / `post-checkout`：转调 `.git/hooks` 下的 Qoder AI 统计埋点。该埋点机制已被 Qoder 产品端废弃（2026-10-05 裁定）。两份转调保留无害（空调用、`|| true` 不挡路），不再守护任何东西，删留皆可。
 
-  棘轮基线在 `gate/lint_baseline.json` 与 `gate/dup_baseline.json`，自描述，含工具版本。收紧用 `npm run ratchet:tighten`，只向下。换 ESLint 大版本须 `ratchet:init` 重建。
+  棘轮基线在 `gate/lint_baseline.json` 与 `gate/dup_baseline.json`，自描述，含工具版本。收紧用 `npm run ratchet:tighten`，只向下。换 ESLint 大版本须重建基线（2026-10-09 起 init 带护栏：任一维度变松即中止，仅 `npm run ratchet:init -- --force` 且 tool_version 确已变更才放行；check 各档另挂基线完整性守卫，工作区基线松于 HEAD 即红——手改基线 JSON 这条路也堵死）。
 
 - **条件门禁：性能守卫**。触发条件是改动以下任一处：
 
