@@ -151,11 +151,11 @@ describe("命中行多片段全展示（2026-10-10 v1.9 改判：多词命中各
     const { text } = formatHits(h, mi, { ...OPTS, terms: ["foo", "bar"] });
     const payload = payloadOf(text.split("\n")[1]);
     expect(payload.startsWith("…")).toBe(true);
-    expect(payload.endsWith("…")).toBe(true);
     expect(payload).toContain("bar");
     expect(payload).toContain("foo");
-    // 首尾省略 + 组间省略共 3 个
-    expect((payload.match(/…/g) ?? []).length).toBe(3);
+    // v2.0 短路直连挪位：行尾残段 13 码位（503→516）≤16 直接展示不标 …，省略号只剩行首切与中段各 1 个
+    expect((payload.match(/…/g) ?? []).length).toBe(2);
+    expect(payload.endsWith("c".repeat(50))).toBe(true);
     expect(Array.from(payload).length).toBeLessThanOrEqual(201);
   });
 
@@ -259,6 +259,116 @@ describe("命中行取窗溢出域与组边界（第二审查轮钉死）", () =
     const mergedSeesFoo = merged.includes("foo");
     const splitSeesFoo = split.includes("foo");
     expect(mergedSeesFoo || splitSeesFoo || split.endsWith("…")).toBe(true);
+  });
+});
+
+/** v2.0 取窗用例的行级构造：单行文档 → 命中行 payload */
+const buildLine = (line: string, terms: string[], opts: Partial<HitFormatOptions> = {}): string => {
+  const doc = ["# A", line].join("\n");
+  const li = buildSearchIndex(indexSections(parseStructure(doc)).roots, doc, buildLineStarts(doc));
+  const hits: SearchHit[] = [{ line: 2, docId: li.lineOwner.get(2)!, score: 1, method: "exact" }];
+  return payloadOf(formatHits(hits, li, { ...OPTS, terms, ...opts }).text.split("\n")[1]);
+};
+
+describe("命中行取窗 v2.0：首尾必保与均匀采样", () => {
+  // 8 组 installation（间隔 25 > FOCUS_GAP）：totalSpans=96，配额公式下 K=4（首尾 + 2 个采样中间名额）
+  const line = `${"x".repeat(25)}installation`.repeat(8);
+
+  it("首尾必保：预算只养 4 组时行头行尾命中可见，中间是被丢组合并的计数标记", () => {
+    const payload = buildLine(line, ["installation"]);
+    expect(payload.startsWith("…")).toBe(true);
+    expect(payload.endsWith("installation")).toBe(true);
+    expect(payload.match(/installation/g) ?? []).toHaveLength(4); // 首尾 + 2 个采样中间组
+    expect(payload).toContain("…[+1 matches]…");
+    expect(payload).toContain("…[+2 matches]…"); // 中段两个被丢组（g4、g5）合并计数
+    expect(Array.from(payload).length).toBeLessThanOrEqual(201);
+  });
+
+  it("均匀采样：保住的中间组是首尾跨度约 1/3、2/3 处的组（等分点最近组），窗形逐段钉死", () => {
+    const payload = buildLine(line, ["installation"]);
+    // 骨架：… + [22,40) + [+1] + [96,114) + [+2] + [207,225) + [+1] + [281,296)
+    const parts = payload.split(/…\[\+\d+ matches\]…/);
+    expect(parts).toHaveLength(4);
+    expect(parts[0]).toBe(`…${line.slice(22, 40)}`);
+    expect(parts[1]).toBe(line.slice(96, 114)); // 组 3，中心在首尾跨度约 28% 处
+    expect(parts[2]).toBe(line.slice(207, 225)); // 组 6，中心约 72%
+    expect(parts[3]).toBe(line.slice(281, 296));
+  });
+});
+
+describe("命中行取窗 v2.0：计数标记", () => {
+  it("N 数命中次数不数组数：被丢组含 3 次挨着出现 → [+3 matches]", () => {
+    const line = `${"a".repeat(92)}${"m".repeat(21)}zz zz zz${"n".repeat(21)}${"b".repeat(92)}`;
+    const payload = buildLine(line, ["a".repeat(92), "zz", "b".repeat(92)]);
+    expect(payload).toContain("…[+3 matches]…");
+    expect(payload).not.toContain("[+1 matches]");
+    expect(payload).not.toContain("[+2 matches]");
+  });
+
+  it("标记按实际码位吃预算：两片段+标记超 200 时丢尾组，行尾降计数标记", () => {
+    const line = `${"a".repeat(94)}${"m".repeat(21)}zz${"n".repeat(21)}${"b".repeat(94)}`;
+    const payload = buildLine(line, ["a".repeat(94), "zz", "b".repeat(94)]);
+    // 94 + 14(标记实长) + 94 = 202 > 200 → 尾组让位；首组窗 + 尾部计数标记（被丢 2 组各 1 次）
+    expect(payload).toBe(`${"a".repeat(94)}…[+2 matches]…`);
+  });
+});
+
+describe("命中行取窗 v2.0：假省略号短路", () => {
+  it("相邻片段间被丢跨度 ≤16 直连展示，不丢不标", () => {
+    const line =
+      `${"p".repeat(100)}${"a".repeat(30)}${"m".repeat(25)}${"b".repeat(30)}` +
+      `${"n".repeat(25)}${"c".repeat(30)}${"q".repeat(50)}`;
+    const payload = buildLine(line, ["a".repeat(30), "b".repeat(30), "c".repeat(30)]);
+    expect(payload).not.toContain("[+");
+    expect(payload.match(/…/g) ?? []).toHaveLength(2); // 仅首尾两处
+    expect(payload).toContain("m".repeat(25)); // 组间隙整段直连可见
+    expect(payload).toContain("n".repeat(25));
+  });
+});
+
+describe("命中行取窗 v2.0：切点三档吸附", () => {
+  it("①句子边界：英文切点落句号后，3.14 不断（UAX #29）", () => {
+    // 旧行为切点（组中点−100=110）恰落在 sent1 的 3.14 中间；句子档把左缘吸到句首 121
+    const sent1 = "Pi equals 3.14 here. ";
+    const sent2 = `Second ${"s".repeat(40)}3.14 ${"s".repeat(34)}install. `;
+    const payload = buildLine(`${"a".repeat(100)}${sent1}${sent2}${"z".repeat(80)}`, ["install"]);
+    expect(payload.startsWith("…Second ")).toBe(true);
+    expect(payload).toContain("3.14"); // 片段内的 3.14 完整
+    expect(payload).not.toContain("here"); // 3.14 所在整句被省略，未在数字中间下刀
+  });
+
+  it("②子句标点：句子档无候选时英文切点落逗号后", () => {
+    const line = `${"p".repeat(150)}one, two, three install four, five six. ${"q".repeat(60)}`;
+    const payload = buildLine(line, ["install"]);
+    expect(payload.startsWith("… two, three install")).toBe(true); // 左缘吸到 "one," 之后
+  });
+
+  it("①句子边界：中文行切点落句号后", () => {
+    const payload = buildLine(`${"前".repeat(100)}第一句讲词典。第二句讲安装。${"后".repeat(100)}`, ["安装"]);
+    expect(payload).toBe("…第二句讲安装。…"); // 两缘都吸附到整句边界
+  });
+
+  it("②子句标点：中文行切点落逗号后", () => {
+    const payload = buildLine(`${"前".repeat(160)}甲，乙，丙讲安装。${"后".repeat(80)}`, ["安装"]);
+    expect(payload.startsWith("…乙，")).toBe(true); // 左缘吸到 "甲，" 之后
+  });
+
+  it("③词首：无标点可吸时落词首（单组窗口边缘同样吸附，v2.0 起）", () => {
+    const line = `${"q".repeat(150)} gather install scatter ${"q".repeat(100)}`;
+    const payload = buildLine(line, ["install"], { wordStarts: (t) => wordStarts(createIcuTokenizer(), t) });
+    expect(payload.startsWith("…gather")).toBe(true); // 左缘从 q 串中间吸到词首
+    expect(payload.endsWith("scatter …")).toBe(true); // 右缘吸到 q 串词首，scatter 完整
+  });
+});
+
+describe("命中行取窗 v2.0：单组组中点居中", () => {
+  it("组内多次挨着出现时以组中点取窗，窗内命中数多于命中点居中", () => {
+    // 8 处 install（间隔 15 ≤ FOCUS_GAP 合并成一组，跨度 161）：组中点取窗 8 处全可见
+    const line = "x".repeat(150) + ("install" + "x".repeat(15)).repeat(8).slice(0, -15);
+    const payload = buildLine(line, ["install"]);
+    expect(payload.startsWith("…")).toBe(true);
+    expect(payload.endsWith("install")).toBe(true);
+    expect(payload.match(/install/g) ?? []).toHaveLength(8); // 命中点（首处）居中只看得到 5 处
   });
 });
 

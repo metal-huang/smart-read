@@ -1,10 +1,10 @@
 /**
- * 命中清单的 grep 式渲染（DESIGN M4 search §3，裁定 2 改判定形）。
+ * 命中清单的 grep 式渲染（DESIGN M4 search §3，裁定 2 改判定形；取窗算法 2026-10-10 v2.0 终态）。
  *
  * 输出形态：
- * - 命中一行一条 `行号 方式: 原文`，原文超 `lineChars` 个码位截断加 `…`；
- *   命中行超长时窗口聚焦到查询词的首次出现处（2026-10-10 真实反馈：固定行首截会把
- *   长行末尾的命中点藏进省略号，Agent 命中了还得再 section 复核一趟），上下文行维持行首取；
+ * - 命中一行一条 `行号 方式: 原文`，原文超 `lineChars` 个码位时聚焦取窗：收齐本层命中词的全部
+ *   出现位置（定位在行的小写形上做，与命中判定同敏感度），多组时**首尾必保、中间均匀采样**，
+ *   被丢区间印 `…[+N matches]…`（N=被丢命中次数，按实际码位吃预算）；上下文行维持行首取；
  * - 所属节变化时印锚点行 `## 标题 {起-止}`（run-length 分组，grep 多文件同款惯例；
  *   尾注只留行号对——子节数/规模是大纲"要不要展开"的决策依据，search 场景无此决策）；
  * - 降级文档（chunk）与首标题前的散行没有锚点可印，只给命中行，不硬凑；
@@ -17,8 +17,8 @@
  * P4 修复：旧口径"首单元无条件交付"会被 `context=50` + 宽行顶穿 40 KB——最坏 101 行
  * ×200 码位×3 字节 ≈ 60 KB）：单元内**命中行与锚点必须完整保住**，前/后上下文行在剩余
  * 预算内按离命中行从近到远装（等价于从外向内对称裁，同距先前后后）；防死锁退化为
- * "首单元至少保命中行+锚点"——命中行恒 ≤ lineChars+2 码位（多片段路径命中跨度本身
- * 也占预算，放不下的组整组让位，第二审查轮 P1 修复），远小于闸，不会死锁。
+ * "首单元至少保命中行+锚点"——命中行恒 ≤ lineChars+2 码位（v2.0 取窗下命中跨度本身占预算，
+ * 候选按真预算实装、怎么缩都装不下退行首截），远小于闸，不会死锁。
  * 文本不印 section_id 与字符偏移（裁定 2 定案）。
  */
 import { sliceLines } from "../pipeline/sectionIndexer.js";
@@ -43,8 +43,9 @@ export interface HitFormatOptions {
   terms: readonly string[];
   /**
    * 词边界函数（返回行的 UTF-16 词起点集合，wordTokenizer.wordStarts 提供）：
-   * 多片段取窗的省略切点只落词边界，可插拔分词器定界（默认 ICU，可配 jieba）——
-   * 用户裁定：中文两字词不许切半，不凭感觉按字切。缺省时切点不吸附（命中词仍完整）。
+   * 切点三档吸附的第③档——①句子边界 ②子句标点由内置规则承担，此函数供词首兜底，
+   * 可插拔分词器定界（默认 ICU，可配 jieba）——用户裁定：中文两字词不许切半，不凭感觉按字切。
+   * 缺省时第③档无候选（前两档照常生效）。
    */
   wordStarts?: (text: string) => Set<number>;
 }
@@ -83,6 +84,24 @@ function lineText(s: FormatState, n: number): string {
 /** 命中出现间隔 ≤ FOCUS_GAP 码位视作相邻，合并成一组连续展示（不省略） */
 const FOCUS_GAP = 20;
 
+/**
+ * 每组上下文配额下限（码位）：低于它的组窗只剩命中词本身，采进来不增信息量。
+ * 自定标定值，未做语料实验。
+ */
+const QUOTA_MIN = 4;
+
+/**
+ * 计数标记 `…[+N matches]…` 的预算预留（码位）：N ≤ 99 时实长 13+len(N) ≤ 15，
+ * 规划期按此预留、实装阶段按实长核——标定值。
+ */
+const MARKER_RESERVE = 15;
+
+/**
+ * 被丢跨度 ≤ SHORT_CIRCUIT 码位直连不标：标记本身要花 ~15 码位，省一段不比标记长的
+ * 内容是负收益（假省略号短路）。自定标定值，未做语料实验。
+ */
+const SHORT_CIRCUIT = 16;
+
 /** UTF-16 下标 → 码位单遍映射（大小写变换改变码元长度的奇异字符下近似成立，窗口仍落命中邻域） */
 function buildCpMap(raw: string): Map<number, number> {
   const cpOf = new Map<number, number>();
@@ -107,117 +126,342 @@ function collectSpans(lower: string, terms: readonly string[], cpOf: Map<number,
   return spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 }
 
+/** 一组连续展示的命中：[a,b) 码位区间；n=组内命中次数（计数标记 N 数的是次数不是组数） */
+interface HitGroup {
+  a: number;
+  b: number;
+  n: number;
+}
+
 /** 相邻出现间隔 ≤ FOCUS_GAP 合并成组（组内连续展示，不省略） */
-function mergeGroups(spans: Array<[number, number]>): Array<[number, number]> {
-  const groups: Array<[number, number]> = [];
+function mergeGroups(spans: Array<[number, number]>): HitGroup[] {
+  const groups: HitGroup[] = [];
   for (const [a, b] of spans) {
     const last = groups[groups.length - 1];
-    if (last && a - last[1] <= FOCUS_GAP) last[1] = Math.max(last[1], b);
-    else groups.push([a, b]);
+    if (last && a - last.b <= FOCUS_GAP) {
+      last.b = Math.max(last.b, b);
+      last.n++;
+    } else groups.push({ a, b, n: 1 });
   }
   return groups;
 }
 
-/** 单组：以组中点为中心前后均分取窗（首版单命中行为不变；宽组居中让尽量多命中点可见） */
-function singleWindow(chars: string[], group: [number, number], lineChars: number): string {
-  const focus = Math.floor((group[0] + group[1]) / 2);
-  const start = Math.max(0, focus - Math.floor(lineChars / 2));
-  const window = chars.slice(start, start + lineChars).join("");
-  return `${start > 0 ? "…" : ""}${window}${start + lineChars < chars.length ? "…" : ""}`;
+/** 切点三档吸附的环境（一行一份，行内各缘共用）：候选位置全部转成码位、升序 */
+interface SnapEnv {
+  /** ①句子边界：段起点（左缘候选）与段终点（右缘候选） */
+  sentStarts: number[];
+  sentEnds: number[];
+  /** ②子句标点之后的位置（切在标点之后，两缘同用） */
+  clause: number[];
+  /** ③词首（可插拔分词器，缺省无候选） */
+  words: number[];
+  /** 行长（码位） */
+  len: number;
 }
 
-/**
- * 命中跨度本身也占预算（第二审查轮 P1）：Σ组跨度 + 省略号预留超限时按文档顺序整组让位
- * （丢词不切词，确定性优先）；组内嵌套/重叠出现已并组，让位只发生在组间。
- * 预留取 kept+2 是保守近似（实际省略号 ≤ kept+1），只紧不松。
- */
-function capGroups(groups: Array<[number, number]>, lineChars: number): Array<[number, number]> {
-  const kept: Array<[number, number]> = [];
-  let sum = 0;
-  for (const g of groups) {
-    if (sum + (g[1] - g[0]) + kept.length + 2 > lineChars) break;
-    kept.push(g);
-    sum += g[1] - g[0];
+let sentenceSplitter: Intl.Segmenter | undefined;
+
+/** 句子边界（UTF-16 下标）：起点=各段 start、终点=start+len；UAX #29 规则，3.14/e.g. 天然不断 */
+function sentenceBounds(text: string): { starts: number[]; ends: number[] } {
+  sentenceSplitter ??= new Intl.Segmenter(undefined, { granularity: "sentence" });
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (const seg of sentenceSplitter.segment(text)) {
+    starts.push(seg.index);
+    ends.push(seg.index + seg.segment.length);
   }
-  return kept;
+  return { starts, ends };
 }
 
-/** 左缘向内吸附到词首（不越过命中起点 a）；l 本就在词首/无界可吸时原样 */
-function snapLeft(l: number, a: number, bcp: number[]): number {
-  for (const x of bcp) {
-    if (x >= a) break;
-    if (x > l) return x;
+/** 子句标点（切在标点之后）：句子档不认逗号分号，启发式补位。纯字符分类，不属结构解析（DESIGN §3 澄清） */
+const CLAUSE_PUNCT = /[，；、：,;:]/g;
+
+function buildSnapEnv(
+  raw: string,
+  cpOf: Map<number, number>,
+  len: number,
+  wordStartsFn?: (text: string) => Set<number>,
+): SnapEnv {
+  const toCp = (list: number[]): number[] =>
+    [...new Set(list.map((i) => cpOf.get(i)).filter((v): v is number => v !== undefined))].sort((a, b) => a - b);
+  const bounds = sentenceBounds(raw);
+  const clause: number[] = [];
+  for (const m of raw.matchAll(CLAUSE_PUNCT)) clause.push((m.index ?? 0) + 1);
+  return {
+    sentStarts: toCp(bounds.starts),
+    sentEnds: toCp(bounds.ends),
+    clause: toCp(clause),
+    words: wordStartsFn ? toCp([...wordStartsFn(raw)]) : [],
+    len,
+  };
+}
+
+/** 左缘向内（右移）吸到 (edge, bound) 内最近的候选；不越过命中起点。无合法候选原样返回 */
+function snapInLeft(edge: number, bound: number, cands: number[]): number {
+  for (const c of cands) {
+    if (c >= bound) break;
+    if (c > edge) return c;
   }
-  return l;
+  return edge;
 }
 
-/** 右缘向内吸附到词首（不小于命中终点 b）；r 本身是词首则原样 */
-function snapRight(r: number, b: number, bcp: number[]): number {
+/** 右缘向内（左移）吸到 [bound, edge) 内最近的候选；不小于命中终点。无合法候选原样返回 */
+function snapInRight(edge: number, bound: number, cands: number[]): number {
   let best = -1;
-  for (const x of bcp) {
-    if (x === r) return r;
-    if (x > r) break;
-    if (x >= b) best = x;
+  for (const c of cands) {
+    if (c >= edge) break;
+    if (c >= bound) best = c;
   }
-  return best >= 0 ? best : r;
+  return best < 0 ? edge : best;
 }
 
-/** 窗口边缘向内吸附到词首（可插拔分词器定界，中文两字词不切半）；行首/行尾无截断不吸附，否则行尾命中词会被吸出窗外 */
-function snapWindow(
-  win: [number, number],
-  a: number,
-  b: number,
-  env: { bcp: number[] | null; lineLen: number },
-): [number, number] {
-  if (!env.bcp) return win;
-  const [l, r] = win;
-  return [l > 0 ? snapLeft(l, a, env.bcp) : l, r < env.lineLen ? snapRight(r, b, env.bcp) : r];
-}
-
-/** 重叠窗口连成一段（不印省略号） */
-function mergeWindows(wins: Array<[number, number]>): Array<[number, number]> {
-  const merged: Array<[number, number]> = [];
-  for (const [l, r] of wins) {
-    const last = merged[merged.length - 1];
-    if (last && l <= last[1]) last[1] = Math.max(last[1], r);
-    else merged.push([l, r]);
+/** 三档吸附优先级：①句子边界 ②子句标点 ③词首；每档向内找最近且不越过命中区间 */
+function snapEdgeL(edge: number, hitStart: number, env: SnapEnv): number {
+  for (const cands of [env.sentStarts, env.clause, env.words]) {
+    const snapped = snapInLeft(edge, hitStart, cands);
+    if (snapped !== edge) return snapped;
   }
-  return merged;
+  return edge;
 }
 
-/** 多组：上下文预算均分（预留省略号＝组间至多 1 个 + 首尾各至多 1 个），片段全展示、间歇省略 */
-function multiWindow(
-  chars: string[],
-  groups: Array<[number, number]>,
-  lineChars: number,
-  bcp: number[] | null,
-): string {
-  const hitChars = groups.reduce((sum, g) => sum + (g[1] - g[0]), 0);
-  const ctx = Math.max(0, Math.floor((lineChars - hitChars - (groups.length + 1)) / (groups.length * 2)));
-  const env = { bcp, lineLen: chars.length };
-  const wins = groups.map(([a, b]) => snapWindow([Math.max(0, a - ctx), Math.min(chars.length, b + ctx)], a, b, env));
-  const merged = mergeWindows(wins);
-  const parts: string[] = [];
-  if (merged[0][0] > 0) parts.push("…");
-  merged.forEach(([l, r], i) => {
-    if (i > 0) parts.push("…");
-    parts.push(chars.slice(l, r).join(""));
-  });
-  if (merged[merged.length - 1][1] < chars.length) parts.push("…");
-  return parts.join("");
+function snapEdgeR(edge: number, hitEnd: number, env: SnapEnv): number {
+  for (const cands of [env.sentEnds, env.clause, env.words]) {
+    const snapped = snapInRight(edge, hitEnd, cands);
+    if (snapped !== edge) return snapped;
+  }
+  return edge;
+}
+
+/** 单组：以组中点为中心前后均分取窗（组内多次挨着出现时窗内命中最多），两缘走三档吸附（v2.0 起单组也按词切） */
+function singleWindow(chars: string[], group: HitGroup, lineChars: number, env: SnapEnv): string {
+  const focus = Math.floor((group.a + group.b) / 2);
+  let l = Math.max(0, focus - Math.floor(lineChars / 2));
+  let r = Math.min(chars.length, l + lineChars);
+  if (l > 0) l = snapEdgeL(l, group.a, env);
+  if (r < chars.length) r = snapEdgeR(r, group.b, env);
+  return `${l > 0 ? "…" : ""}${chars.slice(l, r).join("")}${r < chars.length ? "…" : ""}`;
+}
+
+/** 取窗计划：中间组的组索引（kept = [0, ...middles, ...(tail ? [末组] : [])]）、上下文配额与采样距离 */
+interface Plan {
+  middles: number[];
+  /** 末组是否参装（预算收缩时降为 false——行尾降计数标记） */
+  tail: boolean;
+  /** 每组上下文配额（码位，两侧均摊） */
+  ctx: number;
+  /** 中间组索引 → 离采样点距离（让位次序：最远先丢） */
+  dist: Map<number, number>;
+}
+
+/** 离采样点最近的中间组（点到组区间的距离，组内为 0）；无中间组时 index=-1 */
+function nearestMiddle(groups: HitGroup[], point: number): { index: number; dist: number } {
+  let index = -1;
+  let dist = Number.MAX_SAFE_INTEGER;
+  for (let j = 1; j < groups.length - 1; j++) {
+    const g = groups[j];
+    const d = point < g.a ? g.a - point : point > g.b ? point - g.b : 0;
+    if (d < dist) {
+      dist = d;
+      index = j;
+    }
+  }
+  return { index, dist };
 }
 
 /**
- * 命中行取窗（2026-10-10 二次反馈改判：多词命中全展示、间歇省略，首版只认最早一处）。
- * 定位在行的小写形上找（同日对抗审查 P1）：命中判定大小写不敏感（tokenizer 对索引与
- * 查询两侧都 lowercase），定位必须同敏感度——否则行内 Install/INSTALL 这类真实出现
- * 形式会让聚焦失效，恰是本特性要消灭的场景。terms 恒为小写（查询侧 lowercase、fuzzy 词表 lowercase）。
- * 算法：收齐所有查询词的所有出现位置 → 间隔 ≤ FOCUS_GAP 合并成组 → 多组时上下文
- * 预算均分（预留省略号），窗口边缘向内吸附到词边界（`opts.wordStarts`，可插拔分词器
- * 定界——用户裁定：中文两字词不许切半，不得凭感觉按字切）；相邻窗口重叠则连成一段。
- * 单组退化为以组中点为中心的连续 200 码位窗（单命中时即首版行为）。
- * 词在小写形里也找不到、或多组时连第一组的命中跨度都放不下（超巨词）⇒ 退回旧行为（行首截）。
- * 命中行恒 ≤ lineChars+2 码位（多片段路径命中跨度本身占预算，capGroups 整组让位）。
+ * 首尾间等分 K−1 段，每段取离等分点最近的中间组进候选（同组可中多个采样点只算一次，距离取最小）。
+ * 整行骨架而非行头堆料：采样点均匀铺在首尾两组之间的跨度上。
+ */
+function sampleMiddles(groups: HitGroup[], k: number): { mids: number[]; dist: Map<number, number> } {
+  const from = groups[0].b;
+  const to = groups[groups.length - 1].a;
+  const dist = new Map<number, number>();
+  for (let p = 1; p <= k - 2; p++) {
+    const point = from + Math.round(((to - from) * p) / (k - 1));
+    const near = nearestMiddle(groups, point);
+    if (near.index >= 0 && near.dist < (dist.get(near.index) ?? Number.MAX_SAFE_INTEGER)) {
+      dist.set(near.index, near.dist);
+    }
+  }
+  return { mids: [...dist.keys()].sort((x, y) => x - y), dist };
+}
+
+/**
+ * 配额定 K（v2.0）：总预算扣掉全部命中跨度、每个计数标记（MARKER_RESERVE）与首尾省略号后
+ * 按组数摊得每组配额，配额低于 QUOTA_MIN 的组养不活——K 取配额仍达标的最大组数。
+ * 标记数按 K+1 个保守预留（组间至多 K−1 个 + 首尾各 1 个）、跨度按全数计：只紧不松，
+ * 短路与重叠省下的都是余量。K 养不活 3 组时降级为首尾直保（配额归零，让位循环再逐级收缩）。
+ */
+function planKept(groups: HitGroup[], lineChars: number): Plan {
+  const total = groups.reduce((sum, g) => sum + (g.b - g.a), 0);
+  const quota = (k: number): number => Math.floor((lineChars - total - (k + 1) * MARKER_RESERVE - 2) / k);
+  let k = groups.length;
+  while (k >= 3 && quota(k) < QUOTA_MIN) k--;
+  if (k >= 3 || quota(2) >= QUOTA_MIN) {
+    const sampled =
+      k === groups.length
+        ? {
+            mids: Array.from({ length: groups.length - 2 }, (_, i) => i + 1),
+            dist: new Map<number, number>(),
+          }
+        : sampleMiddles(groups, k);
+    return { middles: sampled.mids, tail: true, ctx: quota(k), dist: sampled.dist };
+  }
+  return { middles: [], tail: true, ctx: 0, dist: new Map() };
+}
+
+/**
+ * 让位次序（v2.0）：离采样点最远的中间组 → 上下文配额砍半 → 丢尾组（行尾降计数标记）→
+ * 只剩首组仍超则放弃（退行首截）。砍半插在丢尾之前：少给语境不丢命中点，定位工具命中最值钱。
+ */
+function shrinkPlan(plan: Plan): boolean {
+  if (plan.middles.length > 0) {
+    let worst = 0;
+    for (let i = 1; i < plan.middles.length; i++) {
+      if (
+        (plan.dist.get(plan.middles[i]) ?? Number.MAX_SAFE_INTEGER) >=
+        (plan.dist.get(plan.middles[worst]) ?? Number.MAX_SAFE_INTEGER)
+      ) {
+        worst = i;
+      }
+    }
+    plan.middles.splice(worst, 1);
+    return true;
+  }
+  if (plan.ctx > 0) {
+    plan.ctx = Math.floor(plan.ctx / 2);
+    return true;
+  }
+  if (plan.tail) {
+    plan.tail = false;
+    return true;
+  }
+  return false;
+}
+
+/** 组窗：上下文配额两侧均摊；窗缘 clamp 到相邻被丢组边界——被丢组整段让给省略区间，N 计数才整段准确 */
+function groupWindows(groups: HitGroup[], kept: number[], ctx: number, env: SnapEnv): Array<[number, number]> {
+  const isKept = new Set(kept);
+  const nextDrop = new Array<number>(groups.length).fill(env.len);
+  for (let i = groups.length - 1, na = env.len; i >= 0; i--) {
+    nextDrop[i] = na;
+    if (!isKept.has(i)) na = groups[i].a;
+  }
+  const wins: Array<[number, number]> = [];
+  for (let i = 0, pb = 0; i < groups.length; i++) {
+    const g = groups[i];
+    if (!isKept.has(i)) {
+      pb = g.b;
+      continue;
+    }
+    wins.push([Math.max(pb, g.a - Math.floor(ctx / 2)), Math.min(nextDrop[i], env.len, g.b + Math.ceil(ctx / 2))]);
+  }
+  return wins;
+}
+
+/** 渲染段：frag=true 原文片段；false=被丢区间（短路直连 / 计数标记 / 裸 …） */
+interface Section {
+  frag: boolean;
+  l: number;
+  r: number;
+  /** 区间内被丢组的命中次数之和（frag 恒 0） */
+  n: number;
+}
+
+interface Frag {
+  l: number;
+  r: number;
+  first: number;
+  last: number;
+}
+
+/** 重叠窗连成片段（不印省略）；片段两缘再走三档吸附——省略位置即片段边缘，两缘都切得讲究 */
+function fragmentsOf(groups: HitGroup[], kept: number[], wins: Array<[number, number]>, env: SnapEnv): Frag[] {
+  const frags: Frag[] = [];
+  kept.forEach((gi, rank) => {
+    const [l, r] = wins[rank];
+    const last = frags[frags.length - 1];
+    if (last && l <= last.r) {
+      last.r = Math.max(last.r, r);
+      last.last = gi;
+    } else frags.push({ l, r, first: gi, last: gi });
+  });
+  for (const f of frags) {
+    if (f.l > 0) f.l = snapEdgeL(f.l, groups[f.first].a, env);
+    if (f.r < env.len) f.r = snapEdgeR(f.r, groups[f.last].b, env);
+  }
+  return frags;
+}
+
+function sumMatches(groups: HitGroup[], from: number, to: number): number {
+  let n = 0;
+  for (let k = from; k < to; k++) n += groups[k].n;
+  return n;
+}
+
+/** 片段间被丢区间合并计数（连续被丢区间天然合成一段，一个标记一笔总账）；首尾被截侧同规则 */
+function sectionsOf(groups: HitGroup[], frags: Frag[], len: number): Section[] {
+  const secs: Section[] = [];
+  let cursor = 0;
+  let prevLast = -1;
+  for (const f of frags) {
+    if (f.l > cursor) secs.push({ frag: false, l: cursor, r: f.l, n: sumMatches(groups, prevLast + 1, f.first) });
+    secs.push({ frag: true, l: f.l, r: f.r, n: 0 });
+    cursor = f.r;
+    prevLast = f.last;
+  }
+  if (cursor < len) secs.push({ frag: false, l: cursor, r: len, n: sumMatches(groups, prevLast + 1, groups.length) });
+  return secs;
+}
+
+/** 被丢区间文本：跨度 ≤16 直连（短路）；N ≥ 1 用计数标记，纯语境缺口（没丢命中）用裸 … */
+function omissionMark(chars: string[], sec: Section): string {
+  if (sec.r - sec.l <= SHORT_CIRCUIT) return chars.slice(sec.l, sec.r).join("");
+  return sec.n > 0 ? `…[+${sec.n} matches]…` : "…";
+}
+
+function sectionsText(chars: string[], secs: Section[]): string {
+  return secs.map((sec) => (sec.frag ? chars.slice(sec.l, sec.r).join("") : omissionMark(chars, sec))).join("");
+}
+
+/** 渲染长度（码位）＝Σ片段宽 + Σ标记实长（标记按实际码位吃预算）——与 sectionsText 逐字一致 */
+function sectionsLen(secs: Section[]): number {
+  let sum = 0;
+  for (const sec of secs) {
+    if (sec.frag) sum += sec.r - sec.l;
+    else if (sec.r - sec.l <= SHORT_CIRCUIT) sum += sec.r - sec.l;
+    else sum += sec.n > 0 ? 13 + String(sec.n).length : 1;
+  }
+  return sum;
+}
+
+/** 旧行为兜底：行首截 + 尾随 …（词在行内无字面出现 / 首组超巨词 / 预算怎么缩都装不下） */
+function headTruncated(chars: string[], lineChars: number): string {
+  return `${chars.slice(0, lineChars).join("")}…`;
+}
+
+/** 多组：首尾必保 + 中间均匀采样；装不下按让位次序收缩，怎么缩都装不下退行首截。恒 ≤ lineChars 码位 */
+function multiSection(chars: string[], groups: HitGroup[], lineChars: number, env: SnapEnv): string {
+  const plan = planKept(groups, lineChars);
+  for (;;) {
+    const kept = [0, ...plan.middles, ...(plan.tail ? [groups.length - 1] : [])];
+    const wins = groupWindows(groups, kept, plan.ctx, env);
+    const secs = sectionsOf(groups, fragmentsOf(groups, kept, wins, env), env.len);
+    if (sectionsLen(secs) <= lineChars) return sectionsText(chars, secs);
+    if (!shrinkPlan(plan)) return headTruncated(chars, lineChars);
+  }
+}
+
+/**
+ * 命中行取窗（2026-10-10 v2.0 终态）。定位在行的小写形上找（同日对抗审查 P1）：命中判定
+ * 大小写不敏感（tokenizer 对索引与查询两侧都 lowercase），定位必须同敏感度——否则行内
+ * Install/INSTALL 这类真实出现形式会让聚焦失效，恰是本特性要消灭的场景。terms 恒为小写。
+ * 算法：收齐所有查询词的所有出现位置 → 间隔 ≤ FOCUS_GAP 合并成组（组带命中次数）→
+ * 单组以组中点居中取窗；多组首尾必保、中间均匀采样（配额定 K + 等分采样），被丢区间印
+ * `…[+N matches]…`（N=被丢命中次数、按实长吃预算；被丢跨度 ≤16 直连不标）；片段两缘一律
+ * 三档吸附（句子边界→子句标点→词首，行首/行尾无截断不吸附）。
+ * 词在小写形里也找不到、或首组命中跨度连省略号都放不下（超巨词）⇒ 退回旧行为（行首截）。
+ * 命中行恒 ≤ lineChars+2 码位。
  */
 function hitLineText(s: FormatState, n: number): string {
   const raw = sliceLines(s.index.source, s.index.lineStarts, n, n);
@@ -225,14 +469,14 @@ function hitLineText(s: FormatState, n: number): string {
   if (chars.length <= s.opts.lineChars) return raw;
   const cpOf = buildCpMap(raw);
   const groups = mergeGroups(collectSpans(raw.toLowerCase(), s.opts.terms, cpOf));
-  if (groups.length === 0) return `${takeChars(raw, s.opts.lineChars)}…`;
-  if (groups.length === 1) return singleWindow(chars, groups[0], s.opts.lineChars);
-  // 命中跨度也占预算：放不下的组整组让位；第一组都放不下（超巨词）退回行首截（第二审查轮 P1）
-  const kept = capGroups(groups, s.opts.lineChars);
-  if (kept.length === 0) return `${takeChars(raw, s.opts.lineChars)}…`;
-  const rawStarts = s.opts.wordStarts?.(raw);
-  const bcp = rawStarts ? [...rawStarts].map((i) => cpOf.get(i) ?? 0).sort((a, b) => a - b) : null;
-  return multiWindow(chars, kept, s.opts.lineChars, bcp);
+  // 超巨词：首组跨度连省略号都放不下（capGroups 语义保留：span + 2 > lineChars）⇒ 行首截
+  if (groups.length === 0 || groups[0].b - groups[0].a + 2 > s.opts.lineChars) {
+    return headTruncated(chars, s.opts.lineChars);
+  }
+  const env = buildSnapEnv(raw, cpOf, chars.length, s.opts.wordStarts);
+  return groups.length === 1
+    ? singleWindow(chars, groups[0], s.opts.lineChars, env)
+    : multiSection(chars, groups, s.opts.lineChars, env);
 }
 
 function contextRow(s: FormatState, n: number): string | null {
