@@ -121,6 +121,30 @@ describe.runIf(process.platform === "win32")("大小写变体（win32）", () =>
   });
 });
 
+/** POSIX 反向断言（2026-10-10）：大小写敏感文件系统上两个拼法是两个真实文件，身份必须分开——
+ * 内容刻意写成相同，doc_version 之别全靠身份键（docKey 在哈希材料里），是最严的区分度检验。 */
+describe.runIf(process.platform !== "win32")("大小写敏感文件系统（POSIX）：变体拼法是两个文件", () => {
+  beforeAll(() => writeFileSync(DOC_UPPER, DOC_V1, "utf8")); // POSIX 上与 case-doc.md 共存，互不覆盖
+
+  it("两个真实文件 ⇒ 两个 doc_version、缓存两份（同内容仍不同戳）", async () => {
+    const rt = new Runtime({ configPath: join(TMP, "absent-config.json") });
+    const client = await setup(rt);
+    const e1 = await outline(client, DOC_LOWER);
+    const missesAfterFirst = rt.parseCache.snapshot().misses;
+    const e2 = await outline(client, DOC_UPPER);
+    expect(e2.doc_version).not.toBe(e1.doc_version);
+    expect(rt.parseCache.snapshot().misses).toBe(missesAfterFirst + 1); // 两个身份各占一份，不为对方复用
+  });
+
+  it("A 的戳打 B ⇒ 版本不符失败（裁定 32 §7），两文件互不冒充", async () => {
+    const client = await setup(new Runtime({ configPath: join(TMP, "absent-config.json") }));
+    const e1 = await outline(client, DOC_LOWER);
+    const cross = await section(client, DOC_UPPER, { doc_version: e1.doc_version });
+    expect(cross.payload).toBeNull();
+    expect(cross.error).toContain("版本戳与当前版本不符");
+  });
+});
+
 describe.runIf(SYMLINK_OK)("符号链接别名（环境支持才跑，否则整条 skip）", () => {
   it("realpath 别名 ⇒ 同一 doc_version", async () => {
     const client = await setup(new Runtime({ configPath: join(TMP, "absent-config.json") }));
@@ -141,6 +165,9 @@ describe("identityKey 纯函数", () => {
     expect(identityKey(DOC_UPPER)).toBe(identityKey(DOC_LOWER));
     expect(identityKey(DOC_LOWER.replace(/\//g, "\\"))).toBe(identityKey(DOC_LOWER));
   });
+  it.runIf(process.platform !== "win32")("POSIX：大小写敏感，两个拼法是两个键（matchKey 不折叠）", () => {
+    expect(identityKey(DOC_UPPER)).not.toBe(identityKey(DOC_LOWER));
+  });
   it.runIf(SYMLINK_OK)("符号链接与目标同键", () => {
     expect(identityKey(LINK)).toBe(identityKey(TARGET));
   });
@@ -153,6 +180,10 @@ describe("identityFromStat（2026-10-06 复审修订：热路径身份走 stat d
   });
   it.runIf(process.platform === "win32")("win32 大小写变体同键（同一文件同一 ino）", () => {
     expect(identityFromStat(DOC_UPPER, statOf(DOC_UPPER))).toBe(identityFromStat(DOC_LOWER, statOf(DOC_LOWER)));
+  });
+  it.runIf(process.platform !== "win32")("POSIX：大小写不同的两个真实文件不同 ino ⇒ 两键（主档）", () => {
+    writeFileSync(DOC_UPPER, DOC_V1, "utf8"); // 幂等确保存在（与 POSIX 集成 describe 的 beforeAll 相互独立）
+    expect(identityFromStat(DOC_UPPER, statOf(DOC_UPPER))).not.toBe(identityFromStat(DOC_LOWER, statOf(DOC_LOWER)));
   });
   it.runIf(SYMLINK_OK)("符号链接 stat 跟随到目标 ⇒ 与目标同键", () => {
     expect(identityFromStat(LINK, statOf(LINK))).toBe(identityFromStat(TARGET, statOf(TARGET)));
