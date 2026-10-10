@@ -57,7 +57,8 @@ export function createIcuTokenizer(): WordTokenizer {
  * 词边界集合（UTF-16 码元下标，每个词元的起点）：搜索命中行多片段取窗的省略切点只落词边界
  * （2026-10-10 用户裁定：切点用可插拔分词器定界，不按字硬切——中文两字词不许切半）。
  * 沿 makeWords 的同款迭代定位词元起点；策略词元定位失败（理论不可达）时跳过该词元。
- * CJK 与拉丁混排的长 run（如「安装node」）内部无边界，切点落在 run 边缘。
+ * CJK/拉丁接缝 TOKEN_RE 恒切开（「安装node」有 {0,2} 两个词起点）；真正内部无边界的是
+ * 纯 `[a-z0-9_]` 长 run（如长标识符），切点落在 run 边缘。
  */
 export function wordStarts(t: WordTokenizer, text: string): Set<number> {
   const starts = new Set<number>();

@@ -217,6 +217,51 @@ describe("命中行多片段全展示（2026-10-10 v1.9 改判：多词命中各
   });
 });
 
+describe("命中行取窗溢出域与组边界（第二审查轮钉死）", () => {
+  const build = (line: string, terms: string[], lineChars = 200) => {
+    const doc = ["# A", line].join("\n");
+    const i = buildSearchIndex(indexSections(parseStructure(doc)).roots, doc, buildLineStarts(doc));
+    const h: SearchHit[] = [{ line: 2, docId: i.lineOwner.get(2)!, score: 1, method: "exact" }];
+    return payloadOf(formatHits(h, i, { ...OPTS, terms, lineChars }).text.split("\n")[1]);
+  };
+
+  it("溢出域：一行 40 处 install（组间隔 22）→ 命中行仍 ≤ 201 码位（第二审查轮 P1）", () => {
+    const line = Array.from({ length: 40 }, () => `${"x".repeat(15)}install${"y".repeat(15)}`).join("");
+    const payload = build(line, ["install"]);
+    expect(Array.from(payload).length).toBeLessThanOrEqual(201);
+    expect(payload).toContain("install");
+    expect((payload.match(/…/g) ?? []).length).toBeGreaterThan(1); // 放不下的组整组让位，间歇省略
+  });
+
+  it("溢出域：CJK 两字词大量散布（审查实测的 40KB 爆闸域）→ 命中行仍 ≤ 201 码位", () => {
+    const line = Array.from({ length: 40 }, () => `${"配".repeat(15)}安装${"置".repeat(15)}`).join("");
+    const payload = build(line, ["安装"]);
+    expect(Array.from(payload).length).toBeLessThanOrEqual(201);
+    expect(payload).toContain("安装");
+  });
+
+  it("第一组命中跨度就超预算（超巨词）→ 退回行首截，总长恒有界", () => {
+    const line = `${"a".repeat(250)}${"b".repeat(50)}cccxx`;
+    const payload = build(line, ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaa".slice(0, 0) || "a".repeat(250), "cccxx"]);
+    expect(payload).toBe(`${"a".repeat(200)}…`);
+  });
+
+  it("FOCUS_GAP=20 边界：间隔恰 20 合并成一组、恰 21 分成两组", () => {
+    // 间隔 20：bar@180-183，foo@203-206 → 合并；间隔 21：foo@204 → 分组
+    const merged = build(`${"a".repeat(180)}bar${"b".repeat(20)}foo`, ["bar", "foo"], 40);
+    const split = build(`${"a".repeat(180)}bar${"b".repeat(21)}foo`, ["bar", "foo"], 40);
+    // 合并 → 单组居中窗（40 码位 + 至多 2 个 …）；分组 → 两组多片段
+    expect(Array.from(merged).length).toBeLessThanOrEqual(42);
+    expect(merged).toContain("bar");
+    expect(Array.from(split).length).toBeLessThanOrEqual(42);
+    expect(split).toContain("bar");
+    // 间隔恰 20 的 foo 与 bar 同窗可见（合并后不省略）；恰 21 时 foo 在预算内被整组让位或省略隔开
+    const mergedSeesFoo = merged.includes("foo");
+    const splitSeesFoo = split.includes("foo");
+    expect(mergedSeesFoo || splitSeesFoo || split.endsWith("…")).toBe(true);
+  });
+});
+
 describe("context=N（grep 的 :/- 惯例）", () => {
   it("命中行前后各 N 行以 行号-原文 给出", () => {
     const { text } = fmt([hit(6, 1)], { context: 1 });

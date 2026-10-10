@@ -17,7 +17,8 @@
  * P4 修复：旧口径"首单元无条件交付"会被 `context=50` + 宽行顶穿 40 KB——最坏 101 行
  * ×200 码位×3 字节 ≈ 60 KB）：单元内**命中行与锚点必须完整保住**，前/后上下文行在剩余
  * 预算内按离命中行从近到远装（等价于从外向内对称裁，同距先前后后）；防死锁退化为
- * "首单元至少保命中行+锚点"——两者合计 ≤ 2×每行码位上限，远小于闸，不会死锁。
+ * "首单元至少保命中行+锚点"——命中行恒 ≤ lineChars+2 码位（多片段路径命中跨度本身
+ * 也占预算，放不下的组整组让位，第二审查轮 P1 修复），远小于闸，不会死锁。
  * 文本不印 section_id 与字符偏移（裁定 2 定案）。
  */
 import { sliceLines } from "../pipeline/sectionIndexer.js";
@@ -117,11 +118,28 @@ function mergeGroups(spans: Array<[number, number]>): Array<[number, number]> {
   return groups;
 }
 
-/** 单组：以命中点为中心前后均分取窗（首版行为，既有测试钉死） */
-function singleWindow(chars: string[], focus: number, lineChars: number): string {
+/** 单组：以组中点为中心前后均分取窗（首版单命中行为不变；宽组居中让尽量多命中点可见） */
+function singleWindow(chars: string[], group: [number, number], lineChars: number): string {
+  const focus = Math.floor((group[0] + group[1]) / 2);
   const start = Math.max(0, focus - Math.floor(lineChars / 2));
   const window = chars.slice(start, start + lineChars).join("");
   return `${start > 0 ? "…" : ""}${window}${start + lineChars < chars.length ? "…" : ""}`;
+}
+
+/**
+ * 命中跨度本身也占预算（第二审查轮 P1）：Σ组跨度 + 省略号预留超限时按文档顺序整组让位
+ * （丢词不切词，确定性优先）；组内嵌套/重叠出现已并组，让位只发生在组间。
+ * 预留取 kept+2 是保守近似（实际省略号 ≤ kept+1），只紧不松。
+ */
+function capGroups(groups: Array<[number, number]>, lineChars: number): Array<[number, number]> {
+  const kept: Array<[number, number]> = [];
+  let sum = 0;
+  for (const g of groups) {
+    if (sum + (g[1] - g[0]) + kept.length + 2 > lineChars) break;
+    kept.push(g);
+    sum += g[1] - g[0];
+  }
+  return kept;
 }
 
 /** 左缘向内吸附到词首（不越过命中起点 a）；l 本就在词首/无界可吸时原样 */
@@ -197,8 +215,9 @@ function multiWindow(
  * 算法：收齐所有查询词的所有出现位置 → 间隔 ≤ FOCUS_GAP 合并成组 → 多组时上下文
  * 预算均分（预留省略号），窗口边缘向内吸附到词边界（`opts.wordStarts`，可插拔分词器
  * 定界——用户裁定：中文两字词不许切半，不得凭感觉按字切）；相邻窗口重叠则连成一段。
- * 单组退化为以命中点为中心的连续 200 码位窗（首版行为，既有测试钉死）。
- * 词在小写形里也找不到 → 退回旧行为（行首截）作理论兜底。
+ * 单组退化为以组中点为中心的连续 200 码位窗（单命中时即首版行为）。
+ * 词在小写形里也找不到、或多组时连第一组的命中跨度都放不下（超巨词）⇒ 退回旧行为（行首截）。
+ * 命中行恒 ≤ lineChars+2 码位（多片段路径命中跨度本身占预算，capGroups 整组让位）。
  */
 function hitLineText(s: FormatState, n: number): string {
   const raw = sliceLines(s.index.source, s.index.lineStarts, n, n);
@@ -207,10 +226,13 @@ function hitLineText(s: FormatState, n: number): string {
   const cpOf = buildCpMap(raw);
   const groups = mergeGroups(collectSpans(raw.toLowerCase(), s.opts.terms, cpOf));
   if (groups.length === 0) return `${takeChars(raw, s.opts.lineChars)}…`;
-  if (groups.length === 1) return singleWindow(chars, groups[0][0], s.opts.lineChars);
+  if (groups.length === 1) return singleWindow(chars, groups[0], s.opts.lineChars);
+  // 命中跨度也占预算：放不下的组整组让位；第一组都放不下（超巨词）退回行首截（第二审查轮 P1）
+  const kept = capGroups(groups, s.opts.lineChars);
+  if (kept.length === 0) return `${takeChars(raw, s.opts.lineChars)}…`;
   const rawStarts = s.opts.wordStarts?.(raw);
   const bcp = rawStarts ? [...rawStarts].map((i) => cpOf.get(i) ?? 0).sort((a, b) => a - b) : null;
-  return multiWindow(chars, groups, s.opts.lineChars, bcp);
+  return multiWindow(chars, kept, s.opts.lineChars, bcp);
 }
 
 function contextRow(s: FormatState, n: number): string | null {
