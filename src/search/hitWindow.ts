@@ -4,11 +4,13 @@
  * 命中出现间隔 ≤ FOCUS_GAP 码位视作相邻，合并成一组连续展示（不省略）。单组以组中点
  * 为中心前后均分取窗；多组首尾必保、中间均匀采样（配额定 K + 等分采样），被丢区间印
  * `…[+N matches]…`（N=被丢命中次数、按实长吃预算；被丢跨度 ≤16 直连不标）；片段两缘一律
- * 三档吸附（句子边界→子句标点→词首，行首/行尾无截断不吸附）。词在小写形里也找不到、
- * 或首组命中跨度连省略号都放不下（超巨词）⇒ 退回旧行为（行首截）。命中行恒 ≤ lineChars+2 码位。
+ * 三档吸附（句子边界→子句标点→词首，行首/行尾无截断不吸附）。v2.1：单组三档全落空、
+ * 切点落拉丁词内部时词完整性外扩保词（EXPAND_SLACK=64，见 hitSnap）；多片段不做。词在小写形里
+ * 也找不到、或首组命中跨度连省略号都放不下（超巨词）⇒ 退回旧行为（行首截）。
+ * 命中行 ≤ lineChars+2×EXPAND_SLACK 码位（v2.1 单组外扩改口；多片段仍恒 ≤ lineChars）。
  */
 import type { SnapEnv } from "./hitSnap.js";
-import { snapEdgeL, snapEdgeR } from "./hitSnap.js";
+import { NO_SNAP, snapEdgeL, snapEdgeR, snapEdgeRInward } from "./hitSnap.js";
 
 /** 命中出现间隔 ≤ FOCUS_GAP 码位视作相邻，合并成一组连续展示（不省略） */
 const FOCUS_GAP = 20;
@@ -51,13 +53,24 @@ export function mergeGroups(spans: Array<[number, number]>): HitGroup[] {
   return groups;
 }
 
-/** 单组：以组中点为中心前后均分取窗（组内多次挨着出现时窗内命中最多），两缘走三档吸附（v2.0 起单组也按词切） */
+/**
+ * 单组：以组中点为中心前后均分取窗（组内多次挨着出现时窗内命中最多）。左缘三档吸附；
+ * 右缘先纯向内三档吸附（词首保词），三档全落空且切点落拉丁词内部才词完整性外扩（v2.1，
+ * 行级随之放宽到 lineChars+2×EXPAND_SLACK；单组无前/后片段：左缘下界 0、右缘上界行尾）。
+ */
 export function singleWindow(chars: string[], group: HitGroup, lineChars: number, env: SnapEnv): string {
   const focus = Math.floor((group.a + group.b) / 2);
   let l = Math.max(0, focus - Math.floor(lineChars / 2));
   let r = Math.min(chars.length, l + lineChars);
   if (l > 0) l = snapEdgeL(l, group.a, env);
-  if (r < chars.length) r = snapEdgeR(r, group.b, env);
+  if (r < chars.length) {
+    const inward = snapEdgeRInward(r, group.b, env);
+    if (inward !== r) r = inward;
+    else {
+      const snappedR = snapEdgeR({ chars, edge: r, hitEnd: group.b, env, nextGroupStart: env.len });
+      if (snappedR !== NO_SNAP) r = snappedR;
+    }
+  }
   return `${l > 0 ? "…" : ""}${chars.slice(l, r).join("")}${r < chars.length ? "…" : ""}`;
 }
 
@@ -194,7 +207,9 @@ interface Frag {
   last: number;
 }
 
-/** 重叠窗连成片段（不印省略）；片段两缘再走三档吸附——省略位置即片段边缘，两缘都切得讲究 */
+/** 重叠窗连成片段（不印省略）；片段两缘走纯向内三档吸附（v2.1：右缘用 snapEdgeRInward，
+ *  不做词完整性外扩——外缩/外扩都会破坏 uniform/计数/短路钉死的窗形：计数标记按被丢组边界
+ *  生成，移动片段缘即移动计数区间）。窗形由 planKept 配额 + 让位循环控制。 */
 function fragmentsOf(groups: HitGroup[], kept: number[], wins: Array<[number, number]>, env: SnapEnv): Frag[] {
   const frags: Frag[] = [];
   kept.forEach((gi, rank) => {
@@ -207,7 +222,7 @@ function fragmentsOf(groups: HitGroup[], kept: number[], wins: Array<[number, nu
   });
   for (const f of frags) {
     if (f.l > 0) f.l = snapEdgeL(f.l, groups[f.first].a, env);
-    if (f.r < env.len) f.r = snapEdgeR(f.r, groups[f.last].b, env);
+    if (f.r < env.len) f.r = snapEdgeRInward(f.r, groups[f.last].b, env);
   }
   return frags;
 }

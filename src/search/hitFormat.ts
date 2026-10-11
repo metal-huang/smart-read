@@ -18,7 +18,8 @@
  * P4 修复：旧口径"首单元无条件交付"会被 `context=50` + 宽行顶穿 40 KB——最坏 101 行
  * ×200 码位×3 字节 ≈ 60 KB）：单元内**命中行与锚点必须完整保住**，前/后上下文行在剩余
  * 预算内按离命中行从近到远装（等价于从外向内对称裁，同距先前后后）；防死锁退化为
- * "首单元至少保命中行+锚点"——命中行恒 ≤ lineChars+2 码位（v2.0 取窗下命中跨度本身占预算，
+ * "首单元至少保命中行+锚点"——命中行恒 ≤ lineChars+2×EXPAND_SLACK 码位（v2.1 单组外扩上限；
+ * v2.0 取窗下命中跨度本身占预算，
  * 候选按真预算实装、怎么缩都装不下退行首截），远小于闸，不会死锁。
  * 文本不印 section_id 与字符偏移（裁定 2 定案）。
  */
@@ -115,9 +116,10 @@ function collectSpans(lower: string, terms: readonly string[], cpOf: Map<number,
  * 算法：收齐所有查询词的所有出现位置 → 间隔 ≤ FOCUS_GAP 合并成组（组带命中次数）→
  * 单组以组中点居中取窗；多组首尾必保、中间均匀采样（配额定 K + 等分采样），被丢区间印
  * `…[+N matches]…`（N=被丢命中次数、按实长吃预算；被丢跨度 ≤16 直连不标）；片段两缘一律
- * 三档吸附（句子边界→子句标点→词首，行首/行尾无截断不吸附）。
+ * 三档吸附（句子边界→子句标点→词首，行首/行尾无截断不吸附）。v2.1：单组三档全落空、
+ * 切点落拉丁词内部时词完整性外扩/内缩保词（EXPAND_SLACK=64，多片段不做，见 hitSnap/hitWindow）。
  * 词在小写形里也找不到、或首组命中跨度连省略号都放不下（超巨词）⇒ 退回旧行为（行首截）。
- * 命中行恒 ≤ lineChars+2 码位。
+ * 命中行恒 ≤ lineChars+2×EXPAND_SLACK 码位（v2.1 单组外扩改口；v2.0 为 lineChars+2；多片段仍 ≤ lineChars）。
  */
 function hitLineText(s: FormatState, n: number): string {
   const raw = sliceLines(s.index.source, s.index.lineStarts, n, n);
