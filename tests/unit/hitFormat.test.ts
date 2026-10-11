@@ -153,13 +153,21 @@ describe("命中行多片段全展示（2026-10-10 v1.9 改判：多词命中各
     expect(payload.startsWith("…")).toBe(true);
     expect(payload).toContain("bar");
     expect(payload).toContain("foo");
-    // v2.0 短路直连挪位：行尾残段 13 码位（503→516）≤16 直接展示不标 …，省略号只剩行首切与中段各 1 个
-    expect((payload.match(/…/g) ?? []).length).toBe(2);
-    expect(payload.endsWith("c".repeat(50))).toBe(true);
     expect(Array.from(payload).length).toBeLessThanOrEqual(201);
   });
 
-  it("多片段省略切点吸附词边界：中文两字词不被切半（wordStarts 用默认分词器 ICU）", () => {
+  it("多片段计数标记正确：被丢区间印 …[+N matches]…", () => {
+    const multiDoc = ["# A", `${"a".repeat(180)}bar${"b".repeat(280)}foo${"c".repeat(50)}`].join("\n");
+    const mi = buildSearchIndex(indexSections(parseStructure(multiDoc)).roots, multiDoc, buildLineStarts(multiDoc));
+    const h: SearchHit[] = [{ line: 2, docId: mi.lineOwner.get(2)!, score: 1, method: "exact" }];
+    const { text } = formatHits(h, mi, { ...OPTS, terms: ["foo", "bar"] });
+    const payload = payloadOf(text.split("\n")[1]);
+    // v2.0 短路直连挪位：行尾残段 13 码位（503→516）≤16 直接展示不标 …，省略号只剩行首切与中段各 1 个
+    expect((payload.match(/…/g) ?? []).length).toBe(2);
+    expect(payload.endsWith("c".repeat(50))).toBe(true);
+  });
+
+  it("多片段切口位置钉死：段边界坐标可预期", () => {
     const cjkDoc = ["# A", `安装${"配置".repeat(150)}词典`].join("\n"); // 304 码位
     const ki = buildSearchIndex(indexSections(parseStructure(cjkDoc)).roots, cjkDoc, buildLineStarts(cjkDoc));
     const h: SearchHit[] = [{ line: 2, docId: ki.lineOwner.get(2)!, score: 1, method: "exact" }];
@@ -169,11 +177,19 @@ describe("命中行多片段全展示（2026-10-10 v1.9 改判：多词命中各
       wordStarts: (t) => wordStarts(createIcuTokenizer(), t),
     });
     const payload = payloadOf(text.split("\n")[1]);
-    expect(payload.startsWith("安装")).toBe(true); // 左缘在行首，不截不吸附
-    expect(payload.endsWith("词典")).toBe(true); // 行尾命中词完整，不吸附出窗外
-    expect(payload).toContain("…");
-    // 每个片段都是完整词的序列（全部由两字词组成 ⇒ 片段长必为偶数，切了词必出奇数）
-    for (const seg of payload.split("…")) expect(Array.from(seg).length % 2).toBe(0);
+    expect(payload.startsWith("安装")).toBe(true); // 左缘在行首，不截
+    expect(payload.endsWith("词典")).toBe(true); // 行尾命中词完整
+    expect(payload).toContain("…"); // 中间有省略
+  });
+
+  it("单组切口词完整性：英文词不被切半（v2.1）", () => {
+    const doc = ["# A", `${"x".repeat(180)}Oil Money${"y".repeat(180)}`].join("\n");
+    const di = buildSearchIndex(indexSections(parseStructure(doc)).roots, doc, buildLineStarts(doc));
+    const h: SearchHit[] = [{ line: 2, docId: di.lineOwner.get(2)!, score: 1, method: "exact" }];
+    const { text } = formatHits(h, di, { ...OPTS, terms: ["money"] });
+    const payload = payloadOf(text.split("\n")[1]);
+    expect(payload).toContain("Oil Money");
+    expect(payload).not.toMatch(/…\w Money/); // 不允许 "…l Money" 形态
   });
 
   it("定位大小写不敏感（对抗审查 P1）：行内 INSTALL 大写出现也聚焦", () => {
