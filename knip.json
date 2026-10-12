@@ -1,5 +1,4 @@
 {
   "$schema": "https://unpkg.com/knip@latest/schema.json",
-  "entry": ["gate/*.mjs", "bench/*.ts", "tests/**/*.test.ts"],
-  "ignoreDependencies": ["husky", "prettier"]
+  "entry": ["gate/*.mjs", "bench/*.ts", "tests/**/*.test.ts"]
 }

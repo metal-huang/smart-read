@@ -373,12 +373,20 @@ describe("deps-allowlist 子进程（R3 运行时依赖白名单）", () => {
     expect(r.code).toBe(1);
     expect(r.out).toContain("lodash");
   });
-  it("名单内依赖缺失 ⇒ 退出 1（摘掉后同名包偷偷塞回才能被察觉）", { timeout: 20000 }, () => {
-    const incomplete = Object.fromEntries(Object.entries(LEGAL).filter(([name]) => name !== "zod"));
-    const r = runGate("gate/deps-allowlist.mjs", [
-      tmpFile("package.json", JSON.stringify({ dependencies: incomplete })),
-    ]);
-    expect(r.code).toBe(1);
-    expect(r.out).toContain("zod");
+  it(
+    "名单内依赖部分声明 ⇒ 通过（bundle 时代两态语义：在册未声明已打进产物属合法，2026-10-12 裁定）",
+    { timeout: 20000 },
+    () => {
+      const incomplete = Object.fromEntries(Object.entries(LEGAL).filter(([name]) => name !== "zod"));
+      const r = runGate("gate/deps-allowlist.mjs", [
+        tmpFile("package.json", JSON.stringify({ dependencies: incomplete })),
+      ]);
+      expect(r.code, r.out).toBe(0);
+    },
+  );
+  it("dependencies 空对象 ⇒ 通过（bundle 时代常态：依赖全部打进产物挂 devDependencies）", { timeout: 20000 }, () => {
+    const r = runGate("gate/deps-allowlist.mjs", [tmpFile("package.json", JSON.stringify({ dependencies: {} }))]);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain("bundle 时代常态为空");
   });
 });
