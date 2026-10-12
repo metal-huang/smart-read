@@ -4,6 +4,7 @@
  * 一行一份吸附环境（SnapEnv），行内各缘共用；候选位置全部转成码位、升序；
  * 每档向内找最近且不越过命中区间，无合法候选原样返回（右缘词完整性回 NO_SNAP）。
  */
+import type { CpText } from "./text.js";
 
 /** 切点三档吸附的环境（一行一份，行内各缘共用）：候选位置全部转成码位、升序 */
 export interface SnapEnv {
@@ -35,23 +36,18 @@ function sentenceBounds(text: string): { starts: number[]; ends: number[] } {
 /** 子句标点（切在标点之后）：句子档不认逗号分号，启发式补位。纯字符分类，不属结构解析（DESIGN §3 澄清） */
 const CLAUSE_PUNCT = /[，；、：,;:]/g;
 
-export function buildSnapEnv(
-  raw: string,
-  cpOf: Map<number, number>,
-  len: number,
-  wordStartsFn?: (text: string) => Set<number>,
-): SnapEnv {
+export function buildSnapEnv(text: CpText, wordStartsFn?: (text: string) => Set<number>): SnapEnv {
   const toCp = (list: number[]): number[] =>
-    [...new Set(list.map((i) => cpOf.get(i)).filter((v): v is number => v !== undefined))].sort((a, b) => a - b);
-  const bounds = sentenceBounds(raw);
+    [...new Set(list.map((i) => text.cpAt(i)).filter((v): v is number => v !== undefined))].sort((a, b) => a - b);
+  const bounds = sentenceBounds(text.raw);
   const clause: number[] = [];
-  for (const m of raw.matchAll(CLAUSE_PUNCT)) clause.push((m.index ?? 0) + 1);
+  for (const m of text.raw.matchAll(CLAUSE_PUNCT)) clause.push((m.index ?? 0) + 1);
   return {
     sentStarts: toCp(bounds.starts),
     sentEnds: toCp(bounds.ends),
     clause: toCp(clause),
-    words: wordStartsFn ? toCp([...wordStartsFn(raw)]) : [],
-    len,
+    words: wordStartsFn ? toCp([...wordStartsFn(text.raw)]) : [],
+    len: text.len,
   };
 }
 
@@ -86,35 +82,36 @@ const EXPAND_SLACK = 64;
 const WORD_CHAR_RE = /[a-zA-Z0-9_]/;
 
 /**
- * 词完整性外扩（v2.1）：chars[edge] 恰是拉丁词字符（切点落词内部、三档吸附全落空）时——
+ * 词完整性外扩（v2.1）：切点处恰是拉丁词字符（切点落词内部、三档吸附全落空）时——
  * 向外扫到词边界 wd，dist = |wd − edge| ≤ EXPAND_SLACK ⇒ 外扩到 wd（保词完整）；
- * 超余量或 chars[edge] 非拉丁词字符 ⇒ 原样返回（edge）。
+ * 超余量或切点处非拉丁词字符 ⇒ 原样返回（edge）。
  * 左缘外扩恒 ≤ edge（不越过命中起点）；右缘内缩由 snapEdgeR 钳到下一保留命中组起点、行尾。
  * 只判拉丁词（中文逐字可读，不扩）；外扩不进让位循环，行级随之放宽到 lineChars+2×EXPAND_SLACK。
  */
-function isWordChar(chars: string[], i: number): boolean {
-  return i >= 0 && i < chars.length && WORD_CHAR_RE.test(chars[i]);
+function isWordChar(text: CpText, i: number): boolean {
+  return WORD_CHAR_RE.test(text.charAt(i));
 }
 
 /** 左缘词完整性：切点落拉丁词内部时向左扫到词头，≤EXPAND_SLACK 则外扩保词，否则原样返回 */
-function snapWordIntegrityL(chars: string[], edge: number): number {
-  if (!isWordChar(chars, edge)) return edge;
+function snapWordIntegrityL(text: CpText, edge: number): number {
+  if (!isWordChar(text, edge)) return edge;
   let i = edge;
-  while (i > 0 && isWordChar(chars, i - 1)) i--;
+  while (i > 0 && isWordChar(text, i - 1)) i--;
   return edge - i <= EXPAND_SLACK ? i : edge;
 }
 
 /** 右缘词完整性：切点落拉丁词内部时向右扫到词尾+1，≤EXPAND_SLACK 则外扩保词，否则原样返回 */
-function snapWordIntegrityR(chars: string[], edge: number): number {
-  if (!isWordChar(chars, edge)) return edge;
+function snapWordIntegrityR(text: CpText, edge: number): number {
+  if (!isWordChar(text, edge)) return edge;
   let i = edge;
-  while (i < chars.length && isWordChar(chars, i)) i++;
-  return i - edge <= EXPAND_SLACK ? Math.min(i, chars.length) : edge;
+  while (i < text.len && isWordChar(text, i)) i++;
+  if (process.env.DEBUG_WI) console.error("  WI-R edge", edge, "i", i, "dist", i - edge, "len", text.len);
+  return i - edge <= EXPAND_SLACK ? Math.min(i, text.len) : edge;
 }
 
 /** 词完整性外扩（v2.1）：切点落拉丁词内部、三档吸附全落空时，按 left 分派左右扫描保词完整 */
-function snapWordIntegrity(chars: string[], edge: number, left: boolean): number {
-  return left ? snapWordIntegrityL(chars, edge) : snapWordIntegrityR(chars, edge);
+function snapWordIntegrity(text: CpText, edge: number, left: boolean): number {
+  return left ? snapWordIntegrityL(text, edge) : snapWordIntegrityR(text, edge);
 }
 
 /** 三档吸附优先级：①句子边界 ②子句标点 ③词首；每档向内找最近且不越过命中区间 */
@@ -141,7 +138,7 @@ export function snapEdgeRInward(edge: number, hitEnd: number, env: SnapEnv): num
 
 /** 右缘吸附入参（v2.1 单组专用） */
 export interface SnapEdgeRInput {
-  chars: string[];
+  text: CpText;
   edge: number;
   hitEnd: number;
   env: SnapEnv;
@@ -155,12 +152,25 @@ export interface SnapEdgeRInput {
  * 不越过命中终点（hitEnd）、行尾（env.len）。未吸附回 NO_SNAP。
  */
 export function snapEdgeR(input: SnapEdgeRInput): number {
-  const { chars, edge, hitEnd, env, nextGroupStart } = input;
+  const { text, edge, hitEnd, env, nextGroupStart } = input;
   for (const cands of [env.sentEnds, env.clause, env.words]) {
     const snapped = snapInRight(edge, hitEnd, cands);
     if (snapped !== edge) return snapped;
   }
-  const w = snapWordIntegrity(chars, edge, false);
+  const w = snapWordIntegrity(text, edge, false);
+  if (process.env.DEBUG_WI)
+    console.error(
+      "snapEdgeR edge",
+      edge,
+      "hitEnd",
+      hitEnd,
+      "nextGroupStart",
+      nextGroupStart,
+      "w",
+      w,
+      "charAt",
+      JSON.stringify(text.charAt(edge)),
+    );
   // 无右向移动（edge 恰在词尾、分隔符、越界）⇒ 未吸附
   if (w <= edge) return NO_SNAP;
   // 外扩会把片段右端推进下一组之后（无下一组时 nextGroupStart=行尾）⇒ 吞语境撑爆行级上限，

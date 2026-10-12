@@ -11,6 +11,7 @@
  */
 import type { SnapEnv } from "./hitSnap.js";
 import { NO_SNAP, snapEdgeL, snapEdgeR, snapEdgeRInward } from "./hitSnap.js";
+import type { CpText } from "./text.js";
 
 /** 命中出现间隔 ≤ FOCUS_GAP 码位视作相邻，合并成一组连续展示（不省略） */
 const FOCUS_GAP = 20;
@@ -58,20 +59,21 @@ export function mergeGroups(spans: Array<[number, number]>): HitGroup[] {
  * 右缘先纯向内三档吸附（词首保词），三档全落空且切点落拉丁词内部才词完整性外扩（v2.1，
  * 行级随之放宽到 lineChars+2×EXPAND_SLACK；单组无前/后片段：左缘下界 0、右缘上界行尾）。
  */
-export function singleWindow(chars: string[], group: HitGroup, lineChars: number, env: SnapEnv): string {
+export function singleWindow(text: CpText, group: HitGroup, lineChars: number, env: SnapEnv): string {
   const focus = Math.floor((group.a + group.b) / 2);
   let l = Math.max(0, focus - Math.floor(lineChars / 2));
-  let r = Math.min(chars.length, l + lineChars);
+  let r = Math.min(text.len, l + lineChars);
   if (l > 0) l = snapEdgeL(l, group.a, env);
-  if (r < chars.length) {
+  if (r < text.len) {
     const inward = snapEdgeRInward(r, group.b, env);
+    if (process.env.DEBUG_WI) console.error("singleWindow r", r, "inward", inward, "l", l);
     if (inward !== r) r = inward;
     else {
-      const snappedR = snapEdgeR({ chars, edge: r, hitEnd: group.b, env, nextGroupStart: env.len });
+      const snappedR = snapEdgeR({ text, edge: r, hitEnd: group.b, env, nextGroupStart: env.len });
       if (snappedR !== NO_SNAP) r = snappedR;
     }
   }
-  return `${l > 0 ? "…" : ""}${chars.slice(l, r).join("")}${r < chars.length ? "…" : ""}`;
+  return `${l > 0 ? "…" : ""}${text.slice(l, r)}${r < text.len ? "…" : ""}`;
 }
 
 /** 取窗计划：中间组的组索引（kept = [0, ...middles, ...(tail ? [末组] : [])]）、上下文配额与采样距离 */
@@ -249,13 +251,13 @@ function sectionsOf(groups: HitGroup[], frags: Frag[], len: number): Section[] {
 }
 
 /** 被丢区间文本：跨度 ≤16 直连（短路）；N ≥ 1 用计数标记，纯语境缺口（没丢命中）用裸 … */
-function omissionMark(chars: string[], sec: Section): string {
-  if (sec.r - sec.l <= SHORT_CIRCUIT) return chars.slice(sec.l, sec.r).join("");
+function omissionMark(text: CpText, sec: Section): string {
+  if (sec.r - sec.l <= SHORT_CIRCUIT) return text.slice(sec.l, sec.r);
   return sec.n > 0 ? `…[+${sec.n} matches]…` : "…";
 }
 
-function sectionsText(chars: string[], secs: Section[]): string {
-  return secs.map((sec) => (sec.frag ? chars.slice(sec.l, sec.r).join("") : omissionMark(chars, sec))).join("");
+function sectionsText(text: CpText, secs: Section[]): string {
+  return secs.map((sec) => (sec.frag ? text.slice(sec.l, sec.r) : omissionMark(text, sec))).join("");
 }
 
 /** 渲染长度（码位）＝Σ片段宽 + Σ标记实长（标记按实际码位吃预算）——与 sectionsText 逐字一致 */
@@ -270,18 +272,18 @@ function sectionsLen(secs: Section[]): number {
 }
 
 /** 旧行为兜底：行首截 + 尾随 …（词在行内无字面出现 / 首组超巨词 / 预算怎么缩都装不下） */
-export function headTruncated(chars: string[], lineChars: number): string {
-  return `${chars.slice(0, lineChars).join("")}…`;
+export function headTruncated(text: CpText, lineChars: number): string {
+  return `${text.slice(0, lineChars)}…`;
 }
 
 /** 多组：首尾必保 + 中间均匀采样；装不下按让位次序收缩，怎么缩都装不下退行首截。恒 ≤ lineChars 码位 */
-export function multiSection(chars: string[], groups: HitGroup[], lineChars: number, env: SnapEnv): string {
+export function multiSection(text: CpText, groups: HitGroup[], lineChars: number, env: SnapEnv): string {
   const plan = planKept(groups, lineChars);
   for (;;) {
     const kept = [0, ...plan.middles, ...(plan.tail ? [groups.length - 1] : [])];
     const wins = groupWindows(groups, kept, plan.ctx, env);
     const secs = sectionsOf(groups, fragmentsOf(groups, kept, wins, env), env.len);
-    if (sectionsLen(secs) <= lineChars) return sectionsText(chars, secs);
-    if (!shrinkPlan(plan)) return headTruncated(chars, lineChars);
+    if (sectionsLen(secs) <= lineChars) return sectionsText(text, secs);
+    if (!shrinkPlan(plan)) return headTruncated(text, lineChars);
   }
 }

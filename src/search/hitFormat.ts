@@ -26,7 +26,7 @@
 import { sliceLines } from "../pipeline/sectionIndexer.js";
 import { truncateHeading } from "../pipeline/outlineRender.js";
 import type { SearchHit, SearchIndex } from "./searchIndex.js";
-import { takeChars } from "./text.js";
+import { takeChars, cpLength, buildCpText, type CpText } from "./text.js";
 import { buildSnapEnv } from "./hitSnap.js";
 import { mergeGroups, singleWindow, multiSection, headTruncated } from "./hitWindow.js";
 
@@ -82,27 +82,17 @@ interface FormatState {
 function lineText(s: FormatState, n: number): string {
   const raw = sliceLines(s.index.source, s.index.lineStarts, n, n);
   const clipped = takeChars(raw, s.opts.lineChars);
-  return Array.from(raw).length > s.opts.lineChars ? `${clipped}…` : clipped;
-}
-
-/** UTF-16 下标 → 码位单遍映射（大小写变换改变码元长度的奇异字符下近似成立，窗口仍落命中邻域） */
-function buildCpMap(raw: string): Map<number, number> {
-  const cpOf = new Map<number, number>();
-  for (let i = 0, cp = 0; i < raw.length; cp++) {
-    cpOf.set(i, cp);
-    i += raw.codePointAt(i)! > 0xffff ? 2 : 1;
-  }
-  return cpOf;
+  return cpLength(raw) > s.opts.lineChars ? `${clipped}…` : clipped;
 }
 
 /** 在行的小写形上收齐全部词的全部出现（码位区间，升序）；定位与命中判定同敏感度（对抗审查 P1） */
-function collectSpans(lower: string, terms: readonly string[], cpOf: Map<number, number>): Array<[number, number]> {
+function collectSpans(lower: string, terms: readonly string[], text: CpText): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   for (const t of terms) {
     if (t.length === 0) continue;
-    const w = Array.from(t).length;
+    const w = cpLength(t);
     for (let i = lower.indexOf(t); i >= 0; i = lower.indexOf(t, i + t.length)) {
-      const start = cpOf.get(i);
+      const start = text.cpAt(i);
       if (start !== undefined) spans.push([start, start + w]);
     }
   }
@@ -123,18 +113,30 @@ function collectSpans(lower: string, terms: readonly string[], cpOf: Map<number,
  */
 function hitLineText(s: FormatState, n: number): string {
   const raw = sliceLines(s.index.source, s.index.lineStarts, n, n);
-  const chars = Array.from(raw);
-  if (chars.length <= s.opts.lineChars) return raw;
-  const cpOf = buildCpMap(raw);
-  const groups = mergeGroups(collectSpans(raw.toLowerCase(), s.opts.terms, cpOf));
+  const text = buildCpText(raw);
+  if (text.len <= s.opts.lineChars) return raw;
+  const groups = mergeGroups(collectSpans(raw.toLowerCase(), s.opts.terms, text));
   // 超巨词：首组跨度连省略号都放不下（capGroups 语义保留：span + 2 > lineChars）⇒ 行首截
   if (groups.length === 0 || groups[0].b - groups[0].a + 2 > s.opts.lineChars) {
-    return headTruncated(chars, s.opts.lineChars);
+    return headTruncated(text, s.opts.lineChars);
   }
-  const env = buildSnapEnv(raw, cpOf, chars.length, s.opts.wordStarts);
-  return groups.length === 1
-    ? singleWindow(chars, groups[0], s.opts.lineChars, env)
-    : multiSection(chars, groups, s.opts.lineChars, env);
+  const env = buildSnapEnv(text, s.opts.wordStarts);
+  const result =
+    groups.length === 1
+      ? singleWindow(text, groups[0], s.opts.lineChars, env)
+      : multiSection(text, groups, s.opts.lineChars, env);
+  if (process.env.DEBUG_WI)
+    console.error(
+      "hitLineText groups",
+      groups.length,
+      "resultLen",
+      cpLength(result),
+      "result",
+      JSON.stringify(result.slice(0, 20)),
+      "...",
+      JSON.stringify(result.slice(-15)),
+    );
+  return result;
 }
 
 function contextRow(s: FormatState, n: number): string | null {
