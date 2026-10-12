@@ -149,7 +149,7 @@ function takeChars(text: string, n: number): string {
  * section_path（sectionPathMaxChars）用各自的闸，标记同族。抄回来的标题可能带着这个尾巴，
  * 入口匹配先剥（见 stripTruncMark / router 的 headingForms）。
  */
-export function truncMark(limit: number): string {
+function truncMark(limit: number): string {
   return `...(超 ${limit} 字符已截)`;
 }
 

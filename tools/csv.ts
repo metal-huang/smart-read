@@ -1,45 +1,12 @@
 /**
- * 开发侧共享的两种读取器（tests 与 bench 两个消费方；原 `tests/helpers/csv.ts`，2026-10-06 按 G22 回写搬到中立位置）。
- * 一、RFC 4180 读取器（`parseCsv`）：行式 CSV 的通用解析，现作为目录行读取器的内部引擎——
- * 历史语义曾是 `src/rowTable.ts` 行式输出的消费方，该编码器 2026-10-09 已随裁定删除。
- * 二、目录行读取器（裁定 20）：把 `structure.outline` 的 Markdown 行还原成条目对象，
+ * 开发侧共享的大纲条目还原器（tests 与 bench 两个消费方；原 `tests/helpers/csv.ts`，2026-10-06 按 G22 回写搬到中立位置）。
+ * 职能：把 `structure.outline` 的 Markdown 目录行（裁定 20，唯一大纲载体）还原成条目对象，
  * 让断言不必关心尾注语法。注意**还原是有损的**：`section_id` 不出网，规模自 2026-10-09 起是直印字节数（无缩写、可精确断言）；
  * 开态（裁定 21）下叶子节的正文首行与它的行号随 `- ` 追加行出网，读者把它归回上一条。
+ * 历史：本文件曾配 RFC 4180 读取器（`parseCsv`）接行式 CSV 载体——那是 `src/rowTable.ts` 行式输出的消费端，
+ * rowTable 2026-10-09 终拍删除后全仓零喂入，2026-10-12 随死代码清理一并删除（文件名是那段历史的残留）。
  */
 import type { OutlineEntry } from "../src/types.js";
-
-export function parseCsv(text: string): string[][] {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let field = "";
-  let quoted = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (quoted) {
-      if (ch !== '"') field += ch;
-      else if (text[i + 1] === '"') {
-        field += '"';
-        i++;
-      } else quoted = false;
-      continue;
-    }
-    if (ch === '"') quoted = true;
-    else if (ch === ",") {
-      row.push(field);
-      field = "";
-    } else if (ch === "\n" || (ch === "\r" && text[i + 1] !== "\n")) {
-      row.push(field);
-      field = "";
-      rows.push(row);
-      row = [];
-    } else if (ch !== "\r") field += ch;
-  }
-  if (field !== "" || row.length > 0) {
-    row.push(field);
-    rows.push(row);
-  }
-  return rows;
-}
 
 /** 大纲那一行的尾注（裁定 20 的三列 + 批 B 裁定 4 的可选 tags）。**从行尾往前剥最后一段**：
  * 标题里带多像尾注的东西（哪怕连著两段）都能完整还原——这条性质由 outlineRender 单测钉住（DESIGN §11 待办 9）。
@@ -61,72 +28,48 @@ function parseScale(text: string): number {
 }
 
 /**
- * 把大纲还原成条目数组。三种历史/在用的载体都接：
- * `markdown`（裁定 20 后唯一的大纲载体，读 `outline`）、`rows`（行式 CSV，读 `tree`）、`json`（同字段数组）。
- * markdown 分支两态都接（裁定 21）：关态一行一条；开态叶子节的 `- ` 追加行归到上一条，
+ * 把 Markdown 大纲还原成条目数组。只接 markdown 载体（裁定 20 后唯一在用形态）；
+ * 两态都接（裁定 21）：关态一行一条；开态叶子节的 `- ` 追加行归到上一条，
  * 该条的 `summary_preview` / `preview_line` 由追加行还原（省略号截断痕迹仍在，精确断言照旧别用它比全文）。
  */
-export function outlineEntries(structure: {
-  presentation: { encoding: string };
-  outline?: string;
-  tree?: unknown;
-}): OutlineEntry[] {
-  if (structure.presentation.encoding === "markdown") {
-    const text = structure.outline ?? "";
-    if (text.trim().length === 0) return [];
-    const entries: OutlineEntry[] = [];
-    for (const line of text.split("\n")) {
-      const got = OUTLINE_LINE.exec(line)?.groups;
-      if (got) {
-        entries.push({
-          section_id: "",
-          title: got.title,
-          level: /^#+/.test(got.title) ? got.title.match(/^#+/)![0].length : 0,
-          line_range: [Number(got.start), Number(got.end)] as [number, number],
-          size_bytes: parseScale(got.scale),
-          summary_preview: "",
-          preview_line: 0,
-          children_count: Number(got.children),
-          // 词表词不可能含 ", "，直接切（还原有损：tags 截断与词频序以外的信息本来就不可见）
-          tags: got.tags === undefined || got.tags === "" ? [] : got.tags.split(", "),
-        });
-        continue;
-      }
-      const firstLine = FIRST_LINE_ROW.exec(line)?.groups;
-      const last = entries.at(-1);
-      if (firstLine && last) {
-        last.summary_preview = firstLine.text;
-        last.preview_line = Number(firstLine.line);
-        continue;
-      }
-      throw new Error(`大纲行不符合 {起-止 子节数 规模} 尾注格式：${JSON.stringify(line)}`);
+export function outlineEntries(structure: { presentation: { encoding: string }; outline?: string }): OutlineEntry[] {
+  if (structure.presentation.encoding !== "markdown")
+    throw new Error(`outlineEntries 只接 markdown 载体（裁定 20），收到 ${structure.presentation.encoding}`);
+  const text = structure.outline ?? "";
+  if (text.trim().length === 0) return [];
+  const entries: OutlineEntry[] = [];
+  for (const line of text.split("\n")) {
+    const got = OUTLINE_LINE.exec(line)?.groups;
+    if (got) {
+      entries.push({
+        section_id: "",
+        title: got.title,
+        level: /^#+/.test(got.title) ? got.title.match(/^#+/)![0].length : 0,
+        line_range: [Number(got.start), Number(got.end)] as [number, number],
+        size_bytes: parseScale(got.scale),
+        summary_preview: "",
+        preview_line: 0,
+        children_count: Number(got.children),
+        // 词表词不可能含 ", "，直接切（还原有损：tags 截断与词频序以外的信息本来就不可见）
+        tags: got.tags === undefined || got.tags === "" ? [] : got.tags.split(", "),
+      });
+      continue;
     }
-    return entries;
+    const firstLine = FIRST_LINE_ROW.exec(line)?.groups;
+    const last = entries.at(-1);
+    if (firstLine && last) {
+      last.summary_preview = firstLine.text;
+      last.preview_line = Number(firstLine.line);
+      continue;
+    }
+    throw new Error(`大纲行不符合 {起-止 子节数 规模} 尾注格式：${JSON.stringify(line)}`);
   }
-  const tree = structure.tree as OutlineEntry[] | string;
-  if (typeof tree !== "string") return tree;
-  const [header, ...body] = parseCsv(tree);
-  if (!header) return [];
-  const col = (row: string[], name: string): string => row[header.indexOf(name)] ?? "";
-  return body.map((row) => ({
-    section_id: col(row, "section_id"),
-    title: col(row, "title"),
-    level: Number(col(row, "level")),
-    line_range: [Number(col(row, "line_start")), Number(col(row, "line_end"))] as [number, number],
-    size_bytes: Number(col(row, "bytes")),
-    summary_preview: col(row, "preview"),
-    preview_line: 0,
-    children_count: Number(col(row, "children_count")),
-    tags: [],
-  }));
+  return entries;
 }
 
 /** 大纲载体的原文（体积类断言用：只比大纲这一块文本，不算信封与元信息） */
-export function outlineWire(structure: {
-  presentation: { encoding: string };
-  outline?: string;
-  tree?: unknown;
-}): string {
-  if (structure.presentation.encoding === "markdown") return structure.outline ?? "";
-  return typeof structure.tree === "string" ? structure.tree : JSON.stringify(structure.tree ?? []);
+export function outlineWire(structure: { presentation: { encoding: string }; outline?: string }): string {
+  if (structure.presentation.encoding !== "markdown")
+    throw new Error(`outlineWire 只接 markdown 载体（裁定 20），收到 ${structure.presentation.encoding}`);
+  return structure.outline ?? "";
 }
