@@ -185,7 +185,8 @@ function shrinkPlan(plan: Plan): boolean {
   return false;
 }
 
-/** 组窗：上下文配额两侧均摊；窗缘 clamp 到相邻被丢组边界——被丢组整段让给省略区间，N 计数才整段准确 */
+/** 组窗：上下文配额两侧均摊；窗缘 clamp 到相邻被丢组边界——被丢组整段让给省略区间，N 计数才整段准确。
+ *  这是规划期初值；v2.1 起外扩期 snapFragEdges 可把窗缘推过被丢组（resolveOmissionCollision 三态）。 */
 function groupWindows(groups: HitGroup[], kept: number[], ctx: number, env: SnapEnv): Array<[number, number]> {
   const isKept = new Set(kept);
   const nextDrop = new Array<number>(groups.length).fill(env.len);

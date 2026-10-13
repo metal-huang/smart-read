@@ -183,7 +183,8 @@ describe("命中行多片段全展示（2026-10-10 v1.9 改判：多词命中各
   });
 
   it("单组右缘词完整性外扩：切点落拉丁词内且词尾≤64，整词收进窗（v2.1）", () => {
-    // 左缘贴行首不吸附；右缘 r=200 落 y 串内部，词尾=251，距 r 51 ≤64 → 外扩到词尾
+    // Oil Money 组 [81,90)，中点 85 → l=max(0,85−100)=0 钳行首不吸附；r=min(251,200)=200 落 y 串内部，
+    // 词尾=251，距 r 51 ≤64 → 外扩到词尾
     const doc = ["# A", `${"x".repeat(80)} Oil Money${"y".repeat(161)}`].join("\n");
     const di = buildSearchIndex(indexSections(parseStructure(doc)).roots, doc, buildLineStarts(doc));
     const h: SearchHit[] = [{ line: 2, docId: di.lineOwner.get(2)!, score: 1, method: "exact" }];
@@ -239,6 +240,27 @@ describe("命中行多片段全展示（2026-10-10 v1.9 改判：多词命中各
     // 内缩：y 串整词进省略侧，payload 以 … 开头且 … 后不接 y（无半词孤儿）
     expect(payload.startsWith("…")).toBe(true);
     expect(payload).not.toMatch(/…y/);
+  });
+
+  it("子情形B左：切点所在的词覆盖命中起点，内缩落点钳回 hitStart 保命中（v2.1 裁定）", () => {
+    // 行前缀 [0,205)（200 个 a + Money）整体是一个拉丁词；搜 oney 命中 Money 后四字母，hitStart=201（o 处）。
+    // 左缘 l≈103 落 a 串内部，距词头 0 有 103 >64 → 内缩越过整词落词尾 205；205 > hitStart=201，
+    // 若落词尾则 oney 全进省略侧。钳 min(205, 201)=201 ⇒ 窗口从 o 开始，oney 完整可见；
+    // 整词（含 M）被越过进省略侧——命中词从其真实起点起完整可见，命中优先于填充词完整。
+    const payload = buildLine(`${"a".repeat(200)}Money${"z".repeat(100)}`, ["oney"]);
+    expect(payload).toContain("oney"); // 命中词完整可见（钳生效）
+    expect(payload.startsWith("…")).toBe(true); // 左缘有省略（a 串 + M 整词进省略侧）
+    expect(payload).not.toContain("Money"); // M 不在窗内（窗口起点 201 越过 M 的 200）
+  });
+
+  it("子情形B右（镜像）：切点所在的词覆盖命中终点，内缩落点钳回 hitEnd 保命中（v2.1 对称）", () => {
+    // 行整体是一个拉丁词 [0,305)（Money + 300 个 a），搜 money 命中词头 [0,5)，hitEnd=5。
+    // 右缘 r=200 落 a 串内部，词尾 305 距 r 有 105 >64 → 内缩越过整词落词头 0；0 < hitEnd=5，
+    // 若落词头则 Money 全进省略侧。钳 max(0, 5)=5 ⇒ 窗口 [0,5) 只留 Money，a 串整段进省略侧（无半词）。
+    const payload = buildLine(`Money${"a".repeat(300)}`, ["money"]);
+    expect(payload).toContain("Money"); // 命中词完整可见（钳生效）
+    expect(payload.endsWith("…")).toBe(true); // 右缘有省略（a 串进省略侧）
+    expect(payload).not.toMatch(/a/); // a 串一个都不在窗内（被切词整词进省略侧）
   });
 
   it("单组贴边回伸：命中词距行尾不足半窗，左缘回伸吃满 200（v2.1）", () => {
@@ -399,6 +421,9 @@ describe("命中行取窗 v2.1：多组片段缘切口流程（不再豁免多�
     const payload = buildLine(line, ["one", "two", "three"]);
     expect(payload).toContain("one");
     expect(payload).toContain("three");
+    // 态 2 核心可观察结果：被丢的中间组 two 外扩越过后转展示，且无 [+N matches] 标记
+    expect(payload).toContain("two");
+    expect(payload).not.toContain("[+");
     expect(Array.from(payload).length).toBeLessThanOrEqual(330);
   });
 
@@ -409,8 +434,13 @@ describe("命中行取窗 v2.1：多组片段缘切口流程（不再豁免多�
     const payload = buildLine(line, ["k1", "k2", "k3", "k4"]);
     expect(payload).toContain("k1");
     expect(payload).toContain("k4"); // 首尾必保
-    // 任何被丢组不被半切：…[ 标记前后不落 k2/k3 的半个命中词
+    // 任何被丢组不被半切：每个命中词要么完整出现、要么零出现，不出现半个（k 后缺数字）
     expect(payload).not.toMatch(/…k$/);
+    for (const kw of ["k1", "k2", "k3", "k4"]) {
+      const count = (payload.match(new RegExp(kw, "g")) ?? []).length;
+      expect(count === 0 || count === 1).toBe(true); // 完整出现 1 次或整组省略 0 次
+      expect(payload).not.toMatch(/…k(?!1|2|3|4)/); // 省略号后不挂缺位的 k 半词
+    }
     expect(Array.from(payload).length).toBeLessThanOrEqual(330);
   });
 
@@ -488,6 +518,24 @@ describe("命中行取窗 v2.0：假省略号短路", () => {
 });
 
 describe("命中行取窗 v2.0：切点三档吸附", () => {
+  it("半径边界：句首候选距切点恰 64 吸到句首（2026-10-13 拍板 64/侧钉死）", () => {
+    // 行首候选 0 距左缘切点 l=64 恰在向外半径内（0 = l−64）⇒ 吸到句首，整行展示无前导 …
+    // install 长 7，hitStart=161，focus=164，l=max(0,164−100)=64
+    const payload = buildLine(`${"a".repeat(161)}install${"z".repeat(200)}`, ["install"]);
+    expect(payload.startsWith("…")).toBe(false); // 吸到句首，无前导省略号
+    expect(payload).toContain("install"); // 命中词完整
+    expect(payload.startsWith("a")).toBe(true); // 行首 a 串在窗内（整行展示）
+  });
+
+  it("半径边界：句首候选距切点恰 65 落空，不吸句首（2026-10-13 拍板 64/侧钉死）", () => {
+    // 行首候选 0 距左缘切点 l=65 恰出向外半径（0 = l−65）⇒ 句首档落空，
+    // 向内/词完整性让 a 串整段进省略侧，payload 只剩 …install…
+    // hitStart=162，focus=165，l=max(0,165−100)=65
+    const payload = buildLine(`${"a".repeat(162)}install${"z".repeat(200)}`, ["install"]);
+    expect(payload.startsWith("…")).toBe(true); // 不吸句首，a 串进省略侧
+    expect(payload).toBe("…install…"); // a 串与 z 串整段省略，只剩命中词
+  });
+
   it("①句子边界：英文切点落句号后，3.14 不断（UAX #29）", () => {
     // 旧行为切点（组中点−100=110）恰落在 sent1 的 3.14 中间；句子档把左缘吸到句首 121
     const sent1 = "Pi equals 3.14 here. ";

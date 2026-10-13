@@ -126,17 +126,6 @@ function hitLineText(s: FormatState, n: number): string {
     groups.length === 1
       ? singleWindow(text, groups[0], s.opts.lineChars, env)
       : multiSection(text, groups, s.opts.lineChars, env);
-  if (process.env.DEBUG_WI)
-    console.error(
-      "hitLineText groups",
-      groups.length,
-      "resultLen",
-      cpLength(result),
-      "result",
-      JSON.stringify(result.slice(0, 20)),
-      "...",
-      JSON.stringify(result.slice(-15)),
-    );
   return result;
 }
 
