@@ -21,3 +21,6 @@ docs/backlog/
 
 # 本机助手工作记忆（2026-10-07 起）
 .workbuddy/
+
+# npm pack 产物（2026-10-14 起）
+*.tgz
