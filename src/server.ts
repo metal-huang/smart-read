@@ -156,9 +156,19 @@ const TOOLS: Array<{
           .min(1, "query 不能为空")
           // 上限按码位计（2026-10-06 台账 P2-8，与 config「码位上限」口径一致）：zod .max 数的是
           // UTF-16 码元，astral 字符会被腰斩拒收；JSON Schema 的 maxLength 本就按码位定义
-          .refine((s) => [...s].length <= CONFIG.searchQueryMaxChars, {
-            message: `query 最长 ${CONFIG.searchQueryMaxChars} 字符（按码位计）`,
-          }),
+          .refine(
+            (s) => {
+              let count = 0;
+              for (const c of s) {
+                void c;
+                if (++count > CONFIG.searchQueryMaxChars) return false;
+              }
+              return true;
+            },
+            {
+              message: `query 最长 ${CONFIG.searchQueryMaxChars} 字符（按码位计）`,
+            },
+          ),
         path: z.string().min(1, "path 不能为空"),
         limit: z.number().int().min(1, "limit 至少是 1").optional(),
         context: z.number().int().min(0, "context 不能为负").optional(),
