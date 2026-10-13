@@ -124,4 +124,5 @@ grep 整行无截断；rg 默认无上限、`--max-columns` 整行省略印 `[Om
 - 修复：①`multiSection` 越组转展示改不动点循环——每轮 `extraKept` 非空至少并回一个组、kept 组数有上界必终止，终止轮片段与被丢区间零重叠；②`hitWindow.ts` 新增 `coalesceFrags`——吸附后按「重叠窗连成一段」语义再收拢一次，与 `linkFrags` 同一合并语义，`sectionsOf` 假设恢复成立。
 - 新增 2 条原子用例（`tests/unit/hitFormat.test.ts` 61→63 例，独立 describe「链式越组」共享同一构造）：「不动点」钉 token 至多展示一次（修复前红）、「记账」钉 ΣN == 不可见命中数（守卫性质）。用例曾内插 v2.1 describe 致回调破 `max-lines-per-function`（100）上限、lint warn 125>124 基线判红——按既有原则抽成独立 describe 修复，lint 回基线。
 - 复验：86 例（63 单测 + 23 集成）全绿；4000 例探针五不变量全零（修复后重跑）。
+- 探针沉淀（2026-10-14 同日，用户裁定「有沉淀价值就提升，不用完即删」）：探针从一次性脚本升为常驻开发资产——核心在 `tools/hitWindowProbe.ts`（五不变量 + LCG 构造器，seed 可复现）、全量档 `bench/hitWindowProbeRun.ts`（默认 4000 例，`--seed`/`--count` 可调，违规打印最小复现构造）、smoke 档进 `tests/unit/hitWindowProbe.test.ts`（固定两 seed 共 300 例，实测 577ms）。变异验证：临时撤 `coalesceFrags` 后 400 例即红（B 154 / E 152），还原回零——探针有效性实证。
 - `npm run check` 11 项全绿（2026-10-14 实测）。
