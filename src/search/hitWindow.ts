@@ -1,16 +1,21 @@
 /**
- * 命中行聚焦取窗（2026-10-10 v2.0 终态）。
+ * 命中行聚焦取窗（2026-10-10 v2.0 终态；2026-10-11 v2.1 切口规则统一改判）。
  *
  * 命中出现间隔 ≤ FOCUS_GAP 码位视作相邻，合并成一组连续展示（不省略）。单组以组中点
- * 为中心前后均分取窗；多组首尾必保、中间均匀采样（配额定 K + 等分采样），被丢区间印
- * `…[+N matches]…`（N=被丢命中次数、按实长吃预算；被丢跨度 ≤16 直连不标）；片段两缘一律
- * 三档吸附（句子边界→子句标点→词首，行首/行尾无截断不吸附）。v2.1：单组三档全落空、
- * 切点落拉丁词内部时词完整性外扩保词（EXPAND_SLACK=64，见 hitSnap）；多片段不做。词在小写形里
- * 也找不到、或首组命中跨度连省略号都放不下（超巨词）⇒ 退回旧行为（行首截）。
- * 命中行 ≤ lineChars+2×EXPAND_SLACK 码位（v2.1 单组外扩改口；多片段仍恒 ≤ lineChars）。
+ * 为中心前后均分取窗，两端钳位后贴边剩余预算滑给另一侧（距行首不足半窗 ⇒ 左缘钳 0、
+ * 右缘伸满 lineChars；距行尾不足半窗 ⇒ 右缘钳行尾、左缘回伸 max(0, r−lineChars)——
+ * v2.1 补，原实现左缘不回伸最多白丢半窗；滑动在规划期定窗位、吸附在外扩期定切口，
+ * 两阶段独立互不覆盖，贴边侧无截断不吸附）。多组首尾必保、中间均匀采样（配额定 K +
+ * 等分采样），被丢区间印 `…[+N matches]…`（N=被丢命中次数、按实长吃预算；被丢跨度
+ * ≤16 直连不标）；片段两缘一律走与单组相同的切口流程（v2.1 改判：不再豁免多组）——
+ * 三档吸附先向外（半径 ≤EXPAND_SLACK/侧）后向内，三档全落空且切点落拉丁词内部时
+ * 词完整性外扩/内缩保词。外扩撞省略区间按「撞进即不该丢」三态：落点不进被丢组命中
+ * 跨度内部；越过被丢组 ⇒ 转展示、N 递减；吃穿区间 ⇒ 片段合并、标记取消。
+ * 词在小写形里也找不到、或首组命中跨度连省略号都放不下（超巨词）⇒ 退回旧行为（行首截）。
+ * 命中行 ≤ lineChars+2×EXPAND_SLACK 码位（v2.1 软起点：外扩可越过 lineChars；
+ * 扩后总账 ≤330 直接交付，超 330 才进让位链）。
  */
-import type { SnapEnv } from "./hitSnap.js";
-import { NO_SNAP, snapEdgeL, snapEdgeR, snapEdgeRInward } from "./hitSnap.js";
+import { NO_SNAP, snapEdgeL, snapEdgeR, EXPAND_SLACK, type SnapEnv } from "./hitSnap.js";
 import type { CpText } from "./text.js";
 
 /** 命中出现间隔 ≤ FOCUS_GAP 码位视作相邻，合并成一组连续展示（不省略） */
@@ -55,23 +60,29 @@ export function mergeGroups(spans: Array<[number, number]>): HitGroup[] {
 }
 
 /**
- * 单组：以组中点为中心前后均分取窗（组内多次挨着出现时窗内命中最多）。左缘三档吸附；
- * 右缘先纯向内三档吸附（词首保词），三档全落空且切点落拉丁词内部才词完整性外扩（v2.1，
- * 行级随之放宽到 lineChars+2×EXPAND_SLACK；单组无前/后片段：左缘下界 0、右缘上界行尾）。
+ * 单组：以组中点为中心前后均分取窗（组内多次挨着出现时窗内命中最多）。两端钳位后
+ * 贴边剩余预算滑给另一侧（距行首不足半窗 ⇒ 左缘钳 0、右缘伸满 lineChars，既有；
+ * 距行尾不足半窗 ⇒ 右缘钳行尾、左缘回伸 max(0, r−lineChars)，v2.1 补）。
+ * 滑动在规划期定窗位；吸附在外扩期定切口落点。贴边侧无截断则不吸附。
+ * 截断缘走统一切口流程：三档先向外后向内，三档全落空且切点落拉丁词内部才词完整性。
  */
 export function singleWindow(text: CpText, group: HitGroup, lineChars: number, env: SnapEnv): string {
   const focus = Math.floor((group.a + group.b) / 2);
   let l = Math.max(0, focus - Math.floor(lineChars / 2));
   let r = Math.min(text.len, l + lineChars);
-  if (l > 0) l = snapEdgeL(l, group.a, env);
+  // 贴边预算滑动：距行首不足半窗 ⇒ 左缘钳 0、右缘伸满（既有）；距行尾不足半窗 ⇒ 右缘钳行尾、左缘回伸（v2.1 补）
+  if (l === 0) {
+    r = Math.min(text.len, lineChars);
+  } else if (r === text.len) {
+    l = Math.max(0, r - lineChars);
+  }
+  if (l > 0) {
+    const snappedL = snapEdgeL({ text, edge: l, hitStart: group.a, env, loBound: 0 });
+    if (snappedL !== NO_SNAP) l = snappedL;
+  }
   if (r < text.len) {
-    const inward = snapEdgeRInward(r, group.b, env);
-    if (process.env.DEBUG_WI) console.error("singleWindow r", r, "inward", inward, "l", l);
-    if (inward !== r) r = inward;
-    else {
-      const snappedR = snapEdgeR({ text, edge: r, hitEnd: group.b, env, nextGroupStart: env.len });
-      if (snappedR !== NO_SNAP) r = snappedR;
-    }
+    const snappedR = snapEdgeR({ text, edge: r, hitEnd: group.b, env, hiBound: env.len });
+    if (snappedR !== NO_SNAP) r = snappedR;
   }
   return `${l > 0 ? "…" : ""}${text.slice(l, r)}${r < text.len ? "…" : ""}`;
 }
@@ -147,6 +158,7 @@ function planKept(groups: HitGroup[], lineChars: number): Plan {
 /**
  * 让位次序（v2.0）：离采样点最远的中间组 → 上下文配额砍半 → 丢尾组（行尾降计数标记）→
  * 只剩首组仍超则放弃（退行首截）。砍半插在丢尾之前：少给语境不丢命中点，定位工具命中最值钱。
+ * v2.1 终止性：外扩上限 EXPAND_SLACK/侧恒定、不随配额收缩变大，故每轮总长严格小于上轮，必终止。
  */
 function shrinkPlan(plan: Plan): boolean {
   if (plan.middles.length > 0) {
@@ -209,10 +221,8 @@ interface Frag {
   last: number;
 }
 
-/** 重叠窗连成片段（不印省略）；片段两缘走纯向内三档吸附（v2.1：右缘用 snapEdgeRInward，
- *  不做词完整性外扩——外缩/外扩都会破坏 uniform/计数/短路钉死的窗形：计数标记按被丢组边界
- *  生成，移动片段缘即移动计数区间）。窗形由 planKept 配额 + 让位循环控制。 */
-function fragmentsOf(groups: HitGroup[], kept: number[], wins: Array<[number, number]>, env: SnapEnv): Frag[] {
+/** 重叠窗连成片段（不印省略） */
+function linkFrags(kept: number[], wins: Array<[number, number]>): Frag[] {
   const frags: Frag[] = [];
   kept.forEach((gi, rank) => {
     const [l, r] = wins[rank];
@@ -222,11 +232,88 @@ function fragmentsOf(groups: HitGroup[], kept: number[], wins: Array<[number, nu
       last.last = gi;
     } else frags.push({ l, r, first: gi, last: gi });
   });
-  for (const f of frags) {
-    if (f.l > 0) f.l = snapEdgeL(f.l, groups[f.first].a, env);
-    if (f.r < env.len) f.r = snapEdgeRInward(f.r, groups[f.last].b, env);
-  }
   return frags;
+}
+
+/** 片段两缘走统一切口流程：三档先向外后向内，再落空词完整性 */
+function snapFragEdges(frags: Frag[], groups: HitGroup[], env: SnapEnv, text: CpText): void {
+  for (const f of frags) {
+    if (f.l > 0) {
+      const s = snapEdgeL({ text, edge: f.l, hitStart: groups[f.first].a, env, loBound: 0 });
+      if (s !== NO_SNAP) f.l = s;
+    }
+    if (f.r < env.len) {
+      const s = snapEdgeR({ text, edge: f.r, hitEnd: groups[f.last].b, env, hiBound: env.len });
+      if (s !== NO_SNAP) f.r = s;
+    }
+  }
+}
+
+/**
+ * 外扩撞省略区间三态（撞进即不该丢）。逐片段检查左右缘与被丢组的关系：
+ *   态 1：落点不得落在被丢组命中跨度内部——clamp 到被丢组边界之外。
+ *   态 2：外扩越过某个被丢组（落点在组起点之左/组终点之右）⇒ 该组转展示。
+ * 返回转展示的组索引集合。
+ */
+function resolveOmissionCollision(frags: Frag[], groups: HitGroup[], kept: Set<number>): Set<number> {
+  const extra = new Set<number>();
+  const skip = (gi: number): boolean => kept.has(gi) || extra.has(gi);
+  for (const f of frags) {
+    // 左缘向左扫：越过被丢组（f.l ≤ g.a）⇒ 转展示；撞进组内（g.a < f.l < g.b）⇒ clamp 到组外
+    for (let gi = f.first - 1; gi >= 0 && !skip(gi); gi--) {
+      const g = groups[gi];
+      if (f.l <= g.a) extra.add(gi);
+      else if (f.l < g.b) f.l = g.b;
+    }
+    // 右缘向右扫：越过被丢组（f.r ≥ g.b）⇒ 转展示；撞进组内（g.a < f.r < g.b）⇒ clamp 到组外
+    for (let gi = f.last + 1; gi < groups.length && !skip(gi); gi++) {
+      const g = groups[gi];
+      if (f.r >= g.b) extra.add(gi);
+      else if (f.r > g.a) f.r = g.a;
+    }
+  }
+  return extra;
+}
+
+/** fragmentsOf 入参（对象形，max-params 对齐） */
+interface FragmentsInput {
+  groups: HitGroup[];
+  kept: number[];
+  wins: Array<[number, number]>;
+  env: SnapEnv;
+  text: CpText;
+}
+
+/**
+ * 重叠窗连成片段（不印省略）；片段两缘走与单组相同的统一切口流程（v2.1 改判：不再豁免多组）。
+ * 外扩撞省略区间三态（撞进即不该丢）：
+ *   态 1：落点不得落在被丢组命中跨度内部——clamp 到被丢组边界之外。
+ *   态 2：外扩越过某个被丢组 ⇒ 该组转展示（首次段改），N 减其次数。
+ *   态 3：两侧外扩吃穿区间 ⇒ 片段合并、标记取消。
+ * 被丢组转展示后，其内部不再吸附（组窗已含命中跨度）。全程受 ≤330 约束。
+ */
+function fragmentsOf(input: FragmentsInput): { frags: Frag[]; extraKept: Set<number> } {
+  const { groups, kept, wins, env, text } = input;
+  const frags = linkFrags(kept, wins);
+  snapFragEdges(frags, groups, env, text);
+  const extraKept = resolveOmissionCollision(frags, groups, new Set(kept));
+  if (extraKept.size === 0) return { frags, extraKept };
+  // 态 2/3：把转展示的组并回片段，吃穿区间合并
+  const allKept = [...kept, ...extraKept].sort((x, y) => x - y);
+  const merged: Frag[] = [];
+  for (const gi of allKept) {
+    const g = groups[gi];
+    const last = merged[merged.length - 1];
+    // 组窗：转展示组用自己的跨度；原保留组用吸附后的缘（从 frags 里找）
+    const orig = frags.find((f) => f.first <= gi && gi <= f.last);
+    const l = orig ? orig.l : g.a;
+    const r = orig ? orig.r : g.b;
+    if (last && l <= last.r) {
+      last.r = Math.max(last.r, r);
+      last.last = gi;
+    } else merged.push({ l, r, first: gi, last: gi });
+  }
+  return { frags: merged, extraKept };
 }
 
 function sumMatches(groups: HitGroup[], from: number, to: number): number {
@@ -276,14 +363,25 @@ export function headTruncated(text: CpText, lineChars: number): string {
   return `${text.slice(0, lineChars)}…`;
 }
 
-/** 多组：首尾必保 + 中间均匀采样；装不下按让位次序收缩，怎么缩都装不下退行首截。恒 ≤ lineChars 码位 */
+/**
+ * 多组：首尾必保 + 中间均匀采样。片段缘走统一切口流程（三档先向外后向内 + 词完整性）。
+ * 扩后总账 ≤ lineChars+2×EXPAND_SLACK（330）直接交付；超 330 才进让位链，
+ * 怎么缩都装不下退行首截。命中行恒 ≤ lineChars+2×EXPAND_SLACK 码位。
+ */
 export function multiSection(text: CpText, groups: HitGroup[], lineChars: number, env: SnapEnv): string {
+  const softCap = lineChars + 2 * EXPAND_SLACK;
   const plan = planKept(groups, lineChars);
   for (;;) {
     const kept = [0, ...plan.middles, ...(plan.tail ? [groups.length - 1] : [])];
     const wins = groupWindows(groups, kept, plan.ctx, env);
-    const secs = sectionsOf(groups, fragmentsOf(groups, kept, wins, env), env.len);
-    if (sectionsLen(secs) <= lineChars) return sectionsText(text, secs);
+    const { frags, extraKept } = fragmentsOf({ groups, kept, wins, env, text });
+    // 外扩撞省略区间越过的组转展示：重算窗口与片段
+    const effKept = extraKept.size > 0 ? [...kept, ...extraKept].sort((x, y) => x - y) : kept;
+    const effWins = extraKept.size > 0 ? groupWindows(groups, effKept, plan.ctx, env) : wins;
+    const effFrags =
+      extraKept.size > 0 ? fragmentsOf({ groups, kept: effKept, wins: effWins, env, text }).frags : frags;
+    const secs = sectionsOf(groups, effFrags, env.len);
+    if (sectionsLen(secs) <= softCap) return sectionsText(text, secs);
     if (!shrinkPlan(plan)) return headTruncated(text, lineChars);
   }
 }

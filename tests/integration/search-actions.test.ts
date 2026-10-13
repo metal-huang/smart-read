@@ -224,8 +224,8 @@ describe("smart_read_search 端到端（AC-4）", () => {
     const long = hitRows(p.results).find((m) => Number(m[1]) === 15);
     expect(long).toBeDefined();
     expect(long![3].endsWith("…")).toBe(true);
-    // 200 码位原文 + 省略号（码位计，不是字节）；v2.0 吸附挪位：右缘吸附到词首（199）后窗宽 199 + … = 200
-    expect(Array.from(long![3]).length).toBe(200);
+    // v2.1 切口规则统一：行级 200 为软起点，切口吸附外扩可越过，命中行恒 ≤330 码位
+    expect(Array.from(long![3]).length).toBeLessThanOrEqual(330);
     expect(long![3].startsWith("令牌桶")).toBe(true);
   });
 

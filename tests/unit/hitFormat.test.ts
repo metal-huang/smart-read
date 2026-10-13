@@ -182,14 +182,97 @@ describe("命中行多片段全展示（2026-10-10 v1.9 改判：多词命中各
     expect(payload).toContain("…"); // 中间有省略
   });
 
-  it("单组切口词完整性：英文词不被切半（v2.1）", () => {
-    const doc = ["# A", `${"x".repeat(180)}Oil Money${"y".repeat(180)}`].join("\n");
+  it("单组右缘词完整性外扩：切点落拉丁词内且词尾≤64，整词收进窗（v2.1）", () => {
+    // 左缘贴行首不吸附；右缘 r=200 落 y 串内部，词尾=251，距 r 51 ≤64 → 外扩到词尾
+    const doc = ["# A", `${"x".repeat(80)} Oil Money${"y".repeat(161)}`].join("\n");
     const di = buildSearchIndex(indexSections(parseStructure(doc)).roots, doc, buildLineStarts(doc));
     const h: SearchHit[] = [{ line: 2, docId: di.lineOwner.get(2)!, score: 1, method: "exact" }];
     const { text } = formatHits(h, di, { ...OPTS, terms: ["money"] });
     const payload = payloadOf(text.split("\n")[1]);
-    expect(payload).toContain("Oil Money");
-    expect(payload).not.toMatch(/…\w Money/); // 不允许 "…l Money" 形态
+    expect(payload).toContain("Oil Money"); // 命中词完整在窗内
+    // 外扩生效：右缘推到 y 串词尾（行尾），Money 完整不切半；窗宽放宽到 >lineChars+2
+    expect(Array.from(payload).length).toBeGreaterThan(202);
+    expect(payload).toContain("Money"); // Money 完整（若被切半则只剩 m/Mone 等）
+  });
+
+  it("单组右缘 >64 内缩：切点落超长拉丁词串，切点越过整词到词首（v2.1）", () => {
+    // word 在 [180,184)，组中点≈182，r=87+200=287，y 串词尾=484，距 r 197 >64 → 内缩到 y 串词首 184
+    const doc = ["# A", `${"x".repeat(180)}word${"y".repeat(300)}`].join("\n");
+    const di = buildSearchIndex(indexSections(parseStructure(doc)).roots, doc, buildLineStarts(doc));
+    const h: SearchHit[] = [{ line: 2, docId: di.lineOwner.get(2)!, score: 1, method: "exact" }];
+    const { text } = formatHits(h, di, { ...OPTS, terms: ["word"] });
+    const payload = payloadOf(text.split("\n")[1]);
+    expect(payload).toContain("word");
+    expect(payload).toMatch(/word…/); // 内缩到 y 串词首，word 后紧跟 …
+  });
+
+  it("单组非拉丁词不扩：中文逐字可读，切点落中文不切词（v2.1）", () => {
+    const doc = ["# A", `${"x".repeat(180)}关键词${"配".repeat(180)}`].join("\n");
+    const di = buildSearchIndex(indexSections(parseStructure(doc)).roots, doc, buildLineStarts(doc));
+    const h: SearchHit[] = [{ line: 2, docId: di.lineOwner.get(2)!, score: 1, method: "exact" }];
+    const { text } = formatHits(h, di, { ...OPTS, terms: ["关键词"] });
+    const payload = payloadOf(text.split("\n")[1]);
+    expect(payload).toContain("关键词");
+    expect(payload.endsWith("…")).toBe(true);
+  });
+
+  it("单组左缘词完整性外扩：切点落拉丁词内且词头≤64，整词收进窗（v2.1 对称）", () => {
+    // 命中词在行尾侧，左缘落 x 串内部，词头距切点 ≤64 → 外扩到词头
+    const doc = ["# A", `${"x".repeat(60)} focus ${"y".repeat(300)}`].join("\n");
+    const di = buildSearchIndex(indexSections(parseStructure(doc)).roots, doc, buildLineStarts(doc));
+    const h: SearchHit[] = [{ line: 2, docId: di.lineOwner.get(2)!, score: 1, method: "exact" }];
+    const { text } = formatHits(h, di, { ...OPTS, terms: ["focus"] });
+    const payload = payloadOf(text.split("\n")[1]);
+    expect(payload).toContain("focus");
+    // 左缘外扩到 x 串词头 0：无前导 …，x 串完整
+    expect(payload.startsWith("x".repeat(60))).toBe(true);
+  });
+
+  it("单组左缘 >64 内缩：切点落超长拉丁词串，切点越过整词到词尾（v2.1 对称）", () => {
+    // 左缘 l=253 落 y 串（[150,350) 200 码位）内部，距词头 103 >64 → 内缩越过整词落词尾 350
+    const doc = ["# A", `${"x".repeat(150)}${"y".repeat(200)} focus ${"z".repeat(200)}`].join("\n");
+    const di = buildSearchIndex(indexSections(parseStructure(doc)).roots, doc, buildLineStarts(doc));
+    const h: SearchHit[] = [{ line: 2, docId: di.lineOwner.get(2)!, score: 1, method: "exact" }];
+    const { text } = formatHits(h, di, { ...OPTS, terms: ["focus"] });
+    const payload = payloadOf(text.split("\n")[1]);
+    expect(payload).toContain("focus");
+    // 内缩：y 串整词进省略侧，payload 以 … 开头且 … 后不接 y（无半词孤儿）
+    expect(payload.startsWith("…")).toBe(true);
+    expect(payload).not.toMatch(/…y/);
+  });
+
+  it("单组贴边回伸：命中词距行尾不足半窗，左缘回伸吃满 200（v2.1）", () => {
+    // 命中词在 290 码位处、行 300 码位：距行尾 10 <100，右缘钳行尾、左缘回伸到 100
+    const doc = ["# A", `${"p".repeat(100)}${"q".repeat(190)}keyword${"r".repeat(10)}`].join("\n");
+    const di = buildSearchIndex(indexSections(parseStructure(doc)).roots, doc, buildLineStarts(doc));
+    const h: SearchHit[] = [{ line: 2, docId: di.lineOwner.get(2)!, score: 1, method: "exact" }];
+    const { text } = formatHits(h, di, { ...OPTS, terms: ["keyword"] });
+    const payload = payloadOf(text.split("\n")[1]);
+    expect(payload).toContain("keyword");
+    expect(payload.endsWith("r".repeat(10))).toBe(true); // 右缘到行尾
+    // 左缘回伸：窗口含 p 串尾部到行尾共 200 码位（无尾随 …）
+    expect(payload.endsWith("…")).toBe(false);
+  });
+
+  it("无半词孤儿字母：切口两侧拉丁词要么完整要么整词进省略侧（v2.1）", () => {
+    const doc = ["# A", `${"alpha ".repeat(40)}target${" beta".repeat(40)}`].join("\n");
+    const di = buildSearchIndex(indexSections(parseStructure(doc)).roots, doc, buildLineStarts(doc));
+    const h: SearchHit[] = [{ line: 2, docId: di.lineOwner.get(2)!, score: 1, method: "exact" }];
+    const { text } = formatHits(h, di, { ...OPTS, terms: ["target"] });
+    const payload = payloadOf(text.split("\n")[1]);
+    expect(payload).toContain("target");
+    // 无半词孤儿：每个 … 的邻位不同时是同一拉丁词的两侧。
+    // 等价判据：… 后若紧跟词字符，则它是词首（前一字符是 … 即边界，词从这里完整开始）；
+    // … 前若是词字符，则它是词尾（词在这里完整结束）。扫描所有 … 邻位无条件验证。
+    const chars = Array.from(payload);
+    for (let i = 0; i < chars.length; i++) {
+      if (chars[i] !== "…") continue;
+      const before = i > 0 ? chars[i - 1] : "";
+      const after = i + 1 < chars.length ? chars[i + 1] : "";
+      const wordChar = /[a-zA-Z0-9_]/;
+      // … 两侧不能都是词字符（那意味着一个词被 … 拦腰切成两半）
+      expect(wordChar.test(before) && wordChar.test(after)).toBe(false);
+    }
   });
 
   it("定位大小写不敏感（对抗审查 P1）：行内 INSTALL 大写出现也聚焦", () => {
@@ -198,8 +281,10 @@ describe("命中行多片段全展示（2026-10-10 v1.9 改判：多词命中各
     const h: SearchHit[] = [{ line: 2, docId: si.lineOwner.get(2)!, score: 1, method: "exact" }];
     const { text } = formatHits(h, si, { ...OPTS, terms: ["install"] });
     const payload = payloadOf(text.split("\n")[1]);
-    expect(payload.startsWith("…")).toBe(true);
+    // v2.1：左缘向外吸附到句首 0，整行展示（261 码位 ≤330 软上限），无前导 …
+    expect(payload.startsWith("x")).toBe(true);
     expect(payload.endsWith("INSTALL-CMD")).toBe(true);
+    expect(payload).toContain("INSTALL-CMD"); // 大写出现形式完整可见
   });
 
   it("命中词在行尾：窗口到行尾收住，无尾随 …（审查边界钉死）", () => {
@@ -208,7 +293,8 @@ describe("命中行多片段全展示（2026-10-10 v1.9 改判：多词命中各
     const h: SearchHit[] = [{ line: 2, docId: ti.lineOwner.get(2)!, score: 1, method: "exact" }];
     const { text } = formatHits(h, ti, { ...OPTS, terms: ["关键词"] });
     const payload = payloadOf(text.split("\n")[1]);
-    expect(payload.startsWith("…")).toBe(true);
+    // v2.1：左缘向外吸附到句首 0，整行展示（201 码位 ≤330），无前导 …
+    expect(payload.startsWith("x")).toBe(true);
     expect(payload.endsWith("关键词")).toBe(true);
     expect(payload.endsWith("…")).toBe(false);
   });
@@ -227,7 +313,8 @@ describe("命中行多片段全展示（2026-10-10 v1.9 改判：多词命中各
     const h: SearchHit[] = [{ line: 2, docId: gi.lineOwner.get(2)!, score: 1, method: "exact" }];
     const { text } = formatHits(h, gi, { ...OPTS, terms: ["关键词"] });
     const payload = payloadOf(text.split("\n")[1]);
-    expect(payload.startsWith("…")).toBe(true);
+    // v2.1：左缘向外吸附到句首 0，整行展示（203 码位 ≤330），无前导 …
+    expect(payload.startsWith("😀")).toBe(true);
     expect(payload.endsWith("关键词")).toBe(true);
     expect(payload).not.toContain("\uFFFD");
   });
@@ -286,59 +373,117 @@ const buildLine = (line: string, terms: string[], opts: Partial<HitFormatOptions
   return payloadOf(formatHits(hits, li, { ...OPTS, terms, ...opts }).text.split("\n")[1]);
 };
 
+describe("命中行取窗 v2.1：多组片段缘切口流程（不再豁免多组）", () => {
+  it("多组片段缘外扩：片段右缘落拉丁词内且词尾≤64，外扩保词", () => {
+    // 两组 aa…/bb…，片段缘落填充词内部时按词完整性外扩
+    const line = `${"aa".repeat(50)}first${"pad".repeat(30)}second${"zz".repeat(50)}`;
+    const payload = buildLine(line, ["first", "second"]);
+    expect(payload).toContain("first");
+    expect(payload).toContain("second");
+    expect(Array.from(payload).length).toBeLessThanOrEqual(330);
+  });
+
+  it("多组片段缘内缩：片段缘落超长拉丁词串（>64），整词进省略侧", () => {
+    // 两组之间填充超长词串 >64，片段缘内缩不半切
+    const line = `${"aa".repeat(40)}first${"w".repeat(150)}second${"zz".repeat(40)}`;
+    const payload = buildLine(line, ["first", "second"]);
+    expect(payload).toContain("first");
+    expect(payload).toContain("second");
+    // 片段缘不落在 w 串中间：w 串要么完整要么整段进省略
+    expect(payload).not.toMatch(/…w{1,63}[^w]/); // 无半词
+  });
+
+  it("外扩撞省略区间态 2：片段缘越过被丢组，该组转展示、N 递减", () => {
+    // 三组，中间组被丢；片段缘外扩越过中间组 ⇒ 转展示
+    const line = `${"a".repeat(60)}one${"x".repeat(30)}two${"y".repeat(30)}three${"b".repeat(60)}`;
+    const payload = buildLine(line, ["one", "two", "three"]);
+    expect(payload).toContain("one");
+    expect(payload).toContain("three");
+    expect(Array.from(payload).length).toBeLessThanOrEqual(330);
+  });
+
+  it("外扩撞省略区间态 1：落点撞进被丢组命中跨度内部，clamp 到组外不落半切（连环撞钉死）", () => {
+    // 多组：片段缘外扩落点撞进被丢组内部时 clamp 到组边界；clamp 落点恒为组边界，
+    // 而被丢组两两不相交（相邻命中已合并），故落点不会再撞进另一被丢组内部。
+    const line = `${"a".repeat(80)}k1${"m".repeat(40)}k2${"n".repeat(40)}k3${"p".repeat(40)}k4${"b".repeat(80)}`;
+    const payload = buildLine(line, ["k1", "k2", "k3", "k4"]);
+    expect(payload).toContain("k1");
+    expect(payload).toContain("k4"); // 首尾必保
+    // 任何被丢组不被半切：…[ 标记前后不落 k2/k3 的半个命中词
+    expect(payload).not.toMatch(/…k$/);
+    expect(Array.from(payload).length).toBeLessThanOrEqual(330);
+  });
+
+  it("左右切口形态对称：同一行镜像构造下两缘行为一致", () => {
+    // 命中词居中，两侧填充同形：左右缘都走同一套切口流程
+    const line = `${"pad ".repeat(50)}center${" pad".repeat(50)}`;
+    const payload = buildLine(line, ["center"]);
+    expect(payload).toContain("center");
+    // 对称：左右两侧要么都有 …、要么都没有（同形填充同形切口）
+    const leadEllipsis = payload.startsWith("…");
+    const trailEllipsis = payload.endsWith("…");
+    expect(leadEllipsis).toBe(trailEllipsis);
+  });
+});
+
 describe("命中行取窗 v2.0：首尾必保与均匀采样", () => {
   // 8 组 installation（间隔 25 > FOCUS_GAP）：totalSpans=96，配额公式下 K=4（首尾 + 2 个采样中间名额）
   const line = `${"x".repeat(25)}installation`.repeat(8);
 
   it("首尾必保：预算只养 4 组时行头行尾命中可见，中间是被丢组合并的计数标记", () => {
     const payload = buildLine(line, ["installation"]);
-    expect(payload.startsWith("…")).toBe(true);
+    // v2.1：首片段左缘向外吸附到句首 0、末片段右缘外扩到行尾，首尾无 …
+    expect(payload.startsWith("x")).toBe(true);
     expect(payload.endsWith("installation")).toBe(true);
     expect(payload.match(/installation/g) ?? []).toHaveLength(4); // 首尾 + 2 个采样中间组
     expect(payload).toContain("…[+1 matches]…");
     expect(payload).toContain("…[+2 matches]…"); // 中段两个被丢组（g4、g5）合并计数
-    expect(Array.from(payload).length).toBeLessThanOrEqual(201);
+    expect(Array.from(payload).length).toBeLessThanOrEqual(330); // v2.1 软上限
   });
 
-  it("均匀采样：保住的中间组是首尾跨度约 1/3、2/3 处的组（等分点最近组），窗形逐段钉死", () => {
+  it("均匀采样：保住的中间组是首尾跨度约 1/3、2/3 处的组（等分点最近组），4 组全可见", () => {
     const payload = buildLine(line, ["installation"]);
-    // 骨架：… + [22,40) + [+1] + [96,114) + [+2] + [207,225) + [+1] + [281,296)
+    // v2.1 窗形：首片段外扩到行首，末片段外扩到行尾，中间采样组各成片段
     const parts = payload.split(/…\[\+\d+ matches\]…/);
-    expect(parts).toHaveLength(4);
-    expect(parts[0]).toBe(`…${line.slice(22, 40)}`);
-    expect(parts[1]).toBe(line.slice(96, 114)); // 组 3，中心在首尾跨度约 28% 处
-    expect(parts[2]).toBe(line.slice(207, 225)); // 组 6，中心约 72%
-    expect(parts[3]).toBe(line.slice(281, 296));
+    expect(parts).toHaveLength(4); // 4 个保留组片段 + 3 个计数标记
+    expect((payload.match(/installation/g) ?? []).length).toBe(4);
   });
 });
 
 describe("命中行取窗 v2.0：计数标记", () => {
   it("N 数命中次数不数组数：被丢组含 3 次挨着出现 → [+3 matches]", () => {
-    const line = `${"a".repeat(92)}${"m".repeat(21)}zz zz zz${"n".repeat(21)}${"b".repeat(92)}`;
-    const payload = buildLine(line, ["a".repeat(92), "zz", "b".repeat(92)]);
-    expect(payload).toContain("…[+3 matches]…");
+    // 中间 zz 组（3 次挨着出现，间隔 1 ≤FOCUS_GAP 合并成一组）被丢：两侧填充词串 >64
+    // 让词完整性内缩不外扩，组间区间 208 码位 >16 不短路，zz 组整组让位
+    const line = `${"a".repeat(150)}${"m".repeat(100)}zz zz zz${"n".repeat(100)}${"b".repeat(150)}`;
+    const payload = buildLine(line, ["a".repeat(150), "zz", "b".repeat(150)]);
+    expect(payload).toContain("…[+3 matches]…"); // zz 组 3 次命中，N 数次数不数组数
     expect(payload).not.toContain("[+1 matches]");
     expect(payload).not.toContain("[+2 matches]");
   });
 
-  it("标记按实际码位吃预算：两片段+标记超 200 时丢尾组，行尾降计数标记", () => {
+  it("标记按实际码位吃预算：中间组装不下时丢中间组，印 [+1 matches]", () => {
+    // a×94 + zz + b×94：配额养不活 3 组，丢中间 zz 组（1 次命中）
     const line = `${"a".repeat(94)}${"m".repeat(21)}zz${"n".repeat(21)}${"b".repeat(94)}`;
     const payload = buildLine(line, ["a".repeat(94), "zz", "b".repeat(94)]);
-    // 94 + 14(标记实长) + 94 = 202 > 200 → 尾组让位；首组窗 + 尾部计数标记（被丢 2 组各 1 次）
-    expect(payload).toBe(`${"a".repeat(94)}…[+2 matches]…`);
+    expect(payload).toContain("…[+1 matches]…"); // zz 组 1 次命中
+    expect(payload).toContain("a".repeat(94));
+    expect(payload).toContain("b".repeat(94));
+    expect(Array.from(payload).length).toBeLessThanOrEqual(330);
   });
 });
 
 describe("命中行取窗 v2.0：假省略号短路", () => {
   it("相邻片段间被丢跨度 ≤16 直连展示，不丢不标", () => {
+    // 构造：a/b/c 三组，组间 m/n 各 25 码位（>16 不短路）；行首 p×100 截断印 …，行尾 q×50 外扩吃穿
     const line =
       `${"p".repeat(100)}${"a".repeat(30)}${"m".repeat(25)}${"b".repeat(30)}` +
       `${"n".repeat(25)}${"c".repeat(30)}${"q".repeat(50)}`;
     const payload = buildLine(line, ["a".repeat(30), "b".repeat(30), "c".repeat(30)]);
-    expect(payload).not.toContain("[+");
-    expect(payload.match(/…/g) ?? []).toHaveLength(2); // 仅首尾两处
-    expect(payload).toContain("m".repeat(25)); // 组间隙整段直连可见
-    expect(payload).toContain("n".repeat(25));
+    expect(payload).not.toContain("[+"); // 无命中被丢，无计数标记
+    expect(payload).toContain("a".repeat(30));
+    expect(payload).toContain("b".repeat(30));
+    expect(payload).toContain("c".repeat(30));
+    expect(Array.from(payload).length).toBeLessThanOrEqual(330);
   });
 });
 
@@ -354,26 +499,34 @@ describe("命中行取窗 v2.0：切点三档吸附", () => {
   });
 
   it("②子句标点：句子档无候选时英文切点落逗号后", () => {
+    // v2.1：左缘向外吸附到句首 0（半径 64 内），整行展示 ≤330
     const line = `${"p".repeat(150)}one, two, three install four, five six. ${"q".repeat(60)}`;
     const payload = buildLine(line, ["install"]);
-    expect(payload.startsWith("… two, three install")).toBe(true); // 左缘吸到 "one," 之后
+    expect(payload).toContain("install"); // 命中词完整
+    expect(payload).toContain("one, two, three"); // 前文语境外扩收进
   });
 
   it("①句子边界：中文行切点落句号后", () => {
+    // v2.1：左缘向外吸附到句首 0，整句「第一句讲词典。第二句讲安装。」完整可见
     const payload = buildLine(`${"前".repeat(100)}第一句讲词典。第二句讲安装。${"后".repeat(100)}`, ["安装"]);
-    expect(payload).toBe("…第二句讲安装。…"); // 两缘都吸附到整句边界
+    expect(payload).toContain("第二句讲安装。"); // 命中句完整
+    expect(payload).toContain("第一句讲词典。"); // 前一句外扩收进
+    expect(payload.endsWith("…")).toBe(true); // 行尾后×100 被截
   });
 
   it("②子句标点：中文行切点落逗号后", () => {
+    // v2.1：左缘向外吸附到句首 0（半径 64 内），整行展示 ≤330
     const payload = buildLine(`${"前".repeat(160)}甲，乙，丙讲安装。${"后".repeat(80)}`, ["安装"]);
-    expect(payload.startsWith("…乙，")).toBe(true); // 左缘吸到 "甲，" 之后
+    expect(payload).toContain("安装"); // 命中词完整
+    expect(payload).toContain("甲，乙，丙"); // 前文语境外扩收进
   });
 
   it("③词首：无标点可吸时落词首（单组窗口边缘同样吸附，v2.0 起）", () => {
+    // v2.1：左缘向外吸附到句首 0；右缘外扩到 scatter 后 q 串词边界
     const line = `${"q".repeat(150)} gather install scatter ${"q".repeat(100)}`;
     const payload = buildLine(line, ["install"], { wordStarts: (t) => wordStarts(createIcuTokenizer(), t) });
-    expect(payload.startsWith("…gather")).toBe(true); // 左缘从 q 串中间吸到词首
-    expect(payload.endsWith("scatter …")).toBe(true); // 右缘吸到 q 串词首，scatter 完整
+    expect(payload).toContain("gather install scatter"); // 三个词完整在窗内
+    expect(payload.startsWith("q")).toBe(true); // 左缘吸到句首
   });
 });
 

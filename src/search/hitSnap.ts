@@ -1,8 +1,10 @@
 /**
- * 切点三档吸附（v2.0）：①句子边界 ②子句标点 ③词首。v2.1 加词完整性外扩
- * （snapWordIntegrity / snapEdgeR 词完整性 / snapEdgeRInward，单组专用，多片段不做）。
- * 一行一份吸附环境（SnapEnv），行内各缘共用；候选位置全部转成码位、升序；
- * 每档向内找最近且不越过命中区间，无合法候选原样返回（右缘词完整性回 NO_SNAP）。
+ * 切点三档吸附（v2.1 统一版）：①句子边界 ②子句标点 ③词首。
+ * 每档一律先向外找（半径 ≤EXPAND_SLACK 码位/侧，窗口变宽、信息做加法），向外全落空
+ * 再向内找（不设半径，只受不越过命中区间约束，窗口变窄、信息做减法）。
+ * 三档全落空且切点落拉丁词内部 ⇒ 词完整性：≤64 外扩到词边界保词；>64 内缩越过整词
+ * 落另一端词边界，整词进省略侧。左右切口对称（同一套距离判定）。
+ * 一行一份吸附环境（SnapEnv），行内各缘共用；候选位置全部转成码位、升序。
  */
 import type { CpText } from "./text.js";
 
@@ -51,6 +53,41 @@ export function buildSnapEnv(text: CpText, wordStartsFn?: (text: string) => Set<
   };
 }
 
+/**
+ * 吸附半径（码位，2026-10-13 拍板）：三档吸附向外搜索与词完整性外扩共用同一上限。
+ * 与 330=202+2×64 推导及让位终止性论证同口径。向内不设半径。
+ * 覆盖合法标识符与短路径；只对拉丁词生效（中文逐字可读，不扩）。
+ */
+export const EXPAND_SLACK = 64;
+
+/** 拉丁词字符（词完整性的判定面：切点两侧都在此集合内才算落词内部） */
+const WORD_CHAR_RE = /[a-zA-Z0-9_]/;
+
+function isWordChar(text: CpText, i: number): boolean {
+  return WORD_CHAR_RE.test(text.charAt(i));
+}
+
+/** 左缘向外（左移）：在 [edge−slack, edge) 内找最近候选（最靠右的那个）。无则原样 */
+function snapOutLeft(edge: number, cands: number[], slack: number): number {
+  const lo = edge - slack;
+  let best = -1;
+  for (const c of cands) {
+    if (c >= edge) break;
+    if (c >= lo) best = c;
+  }
+  return best < 0 ? edge : best;
+}
+
+/** 右缘向外（右移）：在 (edge, edge+slack] 内找最近候选（最靠左的那个）。无则原样 */
+function snapOutRight(edge: number, cands: number[], slack: number): number {
+  const hi = edge + slack;
+  for (const c of cands) {
+    if (c > hi) break;
+    if (c > edge) return c;
+  }
+  return edge;
+}
+
 /** 左缘向内（右移）吸到 (edge, bound) 内最近的候选；不越过命中起点。无合法候选原样返回 */
 function snapInLeft(edge: number, bound: number, cands: number[]): number {
   for (const c of cands) {
@@ -71,110 +108,107 @@ function snapInRight(edge: number, bound: number, cands: number[]): number {
 }
 
 /**
- * 词完整性外扩余量（码位，2026-10-11 v2.1）：三档吸附全落空、切点落拉丁词内部时——
- * 词边界到切点 ≤ 此值则切点外扩到词边界（保词完整，行级随之放行到 lineChars+2×此值）；
- * 超此值（URL 段/minified 巨串）则不吸附，保持原切点（由上层判 NO_SNAP 走兜底）。
- * 覆盖合法标识符与短路径；只对拉丁词生效（中文逐字可读，不扩）。
+ * 词完整性左切口（对称统一）：切点落拉丁词内部时向左扫到词头 ws。
+ * edge−ws ≤ EXPAND_SLACK ⇒ 外扩到 ws（保词完整）；
+ * >64 ⇒ 内缩，切点越过整词落到词尾 we（恰是词边界），整词进省略侧。
+ * 返回 null 表示切点处非拉丁词字符，不吸附。
  */
-const EXPAND_SLACK = 64;
-
-/** 拉丁词字符（词完整性外扩的判定面：切点两侧都在此集合内才算落词内部） */
-const WORD_CHAR_RE = /[a-zA-Z0-9_]/;
+function wordIntegrityLeft(text: CpText, edge: number): number | null {
+  if (edge <= 0 || edge > text.len) return null;
+  if (!isWordChar(text, edge - 1)) return null;
+  let ws = edge;
+  while (ws > 0 && isWordChar(text, ws - 1)) ws--;
+  if (edge - ws <= EXPAND_SLACK) return ws;
+  let we = edge;
+  while (we < text.len && isWordChar(text, we)) we++;
+  return we;
+}
 
 /**
- * 词完整性外扩（v2.1）：切点处恰是拉丁词字符（切点落词内部、三档吸附全落空）时——
- * 向外扫到词边界 wd，dist = |wd − edge| ≤ EXPAND_SLACK ⇒ 外扩到 wd（保词完整）；
- * 超余量或切点处非拉丁词字符 ⇒ 原样返回（edge）。
- * 左缘外扩恒 ≤ edge（不越过命中起点）；右缘内缩由 snapEdgeR 钳到下一保留命中组起点、行尾。
- * 只判拉丁词（中文逐字可读，不扩）；外扩不进让位循环，行级随之放宽到 lineChars+2×EXPAND_SLACK。
+ * 词完整性右切口（对称统一）：切点落拉丁词内部时向右扫到词尾 we。
+ * we−edge ≤ EXPAND_SLACK ⇒ 外扩到 we（保词完整）；
+ * >64 ⇒ 内缩，切点越过整词落到词头 ws（恰是词边界），整词进省略侧。
+ * 返回 null 表示切点处非拉丁词字符，不吸附。
  */
-function isWordChar(text: CpText, i: number): boolean {
-  return WORD_CHAR_RE.test(text.charAt(i));
+function wordIntegrityRight(text: CpText, edge: number): number | null {
+  if (edge < 0 || edge >= text.len) return null;
+  if (!isWordChar(text, edge)) return null;
+  let we = edge;
+  while (we < text.len && isWordChar(text, we)) we++;
+  if (we - edge <= EXPAND_SLACK) return we;
+  let ws = edge;
+  while (ws > 0 && isWordChar(text, ws - 1)) ws--;
+  return ws;
 }
 
-/** 左缘词完整性：切点落拉丁词内部时向左扫到词头，≤EXPAND_SLACK 则外扩保词，否则原样返回 */
-function snapWordIntegrityL(text: CpText, edge: number): number {
-  if (!isWordChar(text, edge)) return edge;
-  let i = edge;
-  while (i > 0 && isWordChar(text, i - 1)) i--;
-  return edge - i <= EXPAND_SLACK ? i : edge;
+/** 未吸附哨兵（内外缩需 clamp 命中边界，无法用「返回值==edge」判未吸附） */
+export const NO_SNAP = -1;
+
+/** 吸附入参（单组与多组片段缘同用） */
+export interface SnapEdgeInput {
+  text: CpText;
+  edge: number;
+  env: SnapEnv;
 }
 
-/** 右缘词完整性：切点落拉丁词内部时向右扫到词尾+1，≤EXPAND_SLACK 则外扩保词，否则原样返回 */
-function snapWordIntegrityR(text: CpText, edge: number): number {
-  if (!isWordChar(text, edge)) return edge;
-  let i = edge;
-  while (i < text.len && isWordChar(text, i)) i++;
-  if (process.env.DEBUG_WI) console.error("  WI-R edge", edge, "i", i, "dist", i - edge, "len", text.len);
-  return i - edge <= EXPAND_SLACK ? Math.min(i, text.len) : edge;
+/** 左缘吸附入参 */
+export interface SnapEdgeLInput extends SnapEdgeInput {
+  /** 命中起点（不越过） */
+  hitStart: number;
+  /** 左缘可到的最小值（行首 0；多组片段间为相邻被丢组边界之外） */
+  loBound: number;
 }
 
-/** 词完整性外扩（v2.1）：切点落拉丁词内部、三档吸附全落空时，按 left 分派左右扫描保词完整 */
-function snapWordIntegrity(text: CpText, edge: number, left: boolean): number {
-  return left ? snapWordIntegrityL(text, edge) : snapWordIntegrityR(text, edge);
+/** 右缘吸附入参 */
+export interface SnapEdgeRInput extends SnapEdgeInput {
+  /** 命中终点（不越过） */
+  hitEnd: number;
+  /** 右缘可到的最大值（行尾 env.len；多组片段间为相邻被丢组边界之外） */
+  hiBound: number;
 }
 
-/** 三档吸附优先级：①句子边界 ②子句标点 ③词首；每档向内找最近且不越过命中区间 */
-export function snapEdgeL(edge: number, hitStart: number, env: SnapEnv): number {
+/**
+ * 左缘吸附（v2.1 统一）：三档先向外（半径 64/侧，不越过 loBound），落空再向内（不越过 hitStart），
+ * 再落空且切点落拉丁词内部 ⇒ 词完整性（≤64 外扩到词头；>64 内缩越过整词落词尾）。
+ * 词完整性内缩结果钳到 [hitStart, edge]（内缩不越过命中起点）。
+ * 全程落点 ∈ [loBound, edge] ∪ 内缩域。未吸附回 NO_SNAP。
+ */
+export function snapEdgeL(input: SnapEdgeLInput): number {
+  const { text, edge, hitStart, env, loBound } = input;
+  for (const cands of [env.sentStarts, env.clause, env.words]) {
+    const snapped = snapOutLeft(edge, cands, EXPAND_SLACK);
+    if (snapped !== edge && snapped >= loBound) return snapped;
+  }
   for (const cands of [env.sentStarts, env.clause, env.words]) {
     const snapped = snapInLeft(edge, hitStart, cands);
     if (snapped !== edge) return snapped;
   }
-  return edge;
-}
-
-/** 未吸附哨兵（右缘内缩需 clamp 命中终点/下一保留组，无法用「返回值==edge」判未吸附） */
-export const NO_SNAP = -1;
-
-/** 右缘纯向内三档吸附（句子→子句→词首），无词完整性外扩：多片段片段缘与单组初值用——
- *  外扩会吞被丢区间/间隙撑爆行级上限触发 shrink 丢组，多片段不做；单组 singleWindow 三档落空后才外扩。 */
-export function snapEdgeRInward(edge: number, hitEnd: number, env: SnapEnv): number {
-  for (const cands of [env.sentEnds, env.clause, env.words]) {
-    const snapped = snapInRight(edge, hitEnd, cands);
-    if (snapped !== edge) return snapped;
-  }
-  return edge;
-}
-
-/** 右缘吸附入参（v2.1 单组专用） */
-export interface SnapEdgeRInput {
-  text: CpText;
-  edge: number;
-  hitEnd: number;
-  env: SnapEnv;
-  /** 下一保留命中组起点（单组无后续组时传行尾 env.len） */
-  nextGroupStart: number;
+  const w = wordIntegrityLeft(text, edge);
+  if (w === null) return NO_SNAP;
+  if (w < edge) return Math.max(loBound, w); // 外扩：左缘左移，窗口变宽
+  // 内缩：w > edge，左缘右移越过整词落词尾。落点须 ≤ hitStart（窗口仍含命中区间）。
+  return Math.min(w, hitStart);
 }
 
 /**
- * 右缘吸附（v2.1 单组专用，三档 + 词完整性）：三档向内；全落空且切点落拉丁词内部 → 词完整性外扩。
- * 外扩只向右动（w > edge）且不越过下一保留命中组起点（nextGroupStart）——否则会吞掉中间被丢组；
- * 不越过命中终点（hitEnd）、行尾（env.len）。未吸附回 NO_SNAP。
+ * 右缘吸附（v2.1 统一）：三档先向外（半径 64/侧，不越过 hiBound），落空再向内（不越过 hitEnd），
+ * 再落空且切点落拉丁词内部 ⇒ 词完整性（≤64 外扩到词尾；>64 内缩越过整词落词头）。
+ * 词完整性内缩结果钳到 [hitEnd, edge]（内缩不越过命中终点）。
+ * 全程落点 ∈ [edge, hiBound] ∪ 内缩域。未吸附回 NO_SNAP。
  */
 export function snapEdgeR(input: SnapEdgeRInput): number {
-  const { text, edge, hitEnd, env, nextGroupStart } = input;
+  const { text, edge, hitEnd, env, hiBound } = input;
+  for (const cands of [env.sentEnds, env.clause, env.words]) {
+    const snapped = snapOutRight(edge, cands, EXPAND_SLACK);
+    if (snapped !== edge && snapped <= hiBound) return snapped;
+  }
   for (const cands of [env.sentEnds, env.clause, env.words]) {
     const snapped = snapInRight(edge, hitEnd, cands);
     if (snapped !== edge) return snapped;
   }
-  const w = snapWordIntegrity(text, edge, false);
-  if (process.env.DEBUG_WI)
-    console.error(
-      "snapEdgeR edge",
-      edge,
-      "hitEnd",
-      hitEnd,
-      "nextGroupStart",
-      nextGroupStart,
-      "w",
-      w,
-      "charAt",
-      JSON.stringify(text.charAt(edge)),
-    );
-  // 无右向移动（edge 恰在词尾、分隔符、越界）⇒ 未吸附
-  if (w <= edge) return NO_SNAP;
-  // 外扩会把片段右端推进下一组之后（无下一组时 nextGroupStart=行尾）⇒ 吞语境撑爆行级上限，
-  // 放弃外扩（回 NO_SNAP 由上层保原切点），除非 w 恰停在下一组起点（紧邻、不吞语境）
-  if (w > nextGroupStart) return NO_SNAP;
-  return Math.max(hitEnd, w);
+  const w = wordIntegrityRight(text, edge);
+  if (w === null) return NO_SNAP;
+  if (w > edge) return Math.min(hiBound, w); // 外扩：右缘右移，窗口变宽
+  // 内缩：w < edge，右缘左移越过整词落词头。落点须 ≥ hitEnd（窗口仍含命中区间）。
+  return Math.max(w, hitEnd);
 }

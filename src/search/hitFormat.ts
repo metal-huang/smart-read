@@ -100,16 +100,17 @@ function collectSpans(lower: string, terms: readonly string[], text: CpText): Ar
 }
 
 /**
- * 命中行取窗（2026-10-10 v2.0 终态）。定位在行的小写形上找（同日对抗审查 P1）：命中判定
+ * 命中行取窗（2026-10-10 v2.0 终态；2026-10-11 v2.1 切口规则统一改判）。定位在行的小写形上找（同日对抗审查 P1）：命中判定
  * 大小写不敏感（tokenizer 对索引与查询两侧都 lowercase），定位必须同敏感度——否则行内
  * Install/INSTALL 这类真实出现形式会让聚焦失效，恰是本特性要消灭的场景。terms 恒为小写。
  * 算法：收齐所有查询词的所有出现位置 → 间隔 ≤ FOCUS_GAP 合并成组（组带命中次数）→
  * 单组以组中点居中取窗；多组首尾必保、中间均匀采样（配额定 K + 等分采样），被丢区间印
  * `…[+N matches]…`（N=被丢命中次数、按实长吃预算；被丢跨度 ≤16 直连不标）；片段两缘一律
- * 三档吸附（句子边界→子句标点→词首，行首/行尾无截断不吸附）。v2.1：单组三档全落空、
- * 切点落拉丁词内部时词完整性外扩/内缩保词（EXPAND_SLACK=64，多片段不做，见 hitSnap/hitWindow）。
+ * 走统一切口流程（v2.1 改判：不再豁免多组）——三档吸附先向外（半径 ≤EXPAND_SLACK/侧）
+ * 后向内（不设半径），三档全落空且切点落拉丁词内部时词完整性外扩/内缩保词（左右对称）。
  * 词在小写形里也找不到、或首组命中跨度连省略号都放不下（超巨词）⇒ 退回旧行为（行首截）。
- * 命中行恒 ≤ lineChars+2×EXPAND_SLACK 码位（v2.1 单组外扩改口；v2.0 为 lineChars+2；多片段仍 ≤ lineChars）。
+ * 命中行恒 ≤ lineChars+2×EXPAND_SLACK 码位（v2.1 软起点：外扩可越过 lineChars，
+ * 多组扩后总账 ≤330 直接交付、超 330 才进让位链）。
  */
 function hitLineText(s: FormatState, n: number): string {
   const raw = sliceLines(s.index.source, s.index.lineStarts, n, n);
