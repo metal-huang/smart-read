@@ -236,6 +236,24 @@ function linkFrags(kept: number[], wins: Array<[number, number]>): Frag[] {
   return frags;
 }
 
+/**
+ * 吸附后重叠片段再合并：相邻片段的窗不相连时 linkFrags 不合并，但 snapFragEdges 可让
+ * A 右缘右移、B 左缘左移相互越过（中间无被丢组时 resolveOmissionCollision 不设防），
+ * sectionsOf 假设片段不相交，重叠区会重复渲染——吸附后按同一「重叠连成一段」语义再收拢
+ * （对抗审查三轮 P1，与链式越组丢账同日修复）。
+ */
+function coalesceFrags(frags: Frag[]): Frag[] {
+  const out: Frag[] = [];
+  for (const f of frags) {
+    const last = out[out.length - 1];
+    if (last && f.l <= last.r) {
+      last.r = Math.max(last.r, f.r);
+      last.last = f.last;
+    } else out.push({ l: f.l, r: f.r, first: f.first, last: f.last });
+  }
+  return out;
+}
+
 /** 片段两缘走统一切口流程：三档先向外后向内，再落空词完整性 */
 function snapFragEdges(frags: Frag[], groups: HitGroup[], env: SnapEnv, text: CpText): void {
   for (const f of frags) {
@@ -295,8 +313,9 @@ interface FragmentsInput {
  */
 function fragmentsOf(input: FragmentsInput): { frags: Frag[]; extraKept: Set<number> } {
   const { groups, kept, wins, env, text } = input;
-  const frags = linkFrags(kept, wins);
-  snapFragEdges(frags, groups, env, text);
+  const linked = linkFrags(kept, wins);
+  snapFragEdges(linked, groups, env, text);
+  const frags = coalesceFrags(linked);
   const extraKept = resolveOmissionCollision(frags, groups, new Set(kept));
   if (extraKept.size === 0) return { frags, extraKept };
   // 态 2/3：把转展示的组并回片段，吃穿区间合并
@@ -373,15 +392,19 @@ export function multiSection(text: CpText, groups: HitGroup[], lineChars: number
   const softCap = lineChars + 2 * EXPAND_SLACK;
   const plan = planKept(groups, lineChars);
   for (;;) {
-    const kept = [0, ...plan.middles, ...(plan.tail ? [groups.length - 1] : [])];
-    const wins = groupWindows(groups, kept, plan.ctx, env);
-    const { frags, extraKept } = fragmentsOf({ groups, kept, wins, env, text });
-    // 外扩撞省略区间越过的组转展示：重算窗口与片段
-    const effKept = extraKept.size > 0 ? [...kept, ...extraKept].sort((x, y) => x - y) : kept;
-    const effWins = extraKept.size > 0 ? groupWindows(groups, effKept, plan.ctx, env) : wins;
-    const effFrags =
-      extraKept.size > 0 ? fragmentsOf({ groups, kept: effKept, wins: effWins, env, text }).frags : frags;
-    const secs = sectionsOf(groups, effFrags, env.len);
+    // 越组转展示迭代到不动点：每轮 extraKept 非空至少并回一个组，kept 有上界必终止；
+    // 终止轮 extraKept 为空 ⇒ 片段与被丢区间零重叠，sectionsOf 的记账才整段准确
+    // （旧实现只迭代一轮，第二轮的链式越组被丢弃，片段重叠重复渲染、N 记账失真——对抗审查三轮 P1）。
+    let kept = [0, ...plan.middles, ...(plan.tail ? [groups.length - 1] : [])];
+    let frags: Frag[] = [];
+    for (let round = 0; round <= groups.length; round++) {
+      const wins = groupWindows(groups, kept, plan.ctx, env);
+      const r = fragmentsOf({ groups, kept, wins, env, text });
+      frags = r.frags;
+      if (r.extraKept.size === 0) break;
+      kept = [...new Set([...kept, ...r.extraKept])].sort((x, y) => x - y);
+    }
+    const secs = sectionsOf(groups, frags, env.len);
     if (sectionsLen(secs) <= softCap) return sectionsText(text, secs);
     if (!shrinkPlan(plan)) return headTruncated(text, lineChars);
   }

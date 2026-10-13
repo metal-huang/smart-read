@@ -456,6 +456,52 @@ describe("命中行取窗 v2.1：多组片段缘切口流程（不再豁免多�
   });
 });
 
+describe("命中行取窗链式越组（对抗审查三轮 P1）", () => {
+  // 6 组构造：片段缘外扩先越过中间组（进 [+N] 计数标记），窗缘再次外扩与相邻片段
+  // 重叠——旧实现只迭代一轮，重叠区重复渲染（同一 token 出现两次）且 N 虚报信息缺口。
+  const toks = [
+    "tok2_0_zzzzzzzzzz",
+    "tok2_1_zzzzzzzzzz",
+    "tok2_2_zzzzzzzzzz",
+    "tok2_3_zzzzzzzzzz",
+    "tok2_4_zzzzzzzzzz",
+    "tok2_5_zzzzzzzzzz",
+  ];
+  const line = [
+    "q".repeat(12),
+    toks[0],
+    "。".repeat(85),
+    toks[1],
+    "。".repeat(85),
+    toks[2],
+    "。".repeat(37),
+    toks[3],
+    "。".repeat(53),
+    toks[4],
+    "。".repeat(37),
+    toks[5],
+    "。".repeat(85),
+    "s".repeat(70),
+  ].join("");
+  const payload = buildLine(line, toks);
+  const segs = payload.split(/…(?:\[\+\d+ matches\]…)?/).filter((s) => s.length > 0);
+
+  it("不动点：转展示后再越组仍转展示，命中词至多展示一次", () => {
+    for (const t of toks) {
+      const cnt = segs.reduce((n, s) => n + (s.split(t).length - 1), 0);
+      expect(cnt).toBeLessThanOrEqual(1); // 至多完整出现一次，不重复渲染
+    }
+    expect(Array.from(payload).length).toBeLessThanOrEqual(330);
+  });
+
+  it("记账：[+N matches] 的 ΣN 恒等于不可见命中数", () => {
+    const sumDrops = [...payload.matchAll(/\[\+(\d+) matches\]/g)].reduce((a, m) => a + Number(m[1]), 0);
+    const invisible = toks.filter((t) => !segs.some((s) => s.includes(t))).length;
+    expect(sumDrops).toBe(invisible);
+    expect(Array.from(payload).length).toBeLessThanOrEqual(330);
+  });
+});
+
 describe("命中行取窗 v2.0：首尾必保与均匀采样", () => {
   // 8 组 installation（间隔 25 > FOCUS_GAP）：totalSpans=96，配额公式下 K=4（首尾 + 2 个采样中间名额）
   const line = `${"x".repeat(25)}installation`.repeat(8);
