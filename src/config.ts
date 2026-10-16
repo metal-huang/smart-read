@@ -129,7 +129,12 @@ export const CONFIG = {
   searchTagsMax: 5,
   /** 大纲 tags（批 B 裁定 4）：单个词的码位上限，超出直接截断 */
   searchTagChars: 20,
-  /** 结构质量评分权重（M2，设计 §5.4A） */
+  /**
+   * 结构质量评分权重（M2，设计 §5.4A）。**当前为实验性特性（2026-10-16 裁定，默认关）**：
+   * 四项指标全部按字节口径校准，语言不变性验证（同内容中英直译对照）实证总分差 0.11–0.15、
+   * cohesion 分量差 2.7–3.3 倍——中英混排与纯中文文档被系统性压低。指标口径重校准完成前
+   * 仅作旁路观察，需在配置文件 `structureQuality.enabled: true` 显式开启。
+   */
   scoreWeights: { headingDensity: 0.35, cohesion: 0.35, dispersion: 0.2, paragraphLen: 0.1 },
   strategyHintThresholds: [0.3, 0.6],
   /** hybrid 融合中语义分占比（M4，设计 §5.4B） */

@@ -59,6 +59,8 @@ export class AccessPolicy {
     outlineFirstLineEnabled: boolean;
     outlineFirstLineChars: number;
     tagTokenizer: TagTokenizerChoice;
+    /** 实验性结构质量评分（默认关，2026-10-16 裁定；指标口径重校准完成前不作行为依据） */
+    structureQualityEnabled: boolean;
   };
   /** 便利字段形态提醒（2026-10-06 §三-7）：回退默认不再无声，服务入口启动时逐条 stderr 点名 */
   readonly warnings: string[] = [];
@@ -70,6 +72,7 @@ export class AccessPolicy {
       outlineFirstLineEnabled: CONFIG.outlineFirstLineEnabled,
       outlineFirstLineChars: CONFIG.outlineFirstLineChars,
       tagTokenizer: "icu",
+      structureQualityEnabled: false,
     };
     this.load();
   }
@@ -170,6 +173,23 @@ export class AccessPolicy {
       if (v === "icu" || v === "jieba" || v === "auto") this.convenience.tagTokenizer = v;
       else
         this.warnings.push(`tagTokenizer 必须是 "icu"/"jieba"/"auto"（收到 ${JSON.stringify(v)}），已回退默认（icu）`);
+    }
+    if ("structureQuality" in obj) {
+      const rec = obj.structureQuality;
+      if (typeof rec === "object" && rec !== null && !Array.isArray(rec)) {
+        if ("enabled" in rec) {
+          if (typeof (rec as Record<string, unknown>).enabled === "boolean")
+            this.convenience.structureQualityEnabled = (rec as Record<string, unknown>).enabled as boolean;
+          else
+            this.warnings.push(
+              `structureQuality.enabled 必须是 true/false（收到 ${JSON.stringify((rec as Record<string, unknown>).enabled)}），已回退默认（关）`,
+            );
+        }
+      } else {
+        this.warnings.push(
+          'structureQuality 必须写成对象形态 { "enabled": true }（收到非对象值会被忽略），已回退默认（关）',
+        );
+      }
     }
   }
 }

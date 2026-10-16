@@ -69,8 +69,8 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
       "presentation": { "form": "tree", "folded_below_level": null, "encoding": "markdown" },
       "outline": "# PRD：SmartRead MCP —— 面向 Agent 的结构感知渐进式文档阅读工具 {1-410 8 28200} [裁定, v1, 标题, 大纲, 行号]\n## 第一部分：背景与动机 {9-81 5 3200} [部分, 动机, 背景]\n### 1.1 要解决的问题 {11-22 0 366} [问题, 范式, 读取, 全文, 三种]"
     },
-    "structure_quality": { "score": 0.47, "strategy_hint": "Moderately structured; combine smart_read_section drill-down with smart_read_search",
-      "metrics": { "heading_density": 1.24, "avg_paragraph_bytes": 1734, "lexical_cohesion": 0.111, "top_term_dispersion": 0.53 } }
+    // structure_quality 默认不返回（实验性特性，2026-10-16）。开启方法见下方配置文件一节。
+    // 开启后形如：{ "score": 0.47, "strategy_hint": "...", "metrics": { "heading_density": 1.24, ... } }
   },
   "next_actions_hint": [
     "smart_read_section(section_line=1, depth=0, path=\"D:/repo/docs/prd.md\", doc_version=\"0cf1b7351f09\")",
@@ -168,7 +168,7 @@ The supplied coordinates (start line 4, expected end line 6) do not match this s
 - 目录一行一节：`title {start-end children_count size_bytes}`，可再跟 `[tags]`。`start/end` 是源文件真实行号，`children_count` 是直接子节数，`size_bytes` 是该节整棵子树的 UTF-8 字节数直印；tags 是正文超出标题的补充线索词。
 - `presentation.form`：`tree` = 未折叠、未瘦身的完整树呈现；`compact` = 导航成本过高时收掉正文首行追加；`flattened` = 有折叠或按段落组降级平铺。`folded_below_level` 给出折叠线，`children_count` 继续表达被折掉的直接子节数；用 `smart_read_section(section_line=..., depth=1)` 展开。
 - 首窗 notices 解释目录行格式；续读窗不重复。目录超过整次响应 40 KB 或 2000 物理行任一预算时，`truncated=true` 并回 `next_outline_from_line` 与 `remaining_entries`，把游标和戳原样回传续读。
-- `file_meta` 给路径、格式与文件字节数；`frontmatter` 单独给文档头字段与原文截断信息；`structure_quality` 给评分和阅读策略建议。无标题文档回 `structure_level: "paragraphs"`，以 `(Paragraph group N)` 作为伪目录标题，不把它冒充真实章节。
+- `file_meta` 给路径、格式与文件字节数；`frontmatter` 单独给文档头字段与原文截断信息。`structure_quality` 是**实验性特性，默认关闭**（2026-10-16）：需在配置文件里 `"structureQuality": { "enabled": true }` 显式开启，开启后给评分（`score`）、策略提示（`strategy_hint`）与四项文本指标。无标题文档回 `structure_level: "paragraphs"`，以 `(Paragraph group N)` 作为伪目录标题，不把它冒充真实章节。
 
 ### 3.3 `smart_read_section`
 
@@ -238,7 +238,7 @@ The supplied coordinates (start line 4, expected end line 6) do not match this s
 - 有文件但读不出来（JSON 语法错、字段类型错）= **拒绝一切读取并说明原因**：白名单是你显式划的边界，静默失效比报错危险。
 - 比对前先 `realpath` 解析，符号链接逃不出去；Windows 下大小写与正反斜杠已归一。
 - `allowedDirs` 里 `~` 可指主目录：`~/docs`、`~\docs`、`~` 本身都会展开；`~user`、`$HOME`、`%USERPROFILE%` 不展开也不报错（请写绝对路径）。展开只是写法便利、不圈禁在主目录内——`~/../etc` 与直接写绝对路径等价（配置文件本身就是信任根）。
-- 便利字段（`telemetry` / `outlineFirstLineEnabled` / `outlineFirstLineChars` / `tagTokenizer`）解读失败只回退默认，不牵连读取，但启动时会在 stderr 逐条点名是哪个字段写错了。`telemetry` 必须写成 `{ "enabled": true }` 这种对象形态，写成 `"telemetry": true` 会被忽略（会收到提醒）。
+- 便利字段（`telemetry` / `structureQuality` / `outlineFirstLineEnabled` / `outlineFirstLineChars` / `tagTokenizer`）解读失败只回退默认，不牵连读取，但启动时会在 stderr 逐条点名是哪个字段写错了。`telemetry`、`structureQuality` 必须写成 `{ "enabled": true }` 这种对象形态，写成 `"telemetry": true` 会被忽略（会收到提醒）。
 - `tagTokenizer`（大纲 tags 的切词策略，默认 `icu`）：`icu` 用 Node 内置的 `Intl.Segmenter`，零依赖零数据文件；`jieba` 会探测本机安装的 `@node-rs/jieba`（本工具不自带，需你在自己的项目里装），没装到则回退 `icu` 并在启动时点名；`auto` 有则用、无则静默回退 `icu`。
 - 遥测开了之后日志落在 **`~/.smartread/metrics/YYYYMMDD.jsonl`**（按日切分，只记元数据、永不记文档内容，写失败静默）。回读出周级轨迹报告：`npm run analyze:metrics [天数=7]`。
 
@@ -255,6 +255,10 @@ The supplied coordinates (start line 4, expected end line 6) do not match this s
 - 它对大目录的影响取决于**骨架可见层里有没有叶子**：追加与否只看该节是不是叶子（`children_count === 0`），与目录是否折叠无关——折叠成骨架的目录只要可见层有叶子就照样追加。语料 structured / wide 实测零影响只是巧合条件（可见两层恰好全是父节），不是机制保证；中小文档和降级散文会变（本仓 PRD 30 行 → 54 行）。
 - 为什么要留这么个东西：它是个**待验证的假设**——同一份文档带/不带每节开头那句话，哪种更容易让读的人选对该去的节。评测台会拿它当自变量。
 - 现在怎么打开：在 `~/.smartread/config.json` 里加 `"outlineFirstLineEnabled": true`（便利字段，写错了只回退默认、不影响读取）。截断长度用 `"outlineFirstLineChars": 60` 调（默认 40）。
+
+**开关：结构质量评分（实验性，默认关）**
+
+目录响应里的 `structure_quality` 字段（四项文本统计指标加权总分 + 采样建议）**默认不返回**。它当前是实验性旁路观察：语言不变性验证（同内容中英直译对照）实证四项指标对中文与中英混排文档被系统性压低，口径重校准完成前不作为任何行为依据（评分不再触发目录折叠，折叠只看目录规模）。需要观察时可显式开启：在 `~/.smartread/config.json` 里加 `"structureQuality": { "enabled": true }`（便利字段，写错只回退默认、不影响读取）。
 
 ---
 

@@ -297,20 +297,27 @@ afterAll(() => {
 });
 
 describe("AC-1 结构文档全流程", () => {
-  it("首次 outline 返回预算内首窗 + structure_quality，首窗远小于全文", async () => {
+  it("首次 outline 返回预算内首窗；structure_quality 实验特性默认关（2026-10-16），字段整体缺席", async () => {
     const { client } = await setup();
     const envelope = await outline(client, BIG_DOC);
     expect(envelope.structure_level).toBe("full");
     const payload = envelope.payload as OutlinePayload;
     expect(payload.structure.total_sections).toBeGreaterThan(20);
     expect(payload.structure.max_depth).toBe(3);
-    // E1 字节口径：评分端点按中文锚定语料（r≈2.16）标定，纯 ASCII 合成语料的段落长度分量系统性
-    // 下移（旧折算口径 0.6+ → 实测 0.56，落入"结构中等"档）——口径变更的真实语义后果，非回归
-    expect(payload.structure_quality!.score).toBeGreaterThanOrEqual(0.55);
+    expect("structure_quality" in payload).toBe(false); // 默认关：不算、不回带
     // E1 起全仓一把字节尺：结构部分远小于全文，两侧同尺子
     const responseCost = Buffer.byteLength(JSON.stringify(payload.structure), "utf8");
     expect(responseCost).toBeLessThan(payload.file_meta.size_bytes * 0.1);
     expect(envelope.size_bytes).toBeGreaterThan(0);
+  });
+
+  it("配置文件显式开启 structureQuality ⇒ structure_quality 回带评分与 hint（实验特性开态）", async () => {
+    const cfg = writeConfig("sq-on", JSON.stringify({ structureQuality: { enabled: true } }));
+    const { client } = await setup(new Runtime({ configPath: cfg }));
+    const payload = (await outline(client, BIG_DOC)).payload as OutlinePayload;
+    expect(payload.structure_quality).toBeDefined();
+    expect(payload.structure_quality!.score).toBeGreaterThanOrEqual(0.55); // E1 中文锚定语料标定后的既有基线（见 git blame）
+    expect(payload.structure_quality!.strategy_hint).toBeTruthy();
   });
 
   it("section depth=0 内容边界对齐标题层级（AC-1 第 2 项）", async () => {
@@ -519,32 +526,15 @@ describe("AC-1 附：大纲双闸与翻页（M2.5 B 组裁定 7/11 + 裁定 22�
     expect(beyond.notices?.join()).toContain("beyond the final outline entry");
   });
 
-  it("低分文档默认折叠：只呈现前 N 层、节点保留 section_id + children_count，depth=1 可展开", async () => {
+  it("低分不再触发折叠（2026-10-16 改判）：低分深树文档全树呈现，无折叠提示", async () => {
     const { client } = await setup();
     const opened = await outline(client, DEEP_RAMBLING);
     const st = structureOf(opened);
     const payload = opened.payload as OutlinePayload;
-    expect(payload.structure_quality!.score).toBeLessThan(CONFIG.strategyHintThresholds[0]);
-    expect(st.presentation.form).toBe("flattened");
-    expect(st.presentation.folded_below_level).toBe(CONFIG.outlineFoldKeepLevels);
-    expect(
-      opened.notices?.some(
-        (n) =>
-          n.includes("Presentation is flattened") &&
-          n.includes(`folded_below_level=${CONFIG.outlineFoldKeepLevels}`) &&
-          n.includes("children_count"),
-      ),
-    ).toBe(true);
-    expect(st.total_sections).toBeGreaterThan(outlineEntries(st).length); // 确实有内容被折叠掉
-    expect(outlineEntries(st).some((e) => e.level >= 3)).toBe(false); // 三级及更深不进序列
-    // 折叠不移除访问路径：带 children_count 的节点可直接下钻展开
-    const parent = outlineEntries(st).find((e) => e.children_count > 0)!;
-    const expanded = await section(client, DEEP_RAMBLING, parent, {
-      depth: 1,
-      doc_version: opened.doc_version!,
-    });
-    const children = (expanded.payload as { children: Array<{ section_id: string }> }).children;
-    expect(children.length).toBe(parent.children_count);
+    expect("structure_quality" in payload).toBe(false); // 默认关：分数既不算也不出网
+    expect(st.presentation.form).toBe("tree");
+    expect(st.presentation.folded_below_level).toBeNull();
+    expect(st.total_sections).toBe(outlineEntries(st).length); // 全树呈现，无折叠
   });
 });
 
@@ -913,13 +903,12 @@ describe("§6 结构保真端到端（D 组）", () => {
 });
 
 describe("§4.2 大目录先给骨架（2026-09-22 裁定）", () => {
-  it("90 节的三层目录：首窗全是前两层，且折叠是规模触发而非评分触发", async () => {
+  it("90 节的三层目录：首窗全是前两层，折叠是规模触发（评分触发面已退役，2026-10-16）", async () => {
     const { client } = await setup();
     const opened = await outline(client, SKELETON_DOC);
     const p = opened.payload as OutlinePayload;
     expect(p.structure.total_sections).toBe(90); // 折叠不改口全文结构
     expect(p.structure.max_depth).toBe(3);
-    expect(p.structure_quality!.score).toBeGreaterThanOrEqual(CONFIG.strategyHintThresholds[0]); // 评分够好，折叠只能来自规模
     expect(p.structure.presentation).toMatchObject({
       form: "flattened",
       folded_below_level: CONFIG.outlineFoldKeepLevels,

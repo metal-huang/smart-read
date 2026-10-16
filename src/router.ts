@@ -188,6 +188,7 @@ function buildParsedDoc(
   firstLineInToc: boolean,
   firstLineChars: number,
   tagTokenizer: Runtime["tagTokenizer"],
+  scoreEnabled: boolean,
 ): { doc: ParsedDoc; parseMs: number } {
   const t0 = performance.now();
   const empty = source.trim().length === 0;
@@ -195,7 +196,8 @@ function buildParsedDoc(
   const totalBytes = Buffer.byteLength(source, "utf8");
   const indexed = indexSections(parse);
   const structureLevel = empty ? "none" : indexed.structureLevel;
-  const score = empty ? undefined : scoreStructure(parse, totalBytes);
+  // 实验性结构质量评分（2026-10-16 默认关）：关时不计算也不进缓存——分数既不出网也不占字节账
+  const score = empty || !scoreEnabled ? undefined : scoreStructure(parse, totalBytes);
   const lineStarts = buildLineStarts(source);
   // 批 B：search 索引与大纲 tags 同源同建（裁定 4"一次建好两边用"），随解析产物进缓存。
   // tags 候选源是按词切的 wordTf（DESIGN 20261009 裁定 T1），建索引时多跑一遍词切
@@ -399,6 +401,7 @@ async function loadDocByPath(
       rt.policy.convenience.outlineFirstLineEnabled,
       rt.policy.convenience.outlineFirstLineChars,
       rt.tagTokenizer,
+      rt.policy.convenience.structureQualityEnabled,
     );
     parsed = built.doc;
     parseMs = built.parseMs;

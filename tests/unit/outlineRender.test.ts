@@ -68,18 +68,10 @@ describe("render：折叠是纯变换", () => {
     expect(rendered.entries.length).toBe(rendered.totalEntries);
   });
 
-  it("低分 → 只呈现前 N 层，父节点保留 children_count，form=flattened", () => {
+  it("低分不再触发折叠（2026-10-16 改判：评分降为实验性观察，折叠只看规模）", () => {
     const rendered = renderOutline(rootsOf(DEEP), POOR, Buffer.byteLength(DEEP, "utf8"), OFF);
-    expect(rendered.presentation).toEqual({
-      form: "flattened",
-      folded_below_level: CONFIG.outlineFoldKeepLevels,
-      encoding: "markdown",
-    });
-    expect(rendered.entries.map((e) => e.section_id)).toEqual(["s-a", "s-a--a1", "s-a--a2", "s-b"]);
-    expect(rendered.entries.length).toBeLessThan(rendered.totalEntries);
-    expect(rendered.entries[0].children_count).toBe(2); // A 的两个子节仍在计数里，只是不呈现
-    const a1 = rendered.entries.find((e) => e.section_id === "s-a--a1")!;
-    expect(a1.children_count).toBe(1); // 被折叠的子树靠 children_count + depth=1 下钻恢复
+    expect(rendered.presentation).toEqual({ form: "tree", folded_below_level: null, encoding: "markdown" });
+    expect(rendered.entries.length).toBe(rendered.totalEntries);
   });
 
   it("同输入两次渲染序列全等（无状态、不改文档）", () => {

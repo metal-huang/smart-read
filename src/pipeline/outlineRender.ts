@@ -55,15 +55,15 @@ function toEntry(node: IndexedNode, tags: readonly string[]): OutlineEntry {
 }
 
 /**
- * 折叠线：两个触发面——①评分落入稀疏档（裁定 3，结构不可信就别全铺开）；②目录大到翻不完
- * （2026-09-22 裁定"先给骨架"）。两者复用同一条线：骨架层数不该由缺陷种类决定。
+ * 折叠线：目录大到翻不完（2026-09-22 裁定"先给骨架"）。
+ * 2026-10-16 改判：评分触发的稀疏档折叠退役——结构质量评分降为实验性旁路观察（默认关），
+ * 语言不变性验证实证四指标对中文/混排文档系统性失准，文本统计量不再否决真实标题结构。
  * @returns 保留层数（嵌套深度，根为 1）；null = 不折叠
  */
-function foldLine(score: StructureScore | undefined, totalEntries: number, degraded: boolean): number | null {
+function foldLine(_score: StructureScore | undefined, totalEntries: number, degraded: boolean): number | null {
   if (degraded) return null; // 降级模式本就是平铺段落组，折无可折
-  const sparse = score !== undefined && score.score < CONFIG.strategyHintThresholds[0];
   const huge = totalEntries > CONFIG.outlineSkeletonEntryThreshold;
-  return sparse || huge ? CONFIG.outlineFoldKeepLevels : null;
+  return huge ? CONFIG.outlineFoldKeepLevels : null;
 }
 
 /** 文档序前序遍历的扁平序列；超过折叠线的子树整棵不呈现，由父节点 `children_count` 表意 */

@@ -120,7 +120,7 @@ describe("失效方向：安全项 fail-closed，便利项回退", () => {
     expect(p.checkPath("/anything.md")).toContain("cannot be interpreted");
   });
 
-  it("便利字段解读正确：telemetry / outlineFirstLineEnabled / outlineFirstLineChars / tagTokenizer", () => {
+  it("便利字段解读正确：telemetry / outlineFirstLineEnabled / outlineFirstLineChars / tagTokenizer / structureQuality", () => {
     const p = new AccessPolicy(
       CONF(
         "convenience",
@@ -129,6 +129,7 @@ describe("失效方向：安全项 fail-closed，便利项回退", () => {
           outlineFirstLineEnabled: true,
           outlineFirstLineChars: 60,
           tagTokenizer: "jieba",
+          structureQuality: { enabled: true },
         }),
       ),
     );
@@ -136,15 +137,17 @@ describe("失效方向：安全项 fail-closed，便利项回退", () => {
     expect(p.convenience.outlineFirstLineEnabled).toBe(true);
     expect(p.convenience.outlineFirstLineChars).toBe(60);
     expect(p.convenience.tagTokenizer).toBe("jieba");
+    expect(p.convenience.structureQualityEnabled).toBe(true);
     expect(p.warnings).toEqual([]); // 形态全对 ⇒ 无提醒
   });
 
-  it("便利字段缺失时保持 CONFIG 默认", () => {
+  it("便利字段缺失时保持 CONFIG 默认（structureQuality 实验特性默认关，2026-10-16）", () => {
     const p = new AccessPolicy(CONF("no-convenience", JSON.stringify({ allowedDirs: [ALLOWED] })));
     expect(p.convenience.telemetryEnabled).toBe(false);
     expect(p.convenience.outlineFirstLineEnabled).toBe(CONFIG.outlineFirstLineEnabled);
     expect(p.convenience.outlineFirstLineChars).toBe(CONFIG.outlineFirstLineChars);
     expect(p.convenience.tagTokenizer).toBe("icu");
+    expect(p.convenience.structureQualityEnabled).toBe(false);
     expect(p.warnings).toEqual([]); // 没写不是写错，不点名
   });
 
@@ -160,6 +163,8 @@ describe("失效方向：安全项 fail-closed，便利项回退", () => {
     ["outlineFirstLineChars 是 string", '{"outlineFirstLineChars": "60"}'],
     ["tagTokenizer 是 boolean", '{"tagTokenizer": true}'],
     ["tagTokenizer 是未知取值", '{"tagTokenizer": "viterbi"}'],
+    ["structureQuality 是 string", '{"structureQuality": "on"}'],
+    ["structureQuality.enabled 是 string", '{"structureQuality": {"enabled": "true"}}'],
   ])("便利字段类型错 ⇒ 回退默认且记提醒（不再全程无声，2026-10-06 §三-7）：%s", (_label, body) => {
     const p = new AccessPolicy(CONF(`bad-conv-${Math.random().toString(36).slice(2, 8)}`, body));
     expect(p.convenience.telemetryEnabled).toBe(false);
