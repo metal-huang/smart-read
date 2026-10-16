@@ -14,6 +14,8 @@ SmartRead MCP 是面向 Agent 的结构感知渐进式文档阅读 MCP Server。
 
    只暴露三个阅读工具：`smart_read_outline`、`smart_read_section`、`smart_read_search`。不得增删工具。不得改用单工具 + action 枚举路由（见 PRD §2.3 原则 1）。
 
+   **工具触发面与完整契约分层**（2026-10-14 裁定 33）：三份工具 description 以 WHEN / 优先于谁 / 何时不用为主，只保留最小下钻凭据，不退回完整 API 说明书。所有注入模型上下文的工具与参数 description、Server instructions、zod/protocolError 教学消息、运行时 hint/notices/error、结构原因与截断标记统一英文；代码注释、测试名、中文 stopwords、fixture 与文档正文不在英文化范围。参数级 description 承接填参契约，README §三承接完整工具契约，运行时 notices 只解释本次实际发生的呈现与降级，不建立会话状态。工具 description 继续受 1500 UTF-16 码元与 2048 UTF-8 字节双闸，instructions 受 2048 字符帽。方案见 [DESIGN 工具描述触发力改造](docs/design/20261010_DESIGN_工具描述触发力改造.md)，落地记见 [IMPL 裁定33](docs/tech/impl/20261014_IMPL_裁定33工具描述触发力改造.md)。
+
    **会话层整体退役，全面无状态化**（2026-10-02 裁定 31）。以下各项一并删除：
 
    - `session_id`：从入参、响应、遥测中删除。带旧参数调用走 zod strict -32602。
