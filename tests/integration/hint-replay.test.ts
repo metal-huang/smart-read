@@ -118,7 +118,7 @@ describe("hint 回放：outline 一族", () => {
       .structure;
     expect(structure.presentation.folded_below_level).not.toBeNull();
 
-    const hint = (first.next_actions_hint ?? []).find((h) => h.includes("深层") && h.includes("折叠"));
+    const hint = (first.next_actions_hint ?? []).find((h) => h.includes("deep subsections") && h.includes("folded"));
     expect(hint).toBeDefined();
     // 两条指示各带一次戳；证伪：摘掉 unfoldHint 里 outline_from_line 那半截的 stamp，本断言即红
     expect(hint!.match(/doc_version=/g)).toHaveLength(2);
@@ -167,7 +167,7 @@ describe("hint 回放：search 一族", () => {
     const sec = await replay(client, drill!);
     expect(sec.structure_level).toBe("full");
 
-    // searchHint 的 query 是占位符 '<关键词或问题>'——解析出 path、换真词回放
+    // searchHint 的 query 是占位符 '<关键词或问题>'（现印英文 '<keywords_or_question>'）——解析出 path、换真词回放
     const searchAgain = (rs.next_actions_hint ?? []).find((h) => h.startsWith("smart_read_search("));
     expect(searchAgain).toBeDefined();
     const rs2 = await replay(client, searchAgain!, { query: "填充文字" });

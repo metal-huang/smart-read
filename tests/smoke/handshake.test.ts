@@ -12,11 +12,125 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { fileURLToPath } from "node:url";
+import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { Envelope, ToolName } from "../../src/types.js";
 import { createSmartReadServer, SERVER_INFO } from "../../src/server.js";
 import { Runtime } from "../../src/runtime.js";
 import { outlineEntries } from "../../tools/csv.js";
 import { forwardSlash } from "../helpers/paths.js";
+
+const CJK_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const VERBATIM_FULL_TEXT_EXCEPTION =
+  /Only skip this if the task requires verbatim full-text reading \(full translation, proofreading, audit\) — read the file directly\./i;
+const TOOL_DESCRIPTION_CONTRACTS: Record<string, readonly RegExp[]> = {
+  smart_read_outline: [
+    /For ANY Markdown \(\.md\/\.markdown\) file, use this BEFORE the built-in file reader — including short files\./i,
+    /drill into only the sections you need via smart_read_section \(copy a line's heading or its start line\)/i,
+    /For locating content without reading, use smart_read_search directly\./i,
+    VERBATIM_FULL_TEXT_EXCEPTION,
+    /path anchors the document \(anchors carry no document identity\)/i,
+    /doc_version on continuation is the CAS stamp from the previous response \(verbatim; mismatch = call fails — re-fetch the outline/i,
+  ],
+  smart_read_section: [
+    /When you have an anchor from smart_read_outline or smart_read_search \(a heading text or a line number\)/i,
+    /use this to read just that section, not the whole file\./i,
+    VERBATIM_FULL_TEXT_EXCEPTION,
+    /path anchors the document \(anchors carry no document identity\)/i,
+    /doc_version is the CAS stamp from the previous response \(verbatim; mismatch = call fails — re-fetch the outline\)/i,
+    /Locate by heading \(verbatim from the outline line\) and\/or section_line \(the trailer's start number\)/i,
+  ],
+  smart_read_search: [
+    /To locate content within a single Markdown document without reading it whole, use this BEFORE reading sections or the full file\./i,
+    VERBATIM_FULL_TEXT_EXCEPTION,
+    /A hit line is itself a valid anchor: pass it as section_line to smart_read_section \(same path \+ this response's doc_version, verbatim; mismatch = that call fails — re-fetch the outline\)/i,
+    /Case-insensitive, fully offline, single-document scope \(cross-document search not in v1\)/i,
+    /path anchors the document \(re-anchors on every call\)/i,
+  ],
+};
+const PARAMETER_CONTRACTS: Record<string, Record<string, readonly RegExp[]>> = {
+  smart_read_outline: {
+    path: [
+      /exactly one existing match is read/i,
+      /multiple matches return candidates/i,
+      /zero matches report the roots/i,
+      /server cwd/i,
+      /reported in notices/i,
+    ],
+    outline_from_line: [
+      /one-based source line/i,
+      /outline continuation/i,
+      /structure\.truncated=true/i,
+      /structure\.next_outline_from_line/i,
+      /verbatim together with doc_version/i,
+    ],
+    doc_version: [/required with outline_from_line/i, /pass it verbatim/i, /mismatch invalidates the cursor/i],
+  },
+  smart_read_section: {
+    heading: [
+      /exact text wins before looser matching/i,
+      /shorter prefix may locate a truncated display title/i,
+      /trailer-stripped forms match, retry the same matching levels/i,
+      /ambiguous matches return candidates instead of guessing/i,
+      /outline titles truncate at 2000 codepoints/i,
+      /section title metadata at 200/i,
+      /heading and\/or section_line/i,
+      /heading locates and section_line cross-checks/i,
+    ],
+    section_line: [
+      /one-based source line/i,
+      /heading and\/or section_line/i,
+      /section start and serves as a cross-check/i,
+      /before the first heading select the preamble area/i,
+    ],
+    doc_version: [/passed back verbatim/i, /concurrency check, not a locator/i, /mismatch fails this call/i],
+    depth: [
+      /from 0 to 6/i,
+      /default is 0/i,
+      /0 returns only the section's direct content/i,
+      /1 includes one subsection level/i,
+      /higher values recurse further/i,
+      /omitted=true/i,
+    ],
+    content_offset: [
+      /truncated=true/i,
+      /next_content_offset verbatim/i,
+      /both content_offset and start_from_line/i,
+      /content_offset wins/i,
+    ],
+    start_from_line: [
+      /starts at that line's paragraph/i,
+      /earlier direct content is omitted and reported in notices/i,
+      /inside a subsection returns that subsection's anchor in notices/i,
+      /outside the section fails/i,
+      /content_offset takes precedence when both are provided/i,
+    ],
+    path: [
+      /one existing match is read/i,
+      /multiple matches return candidates/i,
+      /zero matches report the roots/i,
+      /server cwd/i,
+      /reported in notices/i,
+    ],
+  },
+  smart_read_search: {
+    query: [/from 1 to 1000 unicode codepoints/i, /case-insensitive/i, /empty result is not an error/i],
+    path: [
+      /one existing match is read/i,
+      /multiple matches return candidates/i,
+      /zero matches report the roots/i,
+      /server cwd/i,
+      /reported in notices/i,
+    ],
+    limit: [
+      /from 1 to 100/i,
+      /default is 100/i,
+      /larger values are capped at 100/i,
+      /total_hits reports all hits/i,
+      /shown_hits reports those returned/i,
+    ],
+    context: [/before and after each hit/i, /from 0 to 50/i, /default is 0/i, /larger values are capped at 50/i],
+  },
+};
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
 const STRUCTURED = `${FIXTURES}structured-3-levels.md`;
@@ -57,6 +171,30 @@ describe("S1 握手", () => {
     expect(info?.version).toBe(SERVER_INFO.version);
     expect(client.getServerCapabilities()?.tools).toBeDefined();
   });
+
+  it("InitializeResult 回带英文 instructions 的 outline-first 与工具分工契约，且不超过客户端截断帽", async () => {
+    const { client } = await setup();
+    // SDK 当前真实接口是 getInstructions()；它取的是 initialize 响应里的 instructions，不是本地常量。
+    const instructions = client.getInstructions();
+    expect(instructions).toBeTruthy();
+    expect(instructions!.trim().length).toBeGreaterThan(0);
+    expect(instructions).not.toMatch(CJK_PATTERN);
+    expect(instructions!.length).toBeLessThanOrEqual(2048);
+    // 只钉高辨识度契约句式，不复制附录 C 全文，避免测试成为第二份运行时文案真源。
+    expect(instructions).toContain("SmartRead is the preferred way to read Markdown documents.");
+    expect(instructions).toContain(
+      "For ANY .md/.markdown file, call smart_read_outline BEFORE the built-in file reader — including short files",
+    );
+    expect(instructions).toContain("Read the full file directly only when the task requires verbatim complete text");
+    expect(instructions).toContain("Otherwise outline first, then pay only for the sections you need");
+    for (const name of ["smart_read_outline", "smart_read_section", "smart_read_search"]) {
+      expect(instructions).toContain(`- ${name}:`);
+    }
+    expect(instructions).toContain("a {start-end children size} trailer and [tags]");
+    expect(instructions).toContain("doc_version is the CAS stamp from the previous response");
+    expect(instructions).toContain("Hit lines are valid anchors for smart_read_section drill-down.");
+    expect(instructions).toContain("Case-insensitive, fully offline, single-document scope.");
+  });
 });
 
 describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参数」口径；裁定 26 删 status）", () => {
@@ -94,13 +232,46 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     expect(propsOf("smart_read_search")).toEqual(["query", "path", "limit", "context"]);
   });
 
-  it("每个工具都有非空 description 供 Agent 选工具", async () => {
+  it("每个工具都有非空英文 description，且实质承载 WHEN、竞争指令与下钻契约", async () => {
     const { client } = await setup();
     const { tools } = await client.listTools();
+    const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool])) as Record<string, Tool>;
+    expect(Object.keys(byName).sort()).toEqual(Object.keys(TOOL_DESCRIPTION_CONTRACTS).sort());
+
     for (const tool of tools) {
       expect(tool.description).toBeTruthy();
       expect(tool.description!.length).toBeGreaterThan(30);
+      expect(tool.description).not.toMatch(CJK_PATTERN);
+      // 关键句式而非整段快照：防短英文替换或删契约后假绿，又不维护第二份完整描述。
+      for (const pattern of TOOL_DESCRIPTION_CONTRACTS[tool.name]) {
+        expect(tool.description, `${tool.name} 未承接 ${String(pattern)}`).toMatch(pattern);
+      }
     }
+  });
+
+  it("14 处参数 description 非空、无 CJK，并实质承载 A.4 填参契约", async () => {
+    const { client } = await setup();
+    const { tools } = await client.listTools();
+    const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool])) as Record<string, Tool>;
+    expect(Object.keys(byName).sort()).toEqual(Object.keys(PARAMETER_CONTRACTS).sort());
+
+    let checked = 0;
+    for (const [toolName, parameters] of Object.entries(PARAMETER_CONTRACTS)) {
+      const properties = byName[toolName].inputSchema.properties as Record<string, { description?: string }>;
+      // 这份契约表既逐键驱动断言，也钉住参数个数与参数名，避免空转或漏测。
+      expect(Object.keys(properties).sort()).toEqual(Object.keys(parameters).sort());
+      for (const [parameter, contract] of Object.entries(parameters)) {
+        const description = properties[parameter]?.description;
+        expect(description, `${toolName}.${parameter} 缺少 description`).toBeTruthy();
+        expect(description!.trim().length, `${toolName}.${parameter} description 不得为空白`).toBeGreaterThan(0);
+        expect(description, `${toolName}.${parameter} 混入 CJK`).not.toMatch(CJK_PATTERN);
+        for (const pattern of contract) {
+          expect(description, `${toolName}.${parameter} 未承接 ${String(pattern)}`).toMatch(pattern);
+        }
+        checked++;
+      }
+    }
+    expect(checked).toBe(14);
   });
 
   it("工具级 description 双闸：≤ 1500 码元 且 ≤ 2048 UTF-8 字节（2026-10-07 拍板）：客户端存在 2048 静默截断帽，预算 1500 留缓冲——涨破须先瘦身或裁定", async () => {
@@ -176,7 +347,7 @@ describe("S4 用法错误 → -32602（各工具按动作必填）", () => {
       -32602,
     );
     expect(noStamp.message).toContain("doc_version");
-    expect(noStamp.message).toContain("版本戳");
+    expect(noStamp.message).toContain("CAS version stamp");
     // 把手 + 版本戳齐全的两种单把手调用都不该再被拒
     const ov = await outline(client);
     await expect(
@@ -239,13 +410,15 @@ describe("S4 用法错误 → -32602（各工具按动作必填）", () => {
         .callTool({ name: "smart_read_outline", arguments: args as never })
         .catch((e: unknown) => e);
       expect((err as { code?: number }).code).toBe(-32602);
-      expect((err as Error).message).toContain("arguments 必须是对象");
+      expect((err as Error).message).toContain("arguments must be an object");
       // H 条同治：「MCP error <code>: 」前缀只在客户端出现一次，不再叠双
       expect((err as Error).message.match(/MCP error/g)).toHaveLength(1);
     }
   });
+});
 
-  it("热态：进程已读过 A、B 两份文档后，三工具缺 path 照样全拒，错误体不泄漏任何文档内容（裁定 28 复核 E 条，2026-10-02）", async () => {
+describe("S4 用法错误：热态缺 path 不泄漏已读内容（裁定 28 复核 E 条）", () => {
+  it("进程已读过 A、B 两份文档后，三工具缺 path 照样全拒", async () => {
     // 防什么：上面几条钉子全是冷启动前提（每次 setup() 起全新 server）。若将来有人在 handler 层
     // 给「缺 path」加回兜底（比如"读最近读过的文档"），schema 层的精确 toEqual 钉子可能察觉不到
     // 行为已变——本条在进程热态下断言行为层：照拒（-32602）、消息点名 path、且错误体里

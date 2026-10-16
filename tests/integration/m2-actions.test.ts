@@ -516,7 +516,7 @@ describe("AC-1 附：大纲双闸与翻页（M2.5 B 组裁定 7/11 + 裁定 22�
     expect(outlineEntries(st)).toHaveLength(0);
     expect(st.truncated).toBe(false);
     expect(st.next_outline_from_line).toBeNull();
-    expect(beyond.notices?.join()).toContain("越过目录最后一条");
+    expect(beyond.notices?.join()).toContain("beyond the final outline entry");
   });
 
   it("低分文档默认折叠：只呈现前 N 层、节点保留 section_id + children_count，depth=1 可展开", async () => {
@@ -527,6 +527,14 @@ describe("AC-1 附：大纲双闸与翻页（M2.5 B 组裁定 7/11 + 裁定 22�
     expect(payload.structure_quality!.score).toBeLessThan(CONFIG.strategyHintThresholds[0]);
     expect(st.presentation.form).toBe("flattened");
     expect(st.presentation.folded_below_level).toBe(CONFIG.outlineFoldKeepLevels);
+    expect(
+      opened.notices?.some(
+        (n) =>
+          n.includes("Presentation is flattened") &&
+          n.includes(`folded_below_level=${CONFIG.outlineFoldKeepLevels}`) &&
+          n.includes("children_count"),
+      ),
+    ).toBe(true);
     expect(st.total_sections).toBeGreaterThan(outlineEntries(st).length); // 确实有内容被折叠掉
     expect(outlineEntries(st).some((e) => e.level >= 3)).toBe(false); // 三级及更深不进序列
     // 折叠不移除访问路径：带 children_count 的节点可直接下钻展开
@@ -618,7 +626,7 @@ describe("AC-2 版本戳与缓存失效（2026-10-02 裁定 31：会话层退役
       doc_version: after.docVersion,
     });
     expect((miss.payload as { requested: string }).requested).toBe("查无此节");
-    expect(miss.error).toContain("可抄的坐标");
+    expect(miss.error).toContain("Copyable coordinates");
     // 带**新**戳的 section 可用
     const appended = byTitle(after.entries, "追加章节");
     const rs = await section(client, BIG_DOC, appended, { doc_version: after.docVersion });
@@ -630,9 +638,9 @@ describe("AC-2 版本戳与缓存失效（2026-10-02 裁定 31：会话层退役
     });
     expect(stale.payload).toBeNull();
     // 措辞仍不归因（只说戳对不上，不点名是哪枚戳），且不许下"文件版本没变"的断言
-    expect(stale.error).toContain("版本戳与当前版本不符");
-    expect(stale.error).toContain("不排除戳来自别份文档");
-    expect(stale.error).not.toContain("文件版本没变");
+    expect(stale.error).toContain("doc_version does not match the current version");
+    expect(stale.error).toContain("may belong to another document");
+    expect(stale.error).not.toContain("file version is unchanged");
     // 文档已解析在手 ⇒ 档位照实为 full（裁定 32 §3.1）
     expect(stale.structure_level).toBe("full");
     // 仍告诉它怎么重取整份目录拿新戳
@@ -683,7 +691,7 @@ describe("AC-3 降级路径（M2 已覆盖部分）", () => {
     const { client } = await setup();
     const opened = await outline(client, `${FIXTURES}no-heading-prose.md`);
     expect(opened.structure_level).toBe("paragraphs");
-    expect(opened.structure_level_reason).toContain("段落分组");
+    expect(opened.structure_level_reason).toContain("grouped by paragraphs");
     expect((opened.payload as OutlinePayload).doc_meta!.title).toBeTruthy();
     // 降级列表同样是 flattened，走同一套 outline_from_line 翻页（§5.2-5）
     expect(structureOf(opened).presentation.form).toBe("flattened");
@@ -765,7 +773,7 @@ describe("AC-3 降级路径（M2 已覆盖部分）", () => {
       doc_version: opened.doc_version!,
     });
     expect(rs.structure_level).toBe("full");
-    expect(rs.error).toContain("不落在");
+    expect(rs.error).toContain("outside every section range");
     // 2026-10-09 台账 P2尾巴③：失败文案里的文档路径过 displayPath（win32 正斜杠、POSIX 原样）
     expectDisplayPath(rs.error!, `${FIXTURES}structured-3-levels.md`);
     // 失败也必须给出口：叫 Agent 回去取目录，而不是抛个错就完事
@@ -779,7 +787,7 @@ describe("失败文案的路径印刷（2026-10-09 台账 P2尾巴③）：错�
     const ghost = `${TMP}no-such-file.md`;
     const e = await outline(client, ghost);
     expect(e.structure_level).toBe("none");
-    expect(e.error).toContain("文件不存在或不可访问");
+    expect(e.error).toContain("File not found or inaccessible");
     expectDisplayPath(e.error!, ghost);
   });
 
@@ -789,7 +797,7 @@ describe("失败文案的路径印刷（2026-10-09 台账 P2尾巴③）：错�
     mkdirSync(dirAsMd, { recursive: true }); // stat 能过、readFile 抛 EISDIR——走「文件读取失败」支
     const e = await outline(client, dirAsMd);
     expect(e.structure_level).toBe("none");
-    expect(e.error).toContain("文件读取失败");
+    expect(e.error).toContain("Failed to read file");
     expectDisplayPath(e.error!, dirAsMd);
   });
 
@@ -799,7 +807,7 @@ describe("失败文案的路径印刷（2026-10-09 台账 P2尾巴③）：错�
     const opened = await outline(client, empty);
     expect(opened.structure_level).toBe("none"); // 前提：空文件无可读结构
     const rs = await section(client, empty, 1, { doc_version: opened.doc_version! });
-    expect(rs.error).toContain("没有任何可定位的章节");
+    expect(rs.error).toContain("no locatable sections");
     expectDisplayPath(rs.error!, empty);
   });
 });
@@ -893,13 +901,13 @@ describe("§6 结构保真端到端（D 组）", () => {
     const opened = await outline(client, PROSE_DOC);
     const payload = opened.payload as OutlinePayload;
     expect(payload.doc_meta?.title).toBe("prose-long.md");
-    expect(payload.doc_meta?.title).not.toContain("段落组");
+    expect(payload.doc_meta?.title).not.toContain("Paragraph group");
     // 失败信封照常工作（裁定 31 起不再回带会话内文档清单，只回 requested 与可抄坐标）
     const missed = await section(client, PROSE_DOC, 999_999, {
       doc_version: opened.doc_version!,
     });
     expect(missed.structure_level).toBe("paragraphs"); // 降级文档查无 ⇒ 档位是 paragraphs（真实值），不是 none
-    expect(missed.error).toContain("不落在");
+    expect(missed.error).toContain("outside every section range");
     expectDisplayPath(missed.error!, PROSE_DOC); // 台账 P2尾巴③：失败文案路径过 displayPath
   });
 });
@@ -963,9 +971,9 @@ describe("§3.1.5 跨工具文档解析规则（裁定 10；2026-09-28 裁定 28
     // （服务端分不出"文件改了"与"戳来自别份文档"，两种可能都摆上、不点名戳值）
     const cross = await section(client, DUP_B, lineA, { doc_version: a.doc_version! });
     expect(cross.payload).toBeNull();
-    expect(cross.error).toContain("版本戳与当前版本不符");
-    expect(cross.error).toContain("不排除戳来自别份文档");
-    expect(cross.error).not.toContain("文件版本没变");
+    expect(cross.error).toContain("doc_version does not match the current version");
+    expect(cross.error).toContain("may belong to another document");
+    expect(cross.error).not.toContain("file version is unchanged");
     // 读的是 B（path 说了算）⇒ 档位是 B 的真实档位 full，不是 none（裁定 32 §3.1）
     expect(cross.structure_level).toBe("full");
   });
@@ -975,7 +983,7 @@ describe("§3.1.5 跨工具文档解析规则（裁定 10；2026-09-28 裁定 28
     const b = await outline(client, DUP_B, {});
     const rs = await section(client, DUP_B, 999_999, { doc_version: b.doc_version! });
     expect(rs.structure_level).toBe("full");
-    expect(rs.error).toContain("不落在");
+    expect(rs.error).toContain("outside every section range");
     expectDisplayPath(rs.error!, DUP_B); // 台账 P2尾巴③：失败文案路径过 displayPath
     const payload = rs.payload as { requested: string };
     expect(payload.requested).toBe("999999");
@@ -1023,7 +1031,7 @@ describe("§7.3 G 组安全边界（M2 之前任意文件皆可读）", () => {
     );
     const denied = await outline(strict.client, OVERSIZE_DOC);
     expect(denied.structure_level).toBe("none");
-    expect(denied.error).toContain("超过上限 1024 字节");
+    expect(denied.error).toContain("exceeds the 1024-byte limit");
     // 2026-10-09 台账 P2尾巴③：被拒文件与配置文件两处的路径都过 displayPath（win32 不裸印反斜杠）
     expectDisplayPath(denied.error!, OVERSIZE_DOC);
     expectDisplayPath(denied.error!, join(TMP, "cap-1k.json"));
@@ -1042,7 +1050,7 @@ describe("§7.3 G 组安全边界（M2 之前任意文件皆可读）", () => {
     expect((await outline(w.client, inside)).structure_level).toBe("full");
     const denied = await outline(w.client, outside);
     expect(denied.structure_level).toBe("none");
-    expect(denied.error).toContain("越出白名单");
+    expect(denied.error).toContain("outside the allowlist");
     // G4 裁定：本地进程不脱敏路径，绝对路径是有用的排障信息；
     // 2026-10-09 台账 P2尾巴③：但印刷一律过 displayPath（win32 转正斜杠，不脱敏不等于裸印反斜杠）
     expectDisplayPath(denied.error!, outside);
@@ -1117,6 +1125,7 @@ describe("§7.3 G 组安全边界（M2 之前任意文件皆可读）", () => {
     const st = structureOf(e);
     expect(st.presentation.form).toBe("compact"); // 修复前是 tree（红）
     expect(st.outline.includes("\n- ")).toBe(false); // compact 档把那句正文首行整句收掉
+    expect(e.notices?.some((n) => n.includes("Presentation is compact"))).toBe(true);
     // 同一文档换个配置走默认 40：满配成本低估消失，停在 tree 档且追加行在——证明驱动因素是配置值本身
     const narrow = await setup(
       new Runtime({ configPath: writeConfig("first-line-40", JSON.stringify({ outlineFirstLineEnabled: true })) }),
@@ -1125,6 +1134,7 @@ describe("§7.3 G 组安全边界（M2 之前任意文件皆可读）", () => {
     const st2 = structureOf(e2);
     expect(st2.presentation.form).toBe("tree");
     expect(st2.outline.includes("\n- ")).toBe(true);
+    expect(e2.notices?.some((n) => n.includes("Presentation is")) ?? false).toBe(false);
   });
 
   it("BOM 不污染标题保真与行号（D 组保真的连带面）", async () => {

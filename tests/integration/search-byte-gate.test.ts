@@ -64,13 +64,13 @@ describe("search 截断提示的闸型分叉（2026-10-10 对抗审查黄项）"
     expect(p.total_hits).toBe(2);
     expect(p.shown_hits).toBe(1);
     expect(p.truncated).toBe(true);
-    // context 裁减 notice 也含「40 KB」字样，用「只装下前」锁定字节闸分叉文案
-    const notice = (envelope.notices ?? []).find((n) => n.includes("只装下前"));
+    // context 裁减 notice 也含「40 KB」字样，用「只装下前」（现印英文 fit only the first）锁定字节闸分叉文案
+    const notice = (envelope.notices ?? []).find((n) => n.includes("fit only the first"));
     expect(notice).toBeDefined();
-    expect(notice).toContain("命中 2 条");
-    expect(notice).toContain("只装下前 1 条");
+    expect(notice).toContain("Found 2 hits");
+    expect(notice).toContain("fit only the first 1");
     expect(notice).toContain("smart_read_section");
     // 调 limit 无效（条数闸没被触碰），文案不得误导
-    expect(notice!.includes("调高 limit")).toBe(false);
+    expect(notice!.includes("Raise limit")).toBe(false);
   });
 });

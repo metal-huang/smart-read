@@ -37,6 +37,12 @@ const FM_ONLY_DOC = `${TMP}frontmatter-only.md`;
 const OUTLINE_BIG = `${TMP}outline-big.md`;
 /** 短直接内容 + 巨子树：P1-1 hint 发射口径（直接内容 vs 子树）的载体 */
 const CONTAINER_DOC = `${TMP}container-giant-child.md`;
+/** 目录/search 锚点长标题的条件性截断说明载体 */
+const LONG_ANCHOR_DOC = `${TMP}long-anchor.md`;
+const writeLongAnchorDoc = (): void => {
+  const title = `超长锚点标题${"锚".repeat(CONFIG.outlineLineMaxChars)}`;
+  writeFileSync(LONG_ANCHOR_DOC, [`## ${title}`, "", "独有锚点词在正文里。", ""].join("\n"), "utf8");
+};
 
 /** 超 200 字符的长行（200 码位截断的用例载体）："令牌桶" + 240 字填充 = 243 码位 */
 const LONG_LINE = `令牌桶${"填充文字".repeat(60)}`;
@@ -90,6 +96,38 @@ const byTitle = (entries: readonly OutlineEntry[], needle: string): OutlineEntry
   if (!hit) throw new Error(`目录里没有含「${needle}」的标题行`);
   return hit;
 };
+
+describe("smart_read_search 条件性标题截断说明", () => {
+  it("目录/search 锚点标题超 2000 码位时分别给出截断说明，短标题均不多发", async () => {
+    const { client } = await setup();
+    const longOutline = await outline(client, LONG_ANCHOR_DOC);
+    expect(
+      outlineEntries((longOutline.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure)[0].title,
+    ).toContain(`...(over ${CONFIG.outlineLineMaxChars} code points; truncated)`);
+    expect(
+      longOutline.notices?.some(
+        (n) => n.includes("outline title was truncated") && n.includes(`${CONFIG.outlineLineMaxChars} code points`),
+      ),
+    ).toBe(true);
+
+    const longSearch = await search(client, "独有锚点词", { path: LONG_ANCHOR_DOC });
+    expect(searchPayload(longSearch).results).toContain(
+      `...(over ${CONFIG.outlineLineMaxChars} code points; truncated)`,
+    );
+    expect(
+      longSearch.notices?.some(
+        (n) =>
+          n.includes("search section anchor title was truncated") &&
+          n.includes(`${CONFIG.outlineLineMaxChars} code points`),
+      ),
+    ).toBe(true);
+
+    const shortOutline = await outline(client, SEARCH_DOC);
+    expect(shortOutline.notices?.some((n) => n.includes("title was truncated")) ?? false).toBe(false);
+    const shortSearch = await search(client, "install", { path: SEARCH_DOC });
+    expect(shortSearch.notices?.some((n) => n.includes("title was truncated")) ?? false).toBe(false);
+  });
+});
 
 beforeAll(() => {
   mkdirSync(TMP, { recursive: true });
@@ -181,6 +219,7 @@ beforeAll(() => {
     ].join("\n"),
     "utf8",
   );
+  writeLongAnchorDoc();
 });
 
 afterAll(() => {
@@ -191,7 +230,9 @@ describe("smart_read_search 端到端（AC-4）", () => {
   it("中英关键词均能命中，一行一条 `行号 方式: 原文`，默认不带前后文", async () => {
     const { client } = await setup();
     // 英文关键词：命中行 5/6（同一节，锚点只在节变化处印一次）
-    const en = searchPayload(await search(client, "install", { path: SEARCH_DOC }));
+    const enEnvelope = await search(client, "install", { path: SEARCH_DOC });
+    const en = searchPayload(enEnvelope);
+    expect(enEnvelope.notices?.some((n) => n.includes("Search method:")) ?? false).toBe(false);
     expect(en.total_hits).toBe(2);
     expect(en.shown_hits).toBe(2);
     expect(en.truncated).toBe(false);
@@ -204,13 +245,21 @@ describe("smart_read_search 端到端（AC-4）", () => {
     expect(enLines.some((l) => CONTEXT_ROW.test(l))).toBe(false);
 
     // 中文关键词：跨两节各一命中，锚点在节变化处各印一行（run-length 分组）
-    const zh = searchPayload(await search(client, "令牌桶", { path: SEARCH_DOC }));
+    const zhEnvelope = await search(client, "令牌桶", { path: SEARCH_DOC });
+    const zh = searchPayload(zhEnvelope);
     expect(zh.total_hits).toBe(2);
     expect(hitRows(zh.results).map((m) => Number(m[1]))).toEqual([11, 15]);
     const anchors = zh.results.split("\n").filter((l) => ANCHOR_ROW.test(l));
     expect(anchors).toHaveLength(2);
     expect(anchors[0]).toContain("## 配置");
     expect(anchors[1]).toContain("## 附录");
+    // 超长命中行出现聚焦省略标记时才解释呈现，普通短行不多发
+    expect(zh.results).toContain("…");
+    expect(zhEnvelope.notices?.some((n) => n.includes("Search line presentation"))).toBe(true);
+    const shortOnly = await search(client, "install", { path: SEARCH_DOC });
+    expect(searchPayload(shortOnly).results).not.toContain("…");
+    expect(shortOnly.notices?.some((n) => n.includes("Search line presentation")) ?? false).toBe(false);
+
     // 锚点与 section 把手同一形状：标题 + {起-止}，与大纲条目对得上
     const ov = await outline(client, SEARCH_DOC);
     const entries = outlineEntries((ov.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure);
@@ -238,9 +287,11 @@ describe("smart_read_search 端到端（AC-4）", () => {
     expect(lim.truncated).toBe(true);
     // 闸型分叉（2026-10-10 对抗审查黄项）：用户自设 limit 的条数闸，指引「调高 limit」才对症
     expect(limEnvelope.notices).toHaveLength(1);
-    expect(limEnvelope.notices![0]).toContain("命中 2 条");
-    expect(limEnvelope.notices![0]).toContain("按 limit=1 只显示前 1 条");
-    expect(limEnvelope.notices![0]).toContain("调高 limit");
+    expect(limEnvelope.notices?.some((n) => n.includes("Search line presentation")) ?? false).toBe(false);
+    const limitNotice = limEnvelope.notices!.find((n) => n.includes("Found 2 hits"))!;
+    expect(limitNotice).toContain("Found 2 hits");
+    expect(limitNotice).toContain("limit=1 returned only the first 1");
+    expect(limitNotice).toContain("Raise limit");
 
     const ctx = searchPayload(await search(client, "install", { path: SEARCH_DOC, context: 1 }));
     const ctxLines = ctx.results.split("\n");
@@ -259,24 +310,43 @@ describe("smart_read_search 端到端（AC-4）", () => {
     expect(p.shown_hits).toBe(100);
     expect(p.truncated).toBe(true);
     expect(envelope.notices).toHaveLength(1);
-    // 截断提示（2026-10-09 起中文带事实）：报命中总数与显示数的事实 + 对症指引，钉数字不钉整句
-    expect(envelope.notices![0]).toContain("命中 120 条");
-    expect(envelope.notices![0]).toContain("只显示前 100 条");
+    // 截断提示（2026-10-09 起带事实；现印英文）：报命中总数与显示数的事实 + 对症指引，钉数字不钉整句
+    expect(envelope.notices![0]).toContain("Found 120 hits");
+    expect(envelope.notices![0]).toContain("only the first 100 were returned");
     expect(envelope.notices![0]).toContain("limit");
     // limit 被钳满的场景：不再建议「调高 limit」（那要落空），只指收紧查询
-    expect(envelope.notices![0]).toContain("已到上限 100");
+    expect(envelope.notices![0]).toContain("maximum (100)");
     // 截断时给"换个更准的词"的指引；命中行号单调升（同节同分按行号排）
     expect(envelope.next_actions_hint).toContain(
-      `smart_read_search(query='<关键词或问题>', path=${JSON.stringify(forwardSlash(MANY_HITS_DOC))})`,
+      `smart_read_search(query='<keywords_or_question>', path=${JSON.stringify(forwardSlash(MANY_HITS_DOC))})`,
     );
     const lines = hitRows(p.results).map((m) => Number(m[1]));
     expect(lines).toEqual([...lines].sort((a, b) => a - b));
   });
 
+  it("多词查询含部分词命中时标 partial 并解释命中方式", async () => {
+    const { client } = await setup();
+    const envelope = await search(client, "install zebra", { path: SEARCH_DOC });
+    const p = searchPayload(envelope);
+    expect(hitRows(p.results).some((m) => m[2] === "partial")).toBe(true);
+    expect(envelope.notices?.some((n) => n.includes("Search method:"))).toBe(true);
+  });
+
   it("英文拼写变体经模糊层命中，整层标 fuzzy 不混合（CJK 词自裁定②起不扩展）", async () => {
     const { client } = await setup();
     // "instal" 与索引词 "install" 编辑距离 1；BM25 层全文档零命中才触发兜底
-    const p = searchPayload(await search(client, "instal", { path: SEARCH_DOC }));
+    const envelope = await search(client, "instal", { path: SEARCH_DOC });
+    const p = searchPayload(envelope);
+    expect(
+      envelope.notices?.some(
+        (n) =>
+          n.includes("Search method:") &&
+          n.includes("exact means the line contains every query term") &&
+          n.includes("partial means only some terms matched") &&
+          n.includes("fuzzy means an English spelling variant matched") &&
+          n.includes("CJK terms do not receive fuzzy expansion"),
+      ),
+    ).toBe(true);
     expect(p.total_hits).toBe(2);
     const rows = hitRows(p.results);
     expect(rows.length).toBe(p.shown_hits);
@@ -296,7 +366,7 @@ describe("smart_read_search 端到端（AC-4）", () => {
     expect(p.shown_hits).toBe(0);
     expect(p.truncated).toBe(false);
     expect(p.results).toBe("");
-    expect(envelope.notices?.some((n) => n.includes("没有命中"))).toBe(true);
+    expect(envelope.notices?.some((n) => n.includes("No hits"))).toBe(true);
     expect(envelope.next_actions_hint?.some((h) => h.startsWith("smart_read_outline("))).toBe(true);
   });
 
@@ -309,7 +379,9 @@ describe("smart_read_search 端到端（AC-4）", () => {
     expect(hitRows(p.results).map((m) => Number(m[1]))).toEqual([1, 5]);
     expect(p.results.split("\n").some((l) => ANCHOR_ROW.test(l))).toBe(false);
   });
+});
 
+describe("smart_read_search 定位与 tags（AC-4）", () => {
   it("大纲行尾注后追加 tags（top 5 / 每个 ≤20 字符）", async () => {
     const { client } = await setup();
     const ov = await outline(client, SEARCH_DOC);
@@ -341,6 +413,36 @@ describe("smart_read_search 端到端（AC-4）", () => {
 });
 
 describe("2026-09-26 五路对抗审查返修回归", () => {
+  async function assertPreambleDrilldown(client: Client, onlyPreamble: boolean): Promise<void> {
+    const path = onlyPreamble ? FM_ONLY_DOC : FM_DOC;
+    const query = onlyPreamble ? "独有词" : "甲乙丙";
+    const hitLine = onlyPreamble ? 2 : 3;
+    const envelope = await search(client, query, { path });
+    const p = searchPayload(envelope);
+    expect(p.total_hits).toBe(onlyPreamble ? 1 : 2);
+    if (!onlyPreamble) {
+      expect(p.results.split("\n")[0]).toBe("3 exact: zqxy: 甲乙丙");
+      expect(p.results).toContain("# 正文 {6-8}");
+    } else {
+      expect(envelope.next_actions_hint?.some((h) => h.startsWith("smart_read_outline("))).toBe(false);
+    }
+    expect(envelope.next_actions_hint).toContain(
+      `smart_read_section(section_line=${hitLine}, path=${JSON.stringify(forwardSlash(path))}, doc_version=${JSON.stringify(envelope.doc_version)})`,
+    );
+    const rs = await call(client, "smart_read_section", {
+      section_line: hitLine,
+      path,
+      doc_version: envelope.doc_version,
+    });
+    expect(rs.structure_level).toBe("full");
+    const rp = rs.payload as { content: string; section_id: string | null; line_range: [number, number] };
+    expect(rp.content).toContain(query);
+    if (!onlyPreamble) {
+      expect(rp.section_id).toBeNull();
+      expect(rp.line_range).toEqual([1, 5]);
+    }
+  }
+
   it("context 钳到 50：无上限时巨型 context 能把 40 KB 整响应闸击穿（三路审查独立命中）", async () => {
     const { client } = await setup();
     const envelope = await search(client, "钳制关键词", { path: CLAMP_DOC, context: 1000 });
@@ -366,55 +468,12 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
 
   it("散行区命中的 hint 直指首个命中并可下钻：section 直读该区域原文（2026-09-27 裁定①改写）", async () => {
     const { client } = await setup();
-    const envelope = await search(client, "甲乙丙", { path: FM_DOC });
-    const p = searchPayload(envelope);
-    expect(p.total_hits).toBe(2);
-    // frontmatter 行经 PREAMBLE 桶可搜（无锚点）；裁定①后 line 把手对散行区同样有效
-    expect(p.results.split("\n")[0]).toBe("3 exact: zqxy: 甲乙丙");
-    expect(p.results).toContain("# 正文 {6-8}");
-    expect(envelope.next_actions_hint).toContain(
-      `smart_read_section(section_line=3, path=${JSON.stringify(forwardSlash(FM_DOC))}, doc_version=${JSON.stringify(envelope.doc_version)})`,
-    );
-    const rs = await call(client, "smart_read_section", {
-      section_line: 3,
-      path: FM_DOC,
-      doc_version: envelope.doc_version,
-    });
-    expect(rs.structure_level).toBe("full");
-    const rp = rs.payload as { content: string; section_id: string | null; line_range: [number, number] };
-    expect(rp.content).toContain("甲乙丙");
-    expect(rp.section_id).toBeNull();
-    expect(rp.line_range).toEqual([1, 5]);
+    await assertPreambleDrilldown(client, false);
   });
 
   it("命中全在首标题前散行：hint 同样指 section 直读（裁定①拆掉了大纲入口岔路）", async () => {
     const { client } = await setup();
-    const envelope = await search(client, "独有词", { path: FM_ONLY_DOC });
-    expect(searchPayload(envelope).total_hits).toBe(1);
-    expect(envelope.next_actions_hint).toContain(
-      `smart_read_section(section_line=2, path=${JSON.stringify(forwardSlash(FM_ONLY_DOC))}, doc_version=${JSON.stringify(envelope.doc_version)})`,
-    );
-    expect(envelope.next_actions_hint?.some((h) => h.startsWith("smart_read_outline("))).toBe(false);
-    const rs = await call(client, "smart_read_section", {
-      section_line: 2,
-      path: FM_ONLY_DOC,
-      doc_version: envelope.doc_version,
-    });
-    expect((rs.payload as { content: string }).content).toContain("独有词");
-  });
-
-  it("空查询措辞分三套：零词与纯 CJK 查询都不谎称「拼写变体兜底已试过」", async () => {
-    const { client } = await setup();
-    const punct = await search(client, "！！！", { path: SEARCH_DOC });
-    expect(punct.notices?.some((n) => n.includes("查询里没有可检索的词"))).toBe(true);
-    expect(punct.notices?.some((n) => n.includes("拼写变体兜底"))).toBe(false);
-    // 裁定②：CJK 词不进 fuzzy——兜底没跑过就是没跑过，措辞不许说谎
-    const absent = await search(client, "铯", { path: SEARCH_DOC });
-    expect(absent.notices?.some((n) => n.includes("没有命中"))).toBe(true);
-    expect(absent.notices?.some((n) => n.includes("拼写变体兜底"))).toBe(false);
-    // ASCII 词的兜底真的跑过，才说"已试过"
-    const en = await search(client, "zebrq", { path: SEARCH_DOC });
-    expect(en.notices?.some((n) => n.includes("拼写变体兜底已自动试过"))).toBe(true);
+    await assertPreambleDrilldown(client, true);
   });
 
   it("query 超 1000 字符 → -32602 用法错误（query 逐字回带，不设限能顶穿 40 KB 承诺）", async () => {
@@ -458,6 +517,22 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
     const outlineRecords = records.filter((r) => r.tool === "smart_read_outline");
     expect(outlineRecords).toHaveLength(1);
     expect(outlineRecords[0].truncated).toBe(true); // 存量缺口：outline 此前从不传 truncated
+  });
+});
+
+describe("smart_read_search 空查询措辞（2026-09-27 裁定②）", () => {
+  it("零词与纯 CJK 查询都不谎称「已尝试拼写变体兜底」", async () => {
+    const { client } = await setup();
+    const punct = await search(client, "！！！", { path: SEARCH_DOC });
+    expect(punct.notices?.some((n) => n.includes("no searchable terms"))).toBe(true);
+    expect(punct.notices?.some((n) => n.includes("spelling variants"))).toBe(false);
+    // 裁定②：CJK 词不进 fuzzy——兜底没跑过就是没跑过，措辞不许说谎
+    const absent = await search(client, "铯", { path: SEARCH_DOC });
+    expect(absent.notices?.some((n) => n.includes("No hits"))).toBe(true);
+    expect(absent.notices?.some((n) => n.includes("spelling variants"))).toBe(false);
+    // ASCII 词的兜底真的跑过，才说"已试过"
+    const en = await search(client, "zebrq", { path: SEARCH_DOC });
+    expect(en.notices?.some((n) => n.includes("spelling variants were already tried"))).toBe(true);
   });
 });
 
@@ -556,7 +631,7 @@ describe("四路台账 P1 批（2026-10-06）：hint 直接内容口径 + 双重
     expect(ctxRows.length).toBeGreaterThan(0);
     expect(ctxRows.length).toBeLessThan(100);
     // notices 同时给人话：为什么被裁（预算闸）+ 怎么办（section 精读）
-    const notice = (env.notices ?? []).find((n) => n.includes("预算裁减"));
+    const notice = (env.notices ?? []).find((n) => n.includes("Context lines requested"));
     expect(notice).toBeDefined();
     expect(notice).toContain("smart_read_section");
   });
@@ -570,7 +645,7 @@ describe("四路台账 P1 批（2026-10-06）：hint 直接内容口径 + 双重
     const ctxRows = p.results.split("\n").filter((l) => CONTEXT_ROW.test(l));
     expect(p.context_delivered.lines).toBe(ctxRows.length);
     expect(ctxRows.length).toBeGreaterThan(0);
-    expect(env.notices?.some((n) => n.includes("预算裁减")) ?? false).toBe(false);
+    expect(env.notices?.some((n) => n.includes("Context lines requested")) ?? false).toBe(false);
     // 默认 context=0：requested/lines 皆 0、trimmed=false（字段不缺席）
     const bare = searchPayload(await search(client, "令牌桶", { path: SEARCH_DOC }));
     expect(bare.context_delivered).toEqual({ requested: 0, lines: 0, trimmed: false });

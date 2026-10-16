@@ -124,7 +124,7 @@ function withNotice(envelope: Envelope, notice: string | undefined): Envelope {
 
 /** 读取失败的共用文案（E2-② 2026-10-09 补指引）：两处调用点（stat 后读、缓存重读）同因同果 */
 const readFailureReason = (shown: string): string =>
-  `文件读取失败: ${shown}。可稍后原样重试；持续失败请检查文件权限或是否被其他进程占用`;
+  `Failed to read file: ${shown}. Retry unchanged later; if it keeps failing, check file permissions or whether another process is locking it`;
 
 /**
  * §3.1.5 规则 3（裁定 28 后只剩"坐标查无"一支；裁定 31 无状态化后不再回带文档清单）：给可抄的重试路径。
@@ -143,7 +143,7 @@ function unresolvedFailure(
     structureLevelReason?: string;
   } = {},
 ): Envelope {
-  const hintPath = opts.path ?? "<markdown 文件路径>";
+  const hintPath = opts.path ?? "<markdown_file_path>";
   const hints = [
     outlineHint(hintPath),
     tool === "smart_read_search" ? searchHint(hintPath) : sectionRetryHint(hintPath, opts.docVersion),
@@ -209,7 +209,7 @@ function buildParsedDoc(
     sizeBytes,
     title: deriveTitle(indexed.roots, absPath, structureLevel),
     structureLevel,
-    structureLevelReason: empty ? "空文件，无可读内容" : indexed.structureLevelReason,
+    structureLevelReason: empty ? "Empty file; no readable content" : indexed.structureLevelReason,
     source,
     totalBytes,
     roots: indexed.roots,
@@ -259,7 +259,7 @@ async function resolveInputPath(
 ): Promise<{ absPath: string; notice?: string; envelope?: never } | { envelope: Envelope; absPath?: never }> {
   const resolved = await anchor.resolvePath(rawPath);
   if (!resolved.ok) {
-    return { envelope: businessFailure(tool, resolved.reason, [outlineHint("<绝对路径>")], sink) };
+    return { envelope: businessFailure(tool, resolved.reason, [outlineHint("<absolute_path>")], sink) };
   }
   return { absPath: resolved.absPath, notice: resolved.notice };
 }
@@ -296,14 +296,17 @@ async function loadDocByPath(
   // G3 白名单先于任何磁盘动作：越界路径连"存在与否"都不去探测
   const denied = rt.policy.checkPath(absPath);
   if (denied) {
-    return { ok: false, envelope: businessFailure(tool, denied, [outlineHint("<markdown 文件路径>")], rt.metricsSink) };
+    return {
+      ok: false,
+      envelope: businessFailure(tool, denied, [outlineHint("<markdown_file_path>")], rt.metricsSink),
+    };
   }
   // G1 扩展名闸门同样在 stat 之前：非 Markdown 不必碰文件系统（.env / .py / .pdf 一律 Level 2）
   const byName = detect(absPath);
   if (!byName.ok) {
     return {
       ok: false,
-      envelope: businessFailure(tool, byName.reason, [outlineHint("<markdown 文件路径>")], rt.metricsSink),
+      envelope: businessFailure(tool, byName.reason, [outlineHint("<markdown_file_path>")], rt.metricsSink),
     };
   }
   let statResult;
@@ -315,7 +318,7 @@ async function loadDocByPath(
       ok: false,
       envelope: businessFailure(
         tool,
-        `文件不存在或不可访问: ${displayPath(absPath)}。请核对路径拼写（注意大小写与路径分隔符）；相对路径请改用绝对路径重试`,
+        `File not found or inaccessible: ${displayPath(absPath)}. Check path spelling, including case and separators; for a relative path, retry with an absolute path`,
         [outlineHint(absPath)],
         rt.metricsSink,
       ),
@@ -327,8 +330,8 @@ async function loadDocByPath(
       ok: false,
       envelope: businessFailure(
         tool,
-        `文件 ${statResult.size} 字节，超过上限 ${rt.policy.maxFileSizeBytes} 字节：${displayPath(absPath)}。已拒读（不载入内存）；请拆分成小文件，或在 ${displayPath(rt.policy.configPath)} 调大 maxFileSizeBytes`,
-        [outlineHint("<更小的 markdown 文件路径>")],
+        `File size ${statResult.size} bytes exceeds the ${rt.policy.maxFileSizeBytes}-byte limit: ${displayPath(absPath)}. Read was denied before loading it into memory; split the file, or raise maxFileSizeBytes in ${displayPath(rt.policy.configPath)}`,
+        [outlineHint("<smaller_markdown_file_path>")],
         rt.metricsSink,
       ),
     };
@@ -383,7 +386,7 @@ async function loadDocByPath(
     if (!sniffed.ok) {
       return {
         ok: false,
-        envelope: businessFailure(tool, sniffed.reason, [outlineHint("<markdown 文件路径>")], rt.metricsSink),
+        envelope: businessFailure(tool, sniffed.reason, [outlineHint("<markdown_file_path>")], rt.metricsSink),
       };
     }
     const built = buildParsedDoc(
@@ -443,7 +446,7 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
   if (args.outline_from_line !== undefined && args.doc_version !== docVersion) {
     return businessFailure(
       "smart_read_outline",
-      `目录续读游标作废：你带的版本戳与当前版本不符（文件在你取戳后很可能被改过，也不排除戳来自别份文档），跨页目录可能来自不同版本、拼起来就是撕裂的。已拒绝本页——从第一页重取目录（不带 outline_from_line）`,
+      `The outline continuation cursor is invalid because doc_version does not match the current version (the file may have changed after you obtained the stamp, or the stamp may belong to another document). Combining windows from different versions would tear the outline. This window was rejected — restart from the first window without outline_from_line`,
       [outlineHint(p.absPath)],
       rt.metricsSink,
       // 裁定 32 §3.1 第 3 项：文档已解析在手，档位是已知事实，照实填
@@ -454,6 +457,7 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
   // 管线顺序钉死：先按评分折叠出呈现序列（已随文档缓存），再在序列上截窗（裁定 11）
   const limits: OutlineLimits = { maxBytes: CONFIG.outlineWindowMaxBytes, maxLines: CONFIG.outlineWindowMaxLines };
   const firstLineChars = rt.policy.convenience.outlineFirstLineChars;
+  const isFirstWindow = args.outline_from_line === undefined;
   const build = (window: OutlineWindow, fromLine: number | undefined) =>
     outlineEnvelope({
       docVersion,
@@ -461,6 +465,7 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
       cacheHit,
       window,
       fromLine,
+      isFirstWindow,
       firstLineChars,
       parseMs,
     });
@@ -489,7 +494,7 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
     built = build({ ...window, entries: [] }, undefined);
     built.envelope.notices = [
       ...(built.envelope.notices ?? []),
-      "本次响应的固定开销已占满预算：只交付信封与元信息，目录文本从略",
+      "Fixed response overhead exhausted the budget: only the envelope and metadata are returned; outline text omitted",
     ];
   }
   recordEnvelopeMetric(built.input, built.envelope, rt.metricsSink);
@@ -503,6 +508,7 @@ interface OutlineResponseInput {
   cacheHit: boolean;
   window: OutlineWindow;
   fromLine?: number;
+  isFirstWindow: boolean;
   firstLineChars: number;
   parseMs?: number;
 }
@@ -513,6 +519,7 @@ function outlineEnvelope({
   cacheHit,
   window,
   fromLine,
+  isFirstWindow,
   firstLineChars,
   parseMs,
 }: OutlineResponseInput): { input: EnvelopeInput; envelope: Envelope } {
@@ -522,11 +529,11 @@ function outlineEnvelope({
   const totalBytes = p.totalBytes;
   const pagingNote = window.truncated
     ? // truncated ⇒ next_outline_from_line 必非 null（paginateOutline 的不变量），原 `?? 1` 是死分支
-      `本窗之后还差 ${window.remaining_entries} 条目录（呈现序列共 ${rendered.entries.length} 条、全文 ${totalSections} 节），续读用 ${outlineFromLineHint(
+      ` ${window.remaining_entries} outline entries remain after this window (${rendered.entries.length} in the presentation sequence; ${totalSections} sections in the document). Continue with ${outlineFromLineHint(
         p.absPath,
         window.next_outline_from_line!,
         docVersion,
-      )}。`
+      )}.`
     : "";
 
   const payload = {
@@ -556,8 +563,8 @@ function outlineEnvelope({
       ? { score: p.score.score, strategy_hint: p.score.strategy_hint, metrics: p.score.metrics }
       : undefined,
     reading_guide: degraded
-      ? `本文档未检测到标题结构，已按段落分组（${totalSections} 组）。建议使用 smart_read_section 逐 chunk 阅读，或使用 smart_read_search 定位内容。${pagingNote}`
-      : `本文档共 ${totalSections} 个章节、全文 ${Math.round(totalBytes / 1024)} KB。建议使用 smart_read_section + depth 参数渐进读取；若需定位特定内容，使用 smart_read_search。${pagingNote}`,
+      ? `No heading structure was detected; the document is grouped into ${totalSections} paragraph chunks. Read chunks progressively with smart_read_section, or locate content with smart_read_search.${pagingNote}`
+      : `This document has ${totalSections} sections and is ${Math.round(totalBytes / 1024)} KB. Read progressively with smart_read_section and depth; use smart_read_search to locate specific content.${pagingNote}`,
   };
 
   const hints: string[] = [];
@@ -574,9 +581,27 @@ function outlineEnvelope({
   );
 
   const notices: string[] = [];
+  if (isFirstWindow) {
+    notices.push(
+      "Outline format: each row is `title {start-end children_count size_bytes}`, optionally followed by `[tags]`; start/end are one-based source lines, and size_bytes is UTF-8 bytes",
+    );
+    if (window.entries.some((entry) => Array.from(entry.title).length > CONFIG.outlineLineMaxChars)) {
+      notices.push(
+        `At least one outline title was truncated to ${CONFIG.outlineLineMaxChars} code points with a visible suffix; the truncated title remains valid when copied back as heading`,
+      );
+    }
+  }
+  if (rendered.presentation.form !== "tree" || rendered.presentation.folded_below_level !== null) {
+    const folded = rendered.presentation.folded_below_level;
+    notices.push(
+      `Presentation is ${rendered.presentation.form}.${folded !== null ? ` folded_below_level=${folded}: deeper subsections are omitted; children_count reports direct children on the parent row` : ""}`,
+    );
+  }
   if (fromLine !== undefined && rendered.entries.length > 0 && window.entries.length === 0) {
     const lastLine = rendered.entries[rendered.entries.length - 1].line_range[0];
-    notices.push(`outline_from_line=${fromLine} 越过目录最后一条（起于第 ${lastLine} 行），本次无内容`);
+    notices.push(
+      `outline_from_line=${fromLine} is beyond the final outline entry (which starts at line ${lastLine}); no content returned`,
+    );
   }
   if (p.structureLevel === "none" && p.structureLevelReason) notices.push(p.structureLevelReason);
   const input: EnvelopeInput = {
@@ -707,7 +732,7 @@ const nodeHeading = (node: IndexedNode): string => nodeForms(node).stripped;
  */
 const echoTitle = (text: string): string => truncateHeading(text, CONFIG.sectionMetaTitleChars);
 
-const headingLabel = (node: IndexedNode): string => `《${echoTitle(nodeHeading(node))}》第 ${node.lineRange[0]} 行`;
+const headingLabel = (node: IndexedNode): string => `"${echoTitle(nodeHeading(node))}" at line ${node.lineRange[0]}`;
 
 /** 与给定行号最近的一节（区间外的垂直距离优先，等距取靠前的）——查无时要能给"可抄的坐标" */
 function nearestNode(nodes: IndexedNode[], line: number): IndexedNode | undefined {
@@ -725,7 +750,7 @@ const copyableRanges = (nodes: IndexedNode[], limit: number): string =>
     .sort((a, b) => a.lineRange[0] - b.lineRange[0])
     .slice(0, limit)
     .map((n) => `section_line=${n.lineRange[0]}`)
-    .join(" 或 ");
+    .join(" or ");
 
 type Located = { node: IndexedNode; notices: string[] } | { miss: string };
 
@@ -811,7 +836,9 @@ function resolveByHeading(
 ): { node?: IndexedNode; miss?: string } {
   const want = headingForms(args.heading!);
   if (want.stripped === "")
-    return { miss: "heading 是空串：抄目录那一行的标题文本（不带井号也行），或改用 section_line=<起始行>" };
+    return {
+      miss: "heading is empty: copy the title text from an outline row (ATX # markers are optional), or use section_line=<start_line>",
+    };
   let effective = want;
   let picked = disambiguate(matchByHeading(nodes, effective), args.section_line);
   if (picked.length === 0) {
@@ -832,19 +859,21 @@ function resolveByHeading(
   if (picked.length === 0) {
     const near = headingCandidates(nodes, want);
     return {
-      miss: `《${echoTitle(want.stripped)}》在 ${displayPath(p.absPath)} 的目录里没有匹配的节。${
-        near.length > 0 ? `相近的候选：${byLineAsc(near).map(headingLabel).join("、")}。` : ""
-      }目录头部几条可抄的坐标：${copyableRanges(byLineAsc(nodes), 3)}。要么照抄其中一行，要么重取目录`,
+      miss: `No section in ${displayPath(p.absPath)} matches heading "${echoTitle(want.stripped)}".${
+        near.length > 0 ? ` Similar candidates: ${byLineAsc(near).map(headingLabel).join("; ")}.` : ""
+      } Copyable coordinates from the first outline entries: ${copyableRanges(byLineAsc(nodes), 3)}. Copy one coordinate, or fetch the outline again`,
     };
   }
   if (picked.length > 1) {
     // 候选按行号升序：`p.index` 是自底向上装配的，不排会输出"第 5 行、第 1 行"这种倒挂清单
     const listed = byLineAsc(picked);
     return {
-      miss: `《${echoTitle(effective.stripped)}》在 ${displayPath(p.absPath)} 里命中 ${listed.length} 个候选节：${listed
+      miss: `Heading "${echoTitle(effective.stripped)}" matched ${listed.length} candidate sections in ${displayPath(p.absPath)}: ${listed
         .slice(0, CONFIG.headingCandidateMax)
         .map(headingLabel)
-        .join("、")}。把目录那一行的起始行号一起带上（section_line=…）来消歧，不替调用方猜一节出来`,
+        .join(
+          "; ",
+        )}. Also pass the outline row's start line (section_line=…) to disambiguate; the server will not guess`,
     };
   }
   return { node: picked[0] };
@@ -859,8 +888,8 @@ function resolveByLine(p: ParsedDoc, nodes: IndexedNode[], line: number): { node
   const near = nearestNode(nodes, line);
   return {
     miss: near
-      ? `第 ${line} 行不落在 ${displayPath(p.absPath)} 任何章节的行号范围内（全文 ${p.lineStarts.length} 行）。最近的一节是《${echoTitle(nodeHeading(near))}》，可抄坐标 section_line=${near.lineRange[0]}（该节范围 ${near.lineRange[0]}-${near.lineRange[1]} 行）——照抄它，或重取目录`
-      : `第 ${line} 行读不到内容：${displayPath(p.absPath)} 没有任何可定位的章节（全文 ${p.lineStarts.length} 行），请重取目录`,
+      ? `Line ${line} is outside every section range in ${displayPath(p.absPath)} (${p.lineStarts.length} lines total). The nearest section is "${echoTitle(nodeHeading(near))}"; copy section_line=${near.lineRange[0]} (its range is lines ${near.lineRange[0]}-${near.lineRange[1]}), or fetch the outline again`
+      : `No content can be located at line ${line}: ${displayPath(p.absPath)} has no locatable sections (${p.lineStarts.length} lines total); fetch the outline again`,
   };
 }
 
@@ -885,13 +914,13 @@ function locateSection(p: ParsedDoc, args: SectionArgs): Located {
   const [start, end] = node.lineRange;
   const wrong: string[] = [];
   if (args.section_line !== undefined && (args.section_line < start || args.section_line > end))
-    wrong.push(`第 ${args.section_line} 行`);
+    wrong.push(`line ${args.section_line}`);
   else if (args.heading !== undefined && args.section_line !== undefined && args.section_line !== start)
-    wrong.push(`第 ${args.section_line} 行`);
+    wrong.push(`line ${args.section_line}`);
   if (wrong.length > 0) {
     // 戳与当前一致才有资格说"文件版本没变"（裁定 32 §7.2：此刻它是真话）；不许无凭据下版本断言
     notices.push(
-      `你给的坐标（${wrong.join("、")}）与这一节当前的坐标不符（文件版本没变——你带的版本戳与当前一致）：《${echoTitle(nodeHeading(node))}》的行号范围是 ${start}-${end}，已照读`,
+      `The supplied coordinate (${wrong.join(", ")}) does not match this section's current coordinates (the file version is unchanged because doc_version matches the current version): "${echoTitle(nodeHeading(node))}" now spans lines ${start}-${end}; content was read anyway`,
     );
   }
   return { node, notices };
@@ -968,7 +997,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
   if (args.doc_version !== docVersion) {
     return businessFailure(
       "smart_read_section",
-      `版本戳与当前版本不符（文件在你取戳后很可能被改过，也不排除戳来自别份文档），本次调用已拒绝：拿旧版本的坐标或续读游标去切当前版本，读到的内容可能对不上。请重取目录拿到当前版本的 doc_version 后重试`,
+      `doc_version does not match the current version (the file may have changed after you obtained the stamp, or the stamp may belong to another document); this call was rejected. Using old coordinates or continuation cursors on the current version could return mismatched content. Fetch the outline again to obtain the current doc_version, then retry`,
       [outlineHint(p.absPath)],
       rt.metricsSink,
       // 裁定 32 §3.1：当前版本已解析在手，档位照实填（不归因于失败这件事本身）
@@ -992,12 +1021,12 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     if (args.start_from_line !== undefined) {
       if (args.content_offset !== undefined) {
         preambleNotices.push(
-          `start_from_line=${args.start_from_line} 与 content_offset 同给：以 content_offset 为准，start_from_line 未生效`,
+          `start_from_line=${args.start_from_line} and content_offset were both provided: content_offset takes precedence; start_from_line was ignored`,
         );
       } else if (args.start_from_line > preambleEnd) {
         return businessFailure(
           "smart_read_section",
-          `start_from_line=${args.start_from_line} 落出了散行区（第 1-${preambleEnd} 行）——它只接受落在所读区域内的行号。请把 start_from_line 改到该区间内，或去掉它、直接用 section_line=区内行号入场`,
+          `start_from_line=${args.start_from_line} is outside the preamble (lines 1-${preambleEnd}). It must fall within the area being read. Move start_from_line into that range, or omit it and enter directly with section_line=<line_in_preamble>`,
           [outlineHint(p.absPath)],
           rt.metricsSink,
           // 裁定 32 §3.1 第 5 项：文档已解析在手，档位照实填
@@ -1010,8 +1039,8 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
           preambleNotices.push(
             paraLine > args.start_from_line
               ? // 落点行是空行（段间隔）：段首回退到其后下一段的起点（2026-10-06 台账 P2-11 措辞）
-                `start_from_line=${args.start_from_line} 是空行（段间隔），其后第 ${paraLine} 行起才是下一段：从该段起点给，第 1-${paraLine - 1} 行未交付`
-              : `start_from_line=${args.start_from_line} 落在第 ${paraLine} 行起的一段：从该段起点给，第 1-${paraLine - 1} 行未交付`,
+                `start_from_line=${args.start_from_line} is a blank line between paragraphs; the next paragraph starts at line ${paraLine}. Reading starts there; lines 1-${paraLine - 1} were omitted`
+              : `start_from_line=${args.start_from_line} falls within the paragraph starting at line ${paraLine}. Reading starts at that paragraph boundary; lines 1-${paraLine - 1} were omitted`,
           );
         }
       }
@@ -1019,7 +1048,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     const { payload, notices } = readPreamble(p.source, p.lineStarts, preambleEnd, preambleOffset);
     notices.unshift(...preambleNotices);
     notices.push(
-      `第 ${args.section_line} 行落在首标题前的散行区（frontmatter 名片与无属主行），不属于任何章节——已返回该区域整体（第 1-${preambleEnd} 行）`,
+      `Line ${args.section_line} is in the preamble before the first heading (frontmatter and unowned lines), not in any section. The whole preamble (lines 1-${preambleEnd}) was returned`,
     );
     const firstRoot = p.roots[0];
     return finalizeEnvelope(
@@ -1065,12 +1094,12 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     const sfl = args.start_from_line;
     if (args.content_offset !== undefined) {
       startNotices.push(
-        `start_from_line=${sfl} 与 content_offset 同给：以 content_offset 为准，start_from_line 未生效`,
+        `start_from_line=${sfl} and content_offset were both provided: content_offset takes precedence; start_from_line was ignored`,
       );
     } else if (sfl < node.lineRange[0] || sfl > node.lineRange[1]) {
       return businessFailure(
         "smart_read_section",
-        `start_from_line=${sfl} 落出了《${echoTitle(node.title)}》的范围（第 ${node.lineRange[0]}-${node.lineRange[1]} 行）——它只接受落在本节直接内容内的行号`,
+        `start_from_line=${sfl} is outside "${echoTitle(node.title)}" (lines ${node.lineRange[0]}-${node.lineRange[1]}). It must fall within this section's direct content`,
         [sectionHint(p.absPath, node.lineRange, 0, docVersion), outlineHint(p.absPath)],
         rt.metricsSink,
         // 裁定 32 §3.1 第 4 项：文档已解析在手，档位照实填
@@ -1086,7 +1115,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
       }
       if (owner) {
         startNotices.push(
-          `start_from_line=${sfl} 落在子节《${echoTitle(nodeHeading(owner))}》（第 ${owner.lineRange[0]}-${owner.lineRange[1]} 行）而非本节直接内容——已从头给本节；要直读那一节用 hint`,
+          `start_from_line=${sfl} falls in child section "${echoTitle(nodeHeading(owner))}" (lines ${owner.lineRange[0]}-${owner.lineRange[1]}), not in this section's direct content. This section was returned from its start; use the hint to read that child section directly`,
         );
         startHints = [sectionHint(p.absPath, owner.lineRange, 0, docVersion)];
       }
@@ -1103,8 +1132,8 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
         startNotices.push(
           paraLine > sfl
             ? // 落点行是空行（段间隔）：段首回退到其后下一段的起点，行号账不变（2026-10-06 台账 P2-11 措辞）
-              `start_from_line=${sfl} 是空行（段间隔），其后第 ${paraLine} 行起才是下一段：从该段起点给，节首至第 ${paraLine - 1} 行未交付（截的是头侧）`
-            : `start_from_line=${sfl} 落在第 ${paraLine} 行起的一段：从该段起点给，节首至第 ${paraLine - 1} 行未交付（截的是头侧）`,
+              `start_from_line=${sfl} is a blank line between paragraphs; the next paragraph starts at line ${paraLine}. Reading starts there; the section start through line ${paraLine - 1} was omitted from the beginning of the content`
+            : `start_from_line=${sfl} falls within the paragraph starting at line ${paraLine}. Reading starts at that paragraph boundary; the section start through line ${paraLine - 1} was omitted from the beginning of the content`,
         );
       }
     }
@@ -1141,8 +1170,6 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     hints = nxt ? [sectionHint(p.absPath, nxt.lineRange, 0, docVersion)] : [searchHint(p.absPath)];
   }
 
-  // 漂移不拒读（裁定 24）：正文照给，偏移与新坐标写在 notices 里，重不重取大纲由调用方判
-  const allNotices = [...locateNotices, ...startNotices, ...notices];
   return finalizeEnvelope(
     sectionEnvelope(
       p,
@@ -1150,7 +1177,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
         docVersion,
         payload,
         hints,
-        notices: allNotices,
+        notices: [...locateNotices, ...startNotices, ...notices],
         truncated: payload.truncated,
         cacheHit,
         continueCursor: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
@@ -1218,16 +1245,37 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
       if (formatted.truncated) hints.push(searchHint(p.absPath));
     }
     const notices: string[] = [];
+    const delivered = hits.slice(0, formatted.shownHits);
+    if (delivered.some((hit) => hit.method !== "exact")) {
+      notices.push(
+        "Search method: exact means the line contains every query term and supports exact existence checks; partial means only some terms matched; fuzzy means an English spelling variant matched (CJK terms do not receive fuzzy expansion)",
+      );
+    }
+    if (formatted.text.includes("…")) {
+      notices.push(
+        "Search line presentation: an ellipsis marks omitted text; ...[+N matches]... means N additional matches were omitted from that gap. Use smart_read_section to read the complete source lines",
+      );
+    }
+    if (
+      delivered.some((hit) => {
+        const anchor = p.search.anchorable.get(hit.docId);
+        return anchor !== undefined && Array.from(anchor.title).length > CONFIG.outlineLineMaxChars;
+      })
+    ) {
+      notices.push(
+        `At least one search section anchor title was truncated to ${CONFIG.outlineLineMaxChars} code points with a visible suffix; the truncated title remains valid when copied back as heading`,
+      );
+    }
     if (empty) {
       // 措辞不许说谎（裁定 24 同款）：零词查询根本没进检索层；2026-09-27 裁定②起 CJK 词
       // 不进 fuzzy——查询里一个可扩展的词都没有时，不能声称"拼写变体兜底已试过"
       const qTokens = tokenize(args.query);
       notices.push(
         qTokens.length === 0
-          ? "查询里没有可检索的词（纯标点或空白）：换成关键词再试"
+          ? "The query contains no searchable terms (only punctuation or whitespace): try keywords instead"
           : qTokens.some((t) => fuzzyExpandable(t))
-            ? "没有命中：试试更宽泛或更短的关键词（拼写变体兜底已自动试过），或换大纲逐节浏览"
-            : "没有命中：试试更宽泛或更短的关键词，或换大纲逐节浏览",
+            ? "No hits: try broader or shorter keywords (English spelling variants were already tried), or browse sections through the outline"
+            : "No hits: try broader or shorter keywords, or browse sections through the outline",
       );
     } else if (formatted.truncated) {
       // 2026-10-09 盲测战利品（台账「search 的 refine 建议 notice 触发条件不透明」）：原英文
@@ -1237,15 +1285,15 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
       notices.push(
         formatted.shownHits >= maxHits
           ? args.limit !== undefined && args.limit < CONFIG.searchMaxHits
-            ? `命中 ${formatted.totalHits} 条，本次按 limit=${args.limit} 只显示前 ${formatted.shownHits} 条——要看更多调高 limit（上限 ${CONFIG.searchMaxHits}），或收紧查询缩小范围`
-            : `命中 ${formatted.totalHits} 条，只显示前 ${formatted.shownHits} 条——limit 已到上限 ${CONFIG.searchMaxHits}，收紧查询缩小范围`
-          : `命中 ${formatted.totalHits} 条，整次响应 40 KB 预算只装下前 ${formatted.shownHits} 条——收紧查询缩小范围，或用 smart_read_section 精读命中所在节`,
+            ? `Found ${formatted.totalHits} hits; limit=${args.limit} returned only the first ${formatted.shownHits}. Raise limit (maximum ${CONFIG.searchMaxHits}) to see more, or narrow the query`
+            : `Found ${formatted.totalHits} hits; only the first ${formatted.shownHits} were returned. limit is already at its maximum (${CONFIG.searchMaxHits}); narrow the query`
+          : `Found ${formatted.totalHits} hits; the 40 KB whole-response budget fit only the first ${formatted.shownHits}. Narrow the query, or read the owning sections with smart_read_section`,
       );
     }
     // P2-9 双通道之二：人话说明裁减为什么发生（整次响应 40 KB 主闸），并指路 section 精读
     if (formatted.context.trimmed) {
       notices.push(
-        `context=${formatted.context.requested} 的上下文行被整次响应 40 KB 预算裁减（实际交付 ${formatted.context.lines} 行语境，命中行与锚点必保）——要看完整语境用 smart_read_section 精读命中行所在节`,
+        `Context lines requested with context=${formatted.context.requested} were trimmed by the 40 KB whole-response budget (${formatted.context.lines} context lines delivered; hit lines and anchors are preserved). Use smart_read_section for the complete surrounding context`,
       );
     }
     const input: EnvelopeInput = {
@@ -1295,7 +1343,7 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
     });
     built.envelope.notices = [
       ...(built.envelope.notices ?? []),
-      "本次响应的固定开销已占满预算：只交付命中统计，命中文本从略——请收窄查询或减小 context 重试",
+      "Fixed response overhead exhausted the budget: only hit statistics are returned; result text omitted — narrow the query or reduce context and retry",
     ];
   }
   recordEnvelopeMetric(built.input, built.envelope, rt.metricsSink);

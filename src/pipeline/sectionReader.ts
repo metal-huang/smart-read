@@ -45,6 +45,8 @@ export interface ReadSectionPayload {
  * 曾把 section 响应撑到 40 KB 闸的 9 倍。截断后回传定位不破：抄回 heading 时入口先剥同族标记
  * （stripTruncMark）、再走既有的前缀匹配一级；同前缀撞名由同响应里的 line 消歧。
  */
+const cpLength = (text: string): number => Array.from(text).length;
+
 function metaTitle(text: string): string {
   return truncateHeading(text, CONFIG.sectionMetaTitleChars);
 }
@@ -66,16 +68,21 @@ function sectionHandle(node: IndexedNode): SectionHandle {
   return { line: node.lineRange[0], upto: node.lineRange[1], title: metaTitle(plainTitle(node)) };
 }
 
-/** section_path：祖先标题链 "A > B > C"（经 parentId 上溯，与 id 同源稳定）。组件与整链双闸（台账 P1-11） */
-function sectionPath(node: IndexedNode, index: Map<string, IndexedNode>): string {
-  const chain: string[] = [metaTitle(plainTitle(node))];
+function sectionChain(node: IndexedNode, index: Map<string, IndexedNode>): IndexedNode[] {
+  const chain = [node];
   let cur = node;
   while (cur.meta.parentId !== undefined) {
     const parent = index.get(cur.meta.parentId);
     if (!parent) break;
-    chain.unshift(metaTitle(plainTitle(parent)));
+    chain.unshift(parent);
     cur = parent;
   }
+  return chain;
+}
+
+/** section_path：祖先标题链 "A > B > C"（经 parentId 上溯，与 id 同源稳定）。组件与整链双闸（台账 P1-11） */
+function sectionPath(node: IndexedNode, index: Map<string, IndexedNode>): string {
+  const chain = sectionChain(node, index).map((n) => metaTitle(plainTitle(n)));
   return truncateHeading(chain.join(" > "), CONFIG.sectionPathMaxChars);
 }
 
@@ -246,7 +253,7 @@ export function readSection(
   if (atEnd) {
     content = "";
     truncated = false;
-    notices.push("已到节末尾，无剩余内容");
+    notices.push("Already at the end of this section; no content remains");
   } else {
     // 首轮与续读同一条路径：offset=0 与 offset>0 只差起点，续读不回退到段首以免重复内容
     const r = truncateAtBudget(full, contentOffset ?? 0, budget);
@@ -287,12 +294,29 @@ export function readSection(
   const parent = handleOf(node.meta.parentId);
   const prev = handleOf(node.meta.prevSiblingId);
   const next = handleOf(node.meta.nextSiblingId);
+  const path = sectionPath(node, index);
+  const chain = sectionChain(node, index);
+  const fullPath = chain.map((n) => plainTitle(n)).join(" > ");
+  const breadcrumbTruncated = [parent, prev, next].some((handle, i) => {
+    const id = [node.meta.parentId, node.meta.prevSiblingId, node.meta.nextSiblingId][i];
+    return handle !== undefined && cpLength(plainTitle(index.get(id!)!)) > CONFIG.sectionMetaTitleChars;
+  });
+  const metadataTruncated =
+    node.children.some((child) => cpLength(child.title) > CONFIG.sectionMetaTitleChars) ||
+    breadcrumbTruncated ||
+    chain.some((n) => cpLength(plainTitle(n)) > CONFIG.sectionMetaTitleChars) ||
+    cpLength(fullPath) > CONFIG.sectionPathMaxChars;
+  if (metadataTruncated) {
+    notices.push(
+      `Section title metadata was truncated with a visible suffix: children, breadcrumb, and section_path components are limited to ${CONFIG.sectionMetaTitleChars} code points each; the full section_path is limited to ${CONFIG.sectionPathMaxChars} code points. Use children or breadcrumb line values to continue`,
+    );
+  }
 
   return {
     payload: {
       section_id: node.id,
       line_range: node.lineRange,
-      section_path: sectionPath(node, index),
+      section_path: path,
       depth_applied: depth,
       content,
       content_bytes: contentBytes,
@@ -332,7 +356,7 @@ export function readPreamble(
   let remainingBytes = 0;
   let nextContentOffset: number | null = null;
   if (contentOffset !== undefined && contentOffset >= full.length) {
-    notices.push("已到末尾，无剩余内容");
+    notices.push("Already at the end; no content remains");
   } else {
     const r = truncateAtBudget(full, contentOffset ?? 0, CONFIG.sectionByteBudget);
     content = r.content;

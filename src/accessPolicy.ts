@@ -77,12 +77,12 @@ export class AccessPolicy {
   /** 返回拒绝原因；undefined = 放行 */
   checkPath(absPath: string): string | undefined {
     if (this.configError) {
-      return `配置文件无法解读，已按 fail-closed 拒绝读取（安全边界不静默失效）：${displayPath(this.configPath)} — ${this.configError}。修好或删除该文件即恢复。`;
+      return `Configuration cannot be interpreted; access is denied fail-closed so security boundaries do not fail silently: ${displayPath(this.configPath)} — ${this.configError}. Fix or delete this file to restore access.`;
     }
     if (!this.allowedDirs) return undefined;
     const target = canonicalize(absPath);
     if (this.allowedDirs.some((dir) => isWithin(dir, target))) return undefined;
-    return `路径越出白名单：${displayPath(absPath)}（解析符号链接后 ${displayPath(target)}）。白名单见 ${displayPath(this.configPath)} 的 allowedDirs；如确需读取请把它加入白名单，或改用原生 Read/Grep 工具`;
+    return `Path is outside the allowlist: ${displayPath(absPath)} (after symlink resolution: ${displayPath(target)}). Configure allowedDirs in ${displayPath(this.configPath)}; add this path if access is intended, or use the native Read/Grep tools`;
   }
 
   private load(): void {
@@ -91,18 +91,18 @@ export class AccessPolicy {
     try {
       raw = readFileSync(this.configPath, "utf8");
     } catch (err) {
-      this.configError = `读取失败（${(err as Error).name}）`;
+      this.configError = `Read failed (${(err as Error).name})`;
       return;
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
     } catch (err) {
-      this.configError = `JSON 语法错（${(err as Error).message}）`;
+      this.configError = `JSON syntax error (${(err as Error).message})`;
       return;
     }
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      this.configError = "顶层不是对象";
+      this.configError = "Top-level value is not an object";
       return;
     }
     const applied = this.applySecurityFields(parsed as Record<string, unknown>);
@@ -118,7 +118,7 @@ export class AccessPolicy {
     if ("allowedDirs" in obj) {
       const dirs = obj.allowedDirs;
       if (!Array.isArray(dirs) || dirs.some((d) => typeof d !== "string" || d.trim().length === 0)) {
-        return "allowedDirs 必须是字符串数组";
+        return "allowedDirs must be an array of strings";
       }
       // 空数组是"有意收紧到零目录"而不是"没配置"，保持字面语义；`~` 先展开成本机主目录再规范化
       this.allowedDirs = (dirs as string[]).map((d) => canonicalize(expandHome(d)));
@@ -126,7 +126,7 @@ export class AccessPolicy {
     if ("maxFileSizeBytes" in obj) {
       const limit = obj.maxFileSizeBytes;
       if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1) {
-        return "maxFileSizeBytes 必须是正整数";
+        return "maxFileSizeBytes must be a positive integer";
       }
       this.maxFileSizeBytes = limit;
     }

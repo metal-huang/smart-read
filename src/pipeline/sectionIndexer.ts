@@ -258,12 +258,22 @@ function indexAsChunks(parse: ParseResult, lineStarts: number[]): IndexResult {
   const ids = spans.map((_, i) => `chunk-${i + 1}`);
   spans.forEach((span, i) => {
     const id = ids[i];
-    const node = makeNode(id, `（段落组 ${i + 1}）`, 0, span.startLine, span.endLine, span.endLine, lineStarts, parse, {
-      prevSiblingId: ids[i - 1],
-      nextSiblingId: ids[i + 1],
-      siblingsTotal: ids.length - 1,
-      isChunk: true,
-    });
+    const node = makeNode(
+      id,
+      `(Paragraph group ${i + 1})`,
+      0,
+      span.startLine,
+      span.endLine,
+      span.endLine,
+      lineStarts,
+      parse,
+      {
+        prevSiblingId: ids[i - 1],
+        nextSiblingId: ids[i + 1],
+        siblingsTotal: ids.length - 1,
+        isChunk: true,
+      },
+    );
     node.children = [];
     index.set(id, node);
     roots.push(node);
@@ -273,7 +283,7 @@ function indexAsChunks(parse: ParseResult, lineStarts: number[]): IndexResult {
     roots,
     index,
     structureLevel: "paragraphs",
-    structureLevelReason: "未检测到标题结构，已按段落分组",
+    structureLevelReason: "No heading structure detected; content is grouped by paragraphs",
   };
 }
 

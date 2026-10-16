@@ -113,8 +113,8 @@ describe("P4：start_from_line 巨节中点入场（2026-10-04）", () => {
     expect(contentOf(env).startsWith("第二段乙行五。")).toBe(true);
     expect(contentOf(env)).toContain("第三段丙带尾标。");
     expect(contentOf(env)).not.toContain("首段内容甲。");
-    expect(textOf(env)).toContain("截的是头侧");
-    expect(textOf(env)).toContain("节首至第 4 行未交付");
+    expect(textOf(env)).toContain("from the beginning of the content");
+    expect(textOf(env)).toContain("the section start through line 4 was omitted");
   });
 
   it("CRLF 文档中点入场：段间隔 \\r\\n\\r\\n 命中段首，截头 notice 照常声明（2026-10-06 P0-3 修复）", async () => {
@@ -123,15 +123,15 @@ describe("P4：start_from_line 巨节中点入场（2026-10-04）", () => {
     expect(env.structure_level).toBe("full");
     expect(contentOf(env).startsWith("第二段乙行五。")).toBe(true);
     expect(contentOf(env)).not.toContain("首段内容甲。");
-    expect(textOf(env)).toContain("截的是头侧");
-    expect(textOf(env)).toContain("节首至第 4 行未交付");
+    expect(textOf(env)).toContain("from the beginning of the content");
+    expect(textOf(env)).toContain("the section start through line 4 was omitted");
   });
 
   it("落点在节首（标题行）：无截头，不加截头 notice", async () => {
     const { client } = await setup();
     const env = await section(client, { section_line: 1, start_from_line: 1 });
     expect(contentOf(env).startsWith("# 大节")).toBe(true);
-    expect(textOf(env)).not.toContain("截的是头侧");
+    expect(textOf(env)).not.toContain("from the beginning of the content");
   });
 
   it("落点在首个正文段：段首回退同样适用——标题行属未交付头侧，notice 如实报出", async () => {
@@ -139,7 +139,7 @@ describe("P4：start_from_line 巨节中点入场（2026-10-04）", () => {
     const env = await section(client, { section_line: 1, start_from_line: 3 });
     expect(contentOf(env).startsWith("首段内容甲。")).toBe(true);
     expect(contentOf(env)).not.toContain("# 大节");
-    expect(textOf(env)).toContain("节首至第 2 行未交付");
+    expect(textOf(env)).toContain("the section start through line 2 was omitted");
   });
 
   it("落出本节范围：in-band 失败信封，不给正文", async () => {
@@ -147,7 +147,7 @@ describe("P4：start_from_line 巨节中点入场（2026-10-04）", () => {
     const env = await section(client, { section_line: 1, start_from_line: 100 });
     expect(env.structure_level).toBe("full"); // 裁定 32 §3.1：文档已读，档位照实填（不再谎报 none）
     expect(env.payload).toBeNull();
-    expect(env.error).toContain("落出了");
+    expect(env.error).toContain("is outside");
     expect(env.error).toContain("1-14");
   });
 
@@ -158,7 +158,7 @@ describe("P4：start_from_line 巨节中点入场（2026-10-04）", () => {
     // 未截头：本节从第 1 行完整给
     expect(contentOf(env).startsWith("# 大节")).toBe(true);
     expect(contentOf(env)).toContain("首段内容甲。");
-    expect(textOf(env)).toContain("落在子节《子节A》");
+    expect(textOf(env)).toContain('falls in child section "子节A"');
     expect(textOf(env)).toContain("10-12");
     // hint 递子节A 的可抄把手（section_line=10），且真的能调
     const hint = (env.next_actions_hint ?? []).find((h) => h.startsWith("smart_read_section(section_line=10,"));
@@ -172,9 +172,9 @@ describe("P4：start_from_line 巨节中点入场（2026-10-04）", () => {
     const env = await section(client, { section_line: 1, start_from_line: 4 });
     expect(contentOf(env).startsWith("第二段乙行五。")).toBe(true);
     expect(contentOf(env)).not.toContain("首段内容甲。");
-    expect(textOf(env)).toContain("是空行");
-    expect(textOf(env)).toContain("其后第 5 行起才是下一段");
-    expect(textOf(env)).toContain("节首至第 4 行未交付");
+    expect(textOf(env)).toContain("is a blank line");
+    expect(textOf(env)).toContain("the next paragraph starts at line 5");
+    expect(textOf(env)).toContain("the section start through line 4 was omitted");
   });
 
   it("落进子节且本节同时截断：子节把手 hint 不被续读 hint 挤掉（2026-10-06 台账 P2-10）", async () => {
@@ -183,7 +183,7 @@ describe("P4：start_from_line 巨节中点入场（2026-10-04）", () => {
     const env = await section(client, { path: GIANT_DOC, section_line: 1, start_from_line: 124 });
     expect(env.structure_level).toBe("full");
     expect((env.payload as { truncated: boolean }).truncated).toBe(true);
-    expect(textOf(env)).toContain("落在子节《子节X》");
+    expect(textOf(env)).toContain('falls in child section "子节X"');
     const hints = env.next_actions_hint ?? [];
     // 续读 hint 与子节把手同时在（修复前 truncated 分支优先，notice 说的「用 hint」指空）
     expect(hints.some((h) => h.startsWith("smart_read_section(section_line=1,") && h.includes("content_offset="))).toBe(
@@ -199,21 +199,23 @@ describe("P4：start_from_line 巨节中点入场（2026-10-04）", () => {
     const { client } = await setup();
     const env = await section(client, { section_line: 1, start_from_line: 6, content_offset: 0 });
     expect(contentOf(env)).toContain("首段内容甲。");
-    expect(textOf(env)).toContain("以 content_offset 为准");
-    expect(textOf(env)).not.toContain("截的是头侧");
+    expect(textOf(env)).toContain("content_offset takes precedence");
+    expect(textOf(env)).not.toContain("from the beginning of the content");
   });
+});
 
+describe("P4：散行区 start_from_line（2026-10-04）", () => {
   it("散行区穿线：preamble 直读同样接受 start_from_line，落出散行区走失败信封", async () => {
     const { client } = await setup();
     const env = await section(client, { path: PREAMBLE_DOC, section_line: 1, start_from_line: 3 });
     expect(env.structure_level).toBe("full");
     expect(contentOf(env).startsWith("散行第二段乙。")).toBe(true);
     expect(contentOf(env)).not.toContain("名片第一段。");
-    expect(textOf(env)).toContain("第 1-2 行未交付");
+    expect(textOf(env)).toContain("lines 1-2 were omitted");
 
     const out = await section(client, { path: PREAMBLE_DOC, section_line: 1, start_from_line: 5 });
     expect(out.structure_level).toBe("full"); // 裁定 32 §3.1：文档已读，档位照实填（不再谎报 none）
-    expect(out.error).toContain("落出了散行区");
+    expect(out.error).toContain("outside the preamble");
     expect(out.error).toContain("1-4");
   });
 
@@ -223,10 +225,12 @@ describe("P4：start_from_line 巨节中点入场（2026-10-04）", () => {
     expect(env.structure_level).toBe("full");
     // offset 胜 ⇒ 从头给，名片段必须在、截头 notice 不得出现
     expect(contentOf(env)).toContain("名片第一段。");
-    expect(textOf(env)).toContain("以 content_offset 为准");
-    expect(textOf(env)).not.toContain("未交付");
+    expect(textOf(env)).toContain("content_offset takes precedence");
+    expect(textOf(env)).not.toContain("were omitted");
   });
+});
 
+describe("P4：depth 与中点入场组合", () => {
   it("depth=1 时中点入场：子节照常完整交付、不标 omitted", async () => {
     const { client } = await setup();
     const env = await section(client, { section_line: 1, depth: 1, start_from_line: 6 });

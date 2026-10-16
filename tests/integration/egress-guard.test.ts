@@ -61,7 +61,8 @@ describe("出口终局兜底：固定开销越闸时退化为只给信封", () =
     const structure = (rs.payload as { structure: { outline: string; total_sections: number } }).structure;
     expect(structure.outline).toBe("");
     expect(structure.total_sections).toBe(31);
-    expect(rs.notices?.join()).toContain("目录文本从略");
+    expect(rs.notices?.join()).toContain("outline text omitted");
+    expect(rs.notices?.join()).toContain("Outline format:");
   });
 
   it("outline：续读触发兜底时不得误报『越过最后一条』（对抗审查 P1 回归锁）", async () => {
@@ -74,8 +75,9 @@ describe("出口终局兜底：固定开销越闸时退化为只给信封", () =
       doc_version: first.doc_version,
     });
     const notices = rs.notices?.join() ?? "";
-    expect(notices).toContain("目录文本从略");
-    expect(notices).not.toContain("越过目录最后一条");
+    expect(notices).toContain("outline text omitted");
+    expect(notices).not.toContain("Outline format:");
+    expect(notices).not.toContain("beyond the final outline entry");
   });
 
   it("search：仍越闸 ⇒ 命中文本从略 + notice，命中统计照给", async () => {
@@ -86,6 +88,6 @@ describe("出口终局兜底：固定开销越闸时退化为只给信封", () =
     expect(payload.results).toBe("");
     expect(payload.shown_hits).toBe(0);
     expect(payload.total_hits).toBeGreaterThan(0); // 闸只切交付，不切事实
-    expect(rs.notices?.join()).toContain("命中文本从略");
+    expect(rs.notices?.join()).toContain("result text omitted");
   });
 });

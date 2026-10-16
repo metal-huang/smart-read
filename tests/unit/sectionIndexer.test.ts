@@ -88,7 +88,7 @@ describe("降级 chunk 模式", () => {
       parseStructure(read("no-heading-prose.md")),
     );
     expect(structureLevel).toBe("paragraphs");
-    expect(structureLevelReason).toContain("段落分组");
+    expect(structureLevelReason).toContain("grouped by paragraphs");
     // 整篇不足一个组预算 → 收成一组（分段粒度与不变式见 degradedChunks.test.ts）
     expect(roots.length).toBeGreaterThanOrEqual(1);
     expect(index.has("chunk-1")).toBe(true);

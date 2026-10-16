@@ -76,13 +76,30 @@ describe("台账 P1-11 复现固化：10×6000 码位标题文档的 section 响
     expect(bytes).toBeLessThanOrEqual(CONFIG.outlineWindowMaxBytes);
 
     const payload = envelope.payload as SectionPayload;
+    expect(
+      envelope.notices?.some(
+        (n) =>
+          n.includes("Section title metadata was truncated") &&
+          n.includes(`${CONFIG.sectionMetaTitleChars} code points`) &&
+          n.includes("children") &&
+          n.includes("breadcrumb") &&
+          n.includes("section_path"),
+      ),
+    ).toBe(true);
+    expect(
+      envelope.notices?.some(
+        (n) =>
+          n.includes(`${CONFIG.sectionMetaTitleChars} code points`) &&
+          n.includes(`full section_path is limited to ${CONFIG.sectionPathMaxChars} code points`),
+      ),
+    ).toBe(true);
     expect(payload.children).toHaveLength(10);
-    const markMax = [...`...(超 ${CONFIG.sectionMetaTitleChars} 字符已截)`].length;
+    const markMax = [...`...(over ${CONFIG.sectionMetaTitleChars} code points; truncated)`].length;
     for (const child of payload.children) {
       const titleChars = [...child.title].length;
       // 标题行 6000 码位 → 截到 200 码位 + 可见标记，绝不原文直出
       expect(titleChars).toBeLessThanOrEqual(CONFIG.sectionMetaTitleChars + markMax);
-      expect(child.title.endsWith(`...(超 ${CONFIG.sectionMetaTitleChars} 字符已截)`)).toBe(true);
+      expect(child.title.endsWith(`...(over ${CONFIG.sectionMetaTitleChars} code points; truncated)`)).toBe(true);
       // section_id 的 slug 段同样限长（修复前 6003 码位 ≈ 18 KB）
       expect([...child.section_id].length).toBeLessThanOrEqual(CONFIG.sectionIdSlugMaxChars + 12);
     }
@@ -97,17 +114,17 @@ describe("台账 P1-11 复现固化：10×6000 码位标题文档的 section 响
     const payload = leaf.payload as SectionPayload;
     const path = payload.section_path!;
     expect(path).toContain("父节");
-    const markMax = [...`...(超 ${CONFIG.sectionPathMaxChars} 字符已截)`].length;
+    const markMax = [...`...(over ${CONFIG.sectionPathMaxChars} code points; truncated)`].length;
     expect([...path].length).toBeLessThanOrEqual(CONFIG.sectionPathMaxChars + markMax);
     for (const seg of path.split(" > ")) {
       expect([...seg].length).toBeLessThanOrEqual(
-        CONFIG.sectionMetaTitleChars + [...`...(超 ${CONFIG.sectionMetaTitleChars} 字符已截)`].length,
+        CONFIG.sectionMetaTitleChars + [...`...(over ${CONFIG.sectionMetaTitleChars} code points; truncated)`].length,
       );
     }
-    expect(path.endsWith("字符已截)")).toBe(true); // 长标题组件的截断标记在链上可见
+    expect(path.endsWith("code points; truncated)")).toBe(true); // 长标题组件的截断标记在链上可见
     // breadcrumb.parent 同样过闸（纯标题文本、不带井号）
     expect(payload.breadcrumb.parent!.title.startsWith("##")).toBe(false);
-    expect(payload.breadcrumb.parent!.title.endsWith("字符已截)")).toBe(true);
+    expect(payload.breadcrumb.parent!.title.endsWith("code points; truncated)")).toBe(true);
   });
 });
 
@@ -129,7 +146,7 @@ describe("截断后的元数据回传定位不破（headingForms 剥同族标记
     const children = (envelope.payload as SectionPayload).children;
     const middle = await section({ section_line: children[5].line, depth: 0 });
     const prev = (middle.envelope.payload as SectionPayload).breadcrumb.prev!;
-    expect(prev.title.endsWith("字符已截)")).toBe(true);
+    expect(prev.title.endsWith("code points; truncated)")).toBe(true);
     const hit = await section({ heading: prev.title, section_line: prev.line });
     expect(hit.envelope.error).toBeUndefined();
     expect((hit.envelope.payload as SectionPayload).line_range[0]).toBe(prev.line);
@@ -140,13 +157,13 @@ describe("截断后的元数据回传定位不破（headingForms 剥同族标记
     const prefix = [..."子节超长标题".repeat(900)].slice(0, 100).join("");
     const { envelope, bytes } = await section({ heading: prefix });
     expect(envelope.error).toBeTruthy();
-    expect(envelope.error).toContain("候选节");
+    expect(envelope.error).toContain("candidate sections");
     expect(bytes).toBeLessThanOrEqual(CONFIG.outlineWindowMaxBytes);
-    expect(envelope.error).toContain("字符已截)"); // 候选清单里的长标题被截断且标记可见
+    expect(envelope.error).toContain("code points; truncated)"); // 候选清单里的长标题被截断且标记可见
     // requested 回声调用方入参，同样过闸（截断带标记）
     const requested = (envelope.payload as { requested: string }).requested;
     expect([...requested].length).toBeLessThanOrEqual(
-      CONFIG.sectionMetaTitleChars + [...`...(超 ${CONFIG.sectionMetaTitleChars} 字符已截)`].length,
+      CONFIG.sectionMetaTitleChars + [...`...(over ${CONFIG.sectionMetaTitleChars} code points; truncated)`].length,
     );
   });
 });
@@ -172,6 +189,7 @@ describe("正常标题文档回归不破", () => {
       doc_version: ov.envelope.doc_version!,
     });
     const payload = rs.envelope.payload as SectionPayload;
+    expect(rs.envelope.notices?.some((n) => n.includes("Section title metadata was truncated")) ?? false).toBe(false);
     expect(payload.section_path).toBe("甲");
     expect(payload.children[0].title).toBe("## 甲一"); // 带 ATX 井号、逐字
     const sub = await callTool("smart_read_section", {

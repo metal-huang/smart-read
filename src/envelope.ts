@@ -132,11 +132,11 @@ export function outlineFromLineHint(path: string, fromLine: number, docVersion?:
  * 裁定 32 §6.2：不再印 upto= 参数位（已删该入参），只给起始行。
  */
 export function unfoldHint(path: string, docVersion?: string): string {
-  return `要看被折叠的深层子节：把目录里目标行的起始行号抄进来，smart_read_section(section_line=<起始行>, depth=1, path=${qPath(path)}${stamp(docVersion)}) 展开一层；或带 outline_from_line=<下一窗首行的起始行>${stamp(docVersion)} 续读大纲`;
+  return `To expand folded deep subsections, copy the target outline row's start line: smart_read_section(section_line=<start_line>, depth=1, path=${qPath(path)}${stamp(docVersion)}) expands one level. Alternatively, continue the outline with outline_from_line=<next_window_first_start_line>${stamp(docVersion)}`;
 }
 
 export function searchHint(path: string): string {
-  return `smart_read_search(query='<关键词或问题>', path=${qPath(path)})`;
+  return `smart_read_search(query='<keywords_or_question>', path=${qPath(path)})`;
 }
 
 /**
@@ -145,7 +145,7 @@ export function searchHint(path: string): string {
  * 否则 hint 把 Agent 指向一个不存在的字段。
  */
 export function sectionRetryHint(path: string, docVersion?: string): string {
-  return `smart_read_section(section_line=<error 里的可抄坐标>, path=${qPath(path)}${stamp(docVersion)})`;
+  return `smart_read_section(section_line=<copyable_coordinate_from_error>, path=${qPath(path)}${stamp(docVersion)})`;
 }
 
 /**

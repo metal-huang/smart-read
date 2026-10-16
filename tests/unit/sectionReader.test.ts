@@ -178,7 +178,7 @@ describe("预算截断与续读闭环", () => {
     const { payload, notices } = readSection(node, index, giantSource, lineStarts, 0, full.length);
     expect(payload.content).toBe("");
     expect(payload.truncated).toBe(false);
-    expect(notices.join()).toContain("已到节末尾");
+    expect(notices.join()).toContain("Already at the end of this section");
   });
 
   it("offset 超长 → 空内容 + notice，不抛错", () => {
@@ -186,7 +186,7 @@ describe("预算截断与续读闭环", () => {
     const node = index.get("s-根节")!;
     const { payload, notices } = readSection(node, index, SOURCE, lineStarts, 0, 9999);
     expect(payload.content).toBe("");
-    expect(notices.join()).toContain("已到节末尾");
+    expect(notices.join()).toContain("Already at the end of this section");
   });
 
   it("续读切进子节之后：起点在截点之前的子节 omitted=true（头侧判定，2026-10-04 P4 审查补测）", () => {

@@ -18,13 +18,15 @@ describe("分档", () => {
   it("结构良好的文档 → score ≥ 0.6，hint 导向下钻（structured-3-levels.md）", () => {
     const score = scoreOf(read("structured-3-levels.md"));
     expect(score.score).toBeGreaterThanOrEqual(0.6);
-    expect(score.strategy_hint).toBe("结构良好，建议以 smart_read_section 逐层下钻为主");
+    expect(score.strategy_hint).toBe("Well-structured; prefer progressive smart_read_section drill-down");
   });
 
   it("东拉西扯的烂文档 → score < 0.3，hint 导向 search（messy-rambling.md）", () => {
     const score = scoreOf(read("messy-rambling.md"));
     expect(score.score).toBeLessThan(0.3);
-    expect(score.strategy_hint).toBe("结构稀疏，建议以 smart_read_search 为主、按段落 chunk 浏览，慎用逐层下钻");
+    expect(score.strategy_hint).toBe(
+      "Sparse structure; prefer smart_read_search and paragraph chunks over progressive drill-down",
+    );
   });
 
   it("四指标均在合理数值范围", () => {

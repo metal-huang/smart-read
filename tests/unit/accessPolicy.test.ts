@@ -57,7 +57,7 @@ describe("G3 白名单生效", () => {
     expect(p.checkPath(join(ALLOWED, "a.md"))).toBeUndefined();
     const denied = p.checkPath(join(OUTSIDE, "b.md"));
     expect(denied).toBeDefined();
-    expect(denied).toContain("越出白名单");
+    expect(denied).toContain("outside the allowlist");
     // 2026-10-09 台账 P2尾巴③：被拒路径、realpath 结果、配置文件位置三处都过 displayPath（win32 不裸印反斜杠）
     expectDisplayPath(denied!, join(OUTSIDE, "b.md"));
     expectDisplayPath(denied!, canonicalize(join(OUTSIDE, "b.md")));
@@ -66,13 +66,13 @@ describe("G3 白名单生效", () => {
 
   it("空数组是「收紧到零目录」而非「没配置」", () => {
     const none = new AccessPolicy(CONF("empty-allow", JSON.stringify({ allowedDirs: [] })));
-    expect(none.checkPath(join(ALLOWED, "a.md"))).toContain("越出白名单");
+    expect(none.checkPath(join(ALLOWED, "a.md"))).toContain("outside the allowlist");
   });
 
   it("嵌套子目录在允许范围内；`..` 回退不能越界", () => {
     const nested = new AccessPolicy(CONF("allow-nested", JSON.stringify({ allowedDirs: [ALLOWED] })));
     expect(nested.checkPath(join(ALLOWED, "deep", "sub", "x.md"))).toBeUndefined();
-    expect(nested.checkPath(join(ALLOWED, "..", "outside", "x.md"))).toContain("越出白名单");
+    expect(nested.checkPath(join(ALLOWED, "..", "outside", "x.md"))).toContain("outside the allowlist");
   });
 
   /** Windows 非管理员且未开开发者模式时建不出符号链接：显式跳过，不伪装通过 */
@@ -88,7 +88,7 @@ describe("G3 白名单生效", () => {
   it.runIf(canLink)("符号链接逃逸被 realpath 拆穿", () => {
     const linkDir = join(ALLOWED, "link-out");
     symlinkSync(OUTSIDE, linkDir, "junction");
-    expect(p.checkPath(join(linkDir, "secret.md"))).toContain("越出白名单");
+    expect(p.checkPath(join(linkDir, "secret.md"))).toContain("outside the allowlist");
   });
 
   it("路径写法变体（大小写 / 正反斜杠 / 冗余分隔符）不放过也不误拒", () => {
@@ -104,7 +104,7 @@ describe("失效方向：安全项 fail-closed，便利项回退", () => {
   it("JSON 语法错 ⇒ 任何路径都被拒，原因点名配置文件与 fail-closed", () => {
     const p = new AccessPolicy(CONF("broken", `{ "allowedDirs": [`));
     const denied = p.checkPath("/anything.md");
-    expect(denied).toContain("无法解读");
+    expect(denied).toContain("cannot be interpreted");
     expect(denied).toContain("fail-closed");
     expectDisplayPath(denied!, p.configPath);
   });
@@ -117,7 +117,7 @@ describe("失效方向：安全项 fail-closed，便利项回退", () => {
     ["大小上限是字符串", '{"maxFileSizeBytes": "10MB"}'],
   ])("安全字段异常 ⇒ fail-closed：%s", (_label, body) => {
     const p = new AccessPolicy(CONF(`bad-${Math.random().toString(36).slice(2, 8)}`, body));
-    expect(p.checkPath("/anything.md")).toContain("无法解读");
+    expect(p.checkPath("/anything.md")).toContain("cannot be interpreted");
   });
 
   it("便利字段解读正确：telemetry / outlineFirstLineEnabled / outlineFirstLineChars / tagTokenizer", () => {
@@ -175,7 +175,7 @@ describe("失效方向：安全项 fail-closed，便利项回退", () => {
     const p = new AccessPolicy(
       CONF("sec-err-with-conv", JSON.stringify({ allowedDirs: "/not-array", telemetry: { enabled: true } })),
     );
-    expect(p.checkPath("/anything.md")).toContain("无法解读");
+    expect(p.checkPath("/anything.md")).toContain("cannot be interpreted");
     expect(p.convenience.telemetryEnabled).toBe(false);
   });
 
@@ -222,18 +222,18 @@ describe("allowedDirs 波浪号展开（2026-10-06 拍板：只展开，不报�
   it("「~/docs」放行主目录下该目录内的文件，外部仍拒", () => {
     const p = withFakeHome(["~/docs"]);
     expect(p.checkPath(join(FAKE_HOME_ALLOWED, "a.md"))).toBeUndefined();
-    expect(p.checkPath(join(OUTSIDE, "b.md"))).toContain("越出白名单");
+    expect(p.checkPath(join(OUTSIDE, "b.md"))).toContain("outside the allowlist");
   });
 
   it("恰好「~」放行整个主目录", () => {
     const p = withFakeHome(["~"]);
     expect(p.checkPath(join(FAKE_HOME, "anywhere", "a.md"))).toBeUndefined();
-    expect(p.checkPath(join(OUTSIDE, "b.md"))).toContain("越出白名单");
+    expect(p.checkPath(join(OUTSIDE, "b.md"))).toContain("outside the allowlist");
   });
 
   it("「~user」不展开：静默不生效方向是 fail-closed（拒一切），不误放行", () => {
     const p = withFakeHome(["~user"]);
-    expect(p.checkPath(join(FAKE_HOME_ALLOWED, "a.md"))).toContain("越出白名单");
-    expect(p.checkPath(join(ALLOWED, "a.md"))).toContain("越出白名单");
+    expect(p.checkPath(join(FAKE_HOME_ALLOWED, "a.md"))).toContain("outside the allowlist");
+    expect(p.checkPath(join(ALLOWED, "a.md"))).toContain("outside the allowlist");
   });
 });

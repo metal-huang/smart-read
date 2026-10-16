@@ -243,7 +243,7 @@ describe("裁定 24：单把手的几种写法", () => {
     const { client } = await setup();
     const { env, wire } = await toc(client, LONG_DOC);
     const displayed = wire.split("\n").find((l) => l.includes("超长标题"))!;
-    expect(displayed).toContain("已截"); // 前提：目录上印的就是截断后的样子
+    expect(displayed).toContain("truncated"); // 前提：目录上印的就是截断后的样子
     const range = /\{(\d+)-(\d+) /.exec(displayed)!;
     const rs = await call(client, "smart_read_section", {
       heading: displayed.split(" {")[0],
@@ -277,7 +277,7 @@ describe("裁定 24：单把手的几种写法", () => {
       doc_version: env.doc_version!,
     });
     expect(bare.structure_level).toBe("full"); // 两节都可能，回候选不猜（裁定 32 §3.1：文档已读，档位照实填）
-    expect(textOf(bare)).toContain("候选节");
+    expect(textOf(bare)).toContain("candidate sections");
   });
 });
 
@@ -298,7 +298,7 @@ describe("裁定 24：三态", () => {
         doc_version: env.doc_version!,
       });
       expect(stale.payload).toBeNull();
-      expect(stale.error).toContain("版本戳与当前版本不符");
+      expect(stale.error).toContain("doc_version does not match the current version");
 
       // 合法路径：重取目录拿新戳再读——坐标一致，正文照给
       const reopened = await call(client, "smart_read_outline", { path: DOC });
@@ -329,8 +329,8 @@ describe("裁定 24：三态", () => {
       doc_version: env.doc_version!,
     });
     expect(contentOf(rs)).toContain("正文乙");
-    expect(textOf(rs)).toContain("文件版本没变");
-    expect(textOf(rs)).not.toContain("与当前版本不符");
+    expect(textOf(rs)).toContain("file version is unchanged");
+    expect(textOf(rs)).not.toContain("does not match the current version");
     expect(rangeOf(rs)).toEqual(target.line_range);
   });
 
@@ -350,7 +350,7 @@ describe("裁定 24：三态", () => {
     const pl = rs.payload as { section_id: string | null; section_path: string | null };
     expect(pl.section_id).toBeNull();
     expect(pl.section_path).toBeNull();
-    expect(textOf(rs)).toContain("散行区");
+    expect(textOf(rs)).toContain("preamble");
     expect((rs.next_actions_hint ?? []).some((h) => h.includes(`section_line=${first.line_range[0]}`))).toBe(true);
   });
 
@@ -363,7 +363,9 @@ describe("裁定 24：三态", () => {
       doc_version: env.doc_version!,
     });
     expect(rs.structure_level).toBe("full"); // 裁定 32 §3.1：文档已读，档位照实填（不再谎报 none）
-    const m = /《(.+?)》，可抄坐标 section_line=(\d+)（该节范围 \d+-(\d+) 行）/.exec(textOf(rs));
+    const m = /The nearest section is "(.+?)"; copy section_line=(\d+) \(its range is lines \d+-(\d+)\)/.exec(
+      textOf(rs),
+    );
     expect(m).toBeTruthy();
     expect(wire).toContain(`{${m![2]}-${m![3]} `); // 报出来的那对坐标必须是目录上印着的一行
     expect(wire).toContain(m![1]); // 报出来的标题也在目录上
@@ -379,7 +381,7 @@ describe("裁定 24：三态", () => {
       doc_version: env.doc_version!,
     });
     expect(rs.structure_level).toBe("full"); // 裁定 32 §3.1：文档已读，档位照实填（不再谎报 none）
-    expect(textOf(rs)).toContain("没有匹配的节");
+    expect(textOf(rs)).toContain("matches heading");
     expect(textOf(rs)).toMatch(/section_line=\d+/);
     expectDisplayPath(textOf(rs), DOC); // 台账 P2尾巴③：查无文案里的文档路径过 displayPath
   });
@@ -408,7 +410,7 @@ describe("裁定 24：三态", () => {
       doc_version: env.doc_version!,
     });
     expect(ambiguous.structure_level).toBe("full"); // 裁定 32 §3.1：文档已读，档位照实填（不再谎报 none）
-    expect(textOf(ambiguous)).toContain(`命中 ${dup.length} 个候选节`);
+    expect(textOf(ambiguous)).toContain(`matched ${dup.length} candidate sections`);
     expectDisplayPath(textOf(ambiguous), DOC); // 台账 P2尾巴③：候选清单文案里的文档路径过 displayPath
     for (const entry of dup) {
       const resolved = await call(client, "smart_read_section", {
@@ -568,7 +570,7 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
       doc_version: env.doc_version!,
     });
     expect(last.next_actions_hint).toEqual([
-      `smart_read_search(query='<关键词或问题>', path=${JSON.stringify(forwardSlash(DOC))})`,
+      `smart_read_search(query='<keywords_or_question>', path=${JSON.stringify(forwardSlash(DOC))})`,
     ]);
   });
 
@@ -587,7 +589,7 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
     expect(rs.next_actions_hint).toEqual([
       `smart_read_section(section_line=${cfg.line_range[0]}, depth=0, path=${JSON.stringify(forwardSlash(DOC))}, doc_version=${JSON.stringify(env.doc_version!)})`,
       `smart_read_section(section_line=${run.line_range[0]}, depth=0, path=${JSON.stringify(forwardSlash(DOC))}, doc_version=${JSON.stringify(env.doc_version!)})`,
-      `smart_read_search(query='<关键词或问题>', path=${JSON.stringify(forwardSlash(DOC))})`,
+      `smart_read_search(query='<keywords_or_question>', path=${JSON.stringify(forwardSlash(DOC))})`,
     ]);
     // 第二条（跳过子树）照抄即读：必须落在「# 运行」那一节，而不是容器节的子树里
     const copied = await call(client, "smart_read_section", {
@@ -650,7 +652,7 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
     expect(bc.next).toEqual({
       line: entries[1]!.line_range[0],
       upto: entries[1]!.line_range[1],
-      title: "（段落组 2）", // 降级假名原样当 title
+      title: "(Paragraph group 2)", // 降级假名原样当 title
     });
     expect(bc.siblings_total).toBe(entries.length - 1);
     // 抄回下一组，读到的就是第二组原文
@@ -672,7 +674,7 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
       doc_version: env.doc_version!,
     });
     expect(last.next_actions_hint).toEqual([
-      `smart_read_search(query='<关键词或问题>', path=${JSON.stringify(forwardSlash(CHUNKS_DOC))})`,
+      `smart_read_search(query='<keywords_or_question>', path=${JSON.stringify(forwardSlash(CHUNKS_DOC))})`,
     ]);
   });
 });

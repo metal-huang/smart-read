@@ -83,7 +83,7 @@ export class RootsAnchor implements PathAnchor {
       return {
         ok: true,
         absPath,
-        notice: `相对路径已按服务端工作目录解析为 ${displayPath(absPath)}`,
+        notice: `Relative path resolved against the server working directory: ${displayPath(absPath)}`,
       };
     }
 
@@ -92,12 +92,12 @@ export class RootsAnchor implements PathAnchor {
     if (hits.length > 1) {
       return {
         ok: false,
-        reason: `相对路径 "${rawPath}" 在多个项目根下都存在：${hits.map((h) => displayPath(h)).join("、")}。服务端不替你猜是哪一份，请改用绝对路径重发`,
+        reason: `Relative path "${rawPath}" exists under multiple project roots: ${hits.map((h) => displayPath(h)).join(", ")}. The server will not guess which one you mean; retry with an absolute path`,
       };
     }
     return {
       ok: false,
-      reason: `相对路径 "${rawPath}" 在客户端声明的项目根下都不存在（项目根：${roots.map((r) => displayPath(r)).join("、")}）。请检查路径拼写，或改用绝对路径`,
+      reason: `Relative path "${rawPath}" does not exist under any client-declared project root (roots: ${roots.map((r) => displayPath(r)).join(", ")}). Check the path spelling, or use an absolute path`,
     };
   }
 }

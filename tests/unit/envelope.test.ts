@@ -25,7 +25,7 @@ describe("displayPath（路径印刷安全化，仅 win32 转换）", () => {
 describe("unfoldHint（折叠展开指示）", () => {
   it("section 与 outline_from_line 两条指示都带 doc_version（漏戳照抄必 -32602）", () => {
     const hint = unfoldHint("D:\\x.md", "v123");
-    expect(hint).toContain('outline_from_line=<下一窗首行的起始行>, doc_version="v123"');
+    expect(hint).toContain('outline_from_line=<next_window_first_start_line>, doc_version="v123"');
     expect(hint.match(/doc_version=/g)).toHaveLength(2);
   });
   it("无戳可印时两条指示都不带 doc_version（与 stamp() 既有形态一致）", () => {

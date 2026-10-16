@@ -150,17 +150,17 @@ function takeChars(text: string, n: number): string {
  * 入口匹配先剥（见 stripTruncMark / router 的 headingForms）。
  */
 function truncMark(limit: number): string {
-  return `...(超 ${limit} 字符已截)`;
+  return `...(over ${limit} code points; truncated)`;
 }
 
 /** 大纲行闸值的截断标记（裁定 22⑥ 的原始形态，存量引用保持不变） */
 export const LINE_TRUNC_MARK = truncMark(CONFIG.outlineLineMaxChars);
 
-const TRUNC_MARK_HEAD = "...(超 ";
-const TRUNC_MARK_TAIL = " 字符已截)";
+const TRUNC_MARK_HEAD = "...(over ";
+const TRUNC_MARK_TAIL = " code points; truncated)";
 
 /**
- * 摘掉同族截断标记尾巴（任意闸值）：`...(超 N 字符已截)`，N 必须全数字，对不上就一个字符都不动
+ * 摘掉同族截断标记尾巴（任意闸值）：`...(over N code points; truncated)`（原中文形 `...(超 N 字符已截)`），N 必须全数字，对不上就一个字符都不动
  * （真标题恰好以这种尾巴结尾时原样优先，与裁定 27「先原样对、全落空才剥」同族保护）。
  * 判定对象是我们自己印的标记而非 Markdown 结构，且不用正则——门禁盯的结构片段一个不沾。
  */

@@ -307,8 +307,8 @@ describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判�
 
     expect(keep(at)).toBe(`${at} {7-9 0 12}`); // 逐字，且不带截断标记
     const line = keep(over);
-    expect(line).toContain(`...(超 ${CONFIG.outlineLineMaxChars} 字符已截)`);
-    expect(Array.from(line.slice(0, line.indexOf("...(超"))).join("")).toBe(at);
+    expect(line).toContain(`...(over ${CONFIG.outlineLineMaxChars} code points; truncated)`);
+    expect(Array.from(line.slice(0, line.indexOf("...(over"))).join("")).toBe(at);
     expect(line.endsWith("{7-9 0 12}")).toBe(true); // 入口没被砍掉
   });
 
@@ -422,16 +422,18 @@ describe("截断标记同族化（2026-10-09 台账 P1-11：闸值参数化 + �
   it("truncateHeading 默认走大纲行闸（2000），显式闸值走自己的标记", () => {
     const long = "题".repeat(3000);
     expect(truncateHeading(long)).toBe(`${"题".repeat(CONFIG.outlineLineMaxChars)}${LINE_TRUNC_MARK}`);
-    expect(truncateHeading(long, 200)).toBe(`${"题".repeat(200)}...(超 200 字符已截)`);
+    expect(truncateHeading(long, 200)).toBe(`${"题".repeat(200)}...(over 200 code points; truncated)`);
     expect(truncateHeading("短标题", 200)).toBe("短标题"); // 闸内原样
   });
 
   it("stripTruncMark 剥任意闸值的同族标记，数字不对/无标记一律不动", () => {
-    expect(stripTruncMark("## 甲...(超 2000 字符已截)")).toBe("## 甲");
-    expect(stripTruncMark("乙...(超 200 字符已截)")).toBe("乙");
+    expect(stripTruncMark("## 甲...(over 2000 code points; truncated)")).toBe("## 甲");
+    expect(stripTruncMark("乙...(over 200 code points; truncated)")).toBe("乙");
     expect(stripTruncMark("无标记标题")).toBe("无标记标题");
-    expect(stripTruncMark("标题...(超 abc 字符已截)")).toBe("标题...(超 abc 字符已截)"); // 非数字拒剥
-    expect(stripTruncMark("标题...(超 字符已截)")).toBe("标题...(超 字符已截)"); // 空数字拒剥
-    expect(stripTruncMark("前缀...(超 9 字符已截) 后缀")).toBe("前缀...(超 9 字符已截) 后缀"); // 不在末尾拒剥
+    expect(stripTruncMark("标题...(over abc code points; truncated)")).toBe("标题...(over abc code points; truncated)"); // 非数字拒剥
+    expect(stripTruncMark("标题...(over  code points; truncated)")).toBe("标题...(over  code points; truncated)"); // 空数字拒剥
+    expect(stripTruncMark("前缀...(over 9 code points; truncated) 后缀")).toBe(
+      "前缀...(over 9 code points; truncated) 后缀",
+    ); // 不在末尾拒剥
   });
 });

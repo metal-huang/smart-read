@@ -24,7 +24,7 @@ describe("G1① 扩展名闸门（不碰文件系统）", () => {
   it("非 Markdown 一律拒绝，原因里给出扩展名与原生工具备份", () => {
     const cases: Array<[string, string]> = [
       ["/a/secret.env", ".env"],
-      ["/a/README", "无扩展名"],
+      ["/a/README", "(none)"],
       ["/a/tool.py", ".py"],
       ["/a/report.pdf", ".pdf"],
       ["/a/notes.txt", ".txt"],
@@ -33,9 +33,9 @@ describe("G1① 扩展名闸门（不碰文件系统）", () => {
       const r = detect(path);
       expect(r.ok).toBe(false);
       if (r.ok) continue;
-      expect(r.reason).toContain("仅支持 Markdown");
+      expect(r.reason).toContain("supports only Markdown");
       expect(r.reason).toContain(ext);
-      expect(r.reason).toContain("原生 Read/Grep"); // §10.1 采纳项：卡死不如走原生
+      expect(r.reason).toContain("native Read/Grep"); // §10.1 采纳项：卡死不如走原生
     }
   });
 });

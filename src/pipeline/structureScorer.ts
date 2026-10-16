@@ -42,9 +42,9 @@ function flattenHeadings(nodes: HeadingDraft[]): HeadingDraft[] {
 
 function strategyHint(score: number): string {
   const [low, high] = CONFIG.strategyHintThresholds;
-  if (score >= high) return "结构良好，建议以 smart_read_section 逐层下钻为主";
-  if (score >= low) return "结构中等，建议下钻与 smart_read_search 结合";
-  return "结构稀疏，建议以 smart_read_search 为主、按段落 chunk 浏览，慎用逐层下钻";
+  if (score >= high) return "Well-structured; prefer progressive smart_read_section drill-down";
+  if (score >= low) return "Moderately structured; combine section drill-down with smart_read_search";
+  return "Sparse structure; prefer smart_read_search and paragraph chunks over progressive drill-down";
 }
 
 /** top 高频词的段间分布熵（归一至 [0,1]）：熵高 = 词均匀散落各段 = 主题离散 */

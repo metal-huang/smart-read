@@ -86,7 +86,7 @@ describe.runIf(process.platform === "win32")("大小写变体（win32）", () =>
     // 拿上一跳的戳 + 变体拼法调 section：identity 统一后戳相同，不许报漂移
     const e2 = await section(client, DOC_UPPER, { doc_version: e1.doc_version });
     expect(e2.doc_version).toBe(e1.doc_version);
-    const lies = (e2.notices ?? []).filter((n) => n.includes("被改过") || n.includes("与当前版本"));
+    const lies = (e2.notices ?? []).filter((n) => n.includes("file was modified") || n.includes("current version"));
     expect(lies).toEqual([]);
   });
 
@@ -99,9 +99,9 @@ describe.runIf(process.platform === "win32")("大小写变体（win32）", () =>
     // §7 起戳不符不再软照读：一律失败，措辞仍不归因（两种可能都摆上），且不许下"文件版本没变"的断言
     const stale = await section(client, DOC_UPPER, { doc_version: e1.doc_version });
     expect(stale.payload).toBeNull();
-    expect(stale.error).toContain("版本戳与当前版本不符");
-    expect(stale.error).toContain("不排除戳来自别份文档");
-    expect(stale.error).not.toContain("文件版本没变");
+    expect(stale.error).toContain("doc_version does not match the current version");
+    expect(stale.error).toContain("may belong to another document");
+    expect(stale.error).not.toContain("file version is unchanged");
     expect(stale.structure_level).toBe("full"); // 文档已读 ⇒ 档位照实
     // 恢复 V1，别影响同 describe 的其它用例
     writeFileSync(DOC_LOWER, DOC_V1, "utf8");
@@ -116,7 +116,7 @@ describe.runIf(process.platform === "win32")("大小写变体（win32）", () =>
       doc_version: e1.doc_version!,
     });
     expect(miss.structure_level).toBe("full"); // 查无（文档已读、结构完好）⇒ 裁定 32 §3.1 第 1 项：档位照实为 full，不再谎报 none
-    expect(miss.error).toContain("可抄的坐标");
+    expect(miss.error).toContain("Copyable coordinates");
     expect(miss.doc_version).toBe(e1.doc_version);
   });
 });
@@ -141,7 +141,7 @@ describe.runIf(process.platform !== "win32")("大小写敏感文件系统（POSI
     const e1 = await outline(client, DOC_LOWER);
     const cross = await section(client, DOC_UPPER, { doc_version: e1.doc_version });
     expect(cross.payload).toBeNull();
-    expect(cross.error).toContain("版本戳与当前版本不符");
+    expect(cross.error).toContain("doc_version does not match the current version");
   });
 });
 
@@ -151,7 +151,7 @@ describe.runIf(SYMLINK_OK)("符号链接别名（环境支持才跑，否则整�
     const e1 = await outline(client, TARGET);
     const e2 = await outline(client, LINK);
     expect(e2.doc_version).toBe(e1.doc_version);
-    expect((e2.notices ?? []).filter((n) => n.includes("被改过"))).toEqual([]);
+    expect((e2.notices ?? []).filter((n) => n.includes("file was modified"))).toEqual([]);
   });
 });
 

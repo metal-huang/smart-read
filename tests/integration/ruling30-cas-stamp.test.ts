@@ -68,7 +68,7 @@ describe("裁定 30：措辞三分叉", () => {
       doc_version: opened.doc_version,
     });
     expect((rs.payload as { content: string }).content).toContain("# Alpha");
-    expect(rs.notices?.join()).toContain("文件版本没变——你带的版本戳与当前一致");
+    expect(rs.notices?.join()).toContain("file version is unchanged because doc_version matches the current version");
   });
 
   it("戳不符 ⇒ 一律回业务失败（裁定 32 §7 删掉软照读）：不归因措辞保留，不点名戳值", async () => {
@@ -76,12 +76,12 @@ describe("裁定 30：措辞三分叉", () => {
     const rs = await section(client, SIMPLE_DOC, { heading: "Alpha", doc_version: "bogus-stamp" });
     // 旧口径会拿当前版本照读、只在 notices 里报一句；§7 起一律拒读——拿旧坐标切新版本本就不该允许
     expect(rs.payload).toBeNull();
-    expect(rs.error).toContain("版本戳与当前版本不符");
-    expect(rs.error).toContain("不排除戳来自别份文档");
+    expect(rs.error).toContain("doc_version does not match the current version");
+    expect(rs.error).toContain("may belong to another document");
     // 失败响应必带 error（裁定 32 §2.2：error 的有无是判定失败的唯一依据）
     expect(rs.error).toBeTruthy();
     // 不许下「文件版本没变」的版本断言（那是只有戳一致才有资格说的真话）
-    expect(rs.error).not.toContain("文件版本没变");
+    expect(rs.error).not.toContain("file version is unchanged");
     // 文档已解析在手 ⇒ 档位照实填 full，不再谎报 none（§3.1）
     expect(rs.structure_level).toBe("full");
     expect(rs.structure_level_reason).toBeUndefined();
@@ -106,7 +106,7 @@ describe("裁定 32 §7：戳不符一律失败（改判裁定 30 的软照读�
     });
     expect(stale.structure_level).toBe("full"); // 文档已读 ⇒ 档位照实（裁定 32 §3.1）
     expect(stale.payload).toBeNull();
-    expect(stale.error).toContain("版本戳与当前版本不符");
+    expect(stale.error).toContain("doc_version does not match the current version");
     // 重取目录的可抄路径（首页是发戳方，outline_hint 不印 doc_version——它由重取那一步回带）
     expect((stale.next_actions_hint ?? []).some((h) => h.includes("smart_read_outline(path="))).toBe(true);
 
@@ -138,8 +138,8 @@ describe("裁定 30：目录分页带戳", () => {
     });
     expect(stale.structure_level).toBe("full"); // 文档已读 ⇒ 档位照实（裁定 32 §3.1 第 3 项）
     expect(stale.payload).toBeNull();
-    expect(stale.error).toContain("目录续读游标作废");
-    expect(stale.error).toContain("从第一页重取");
+    expect(stale.error).toContain("outline continuation cursor is invalid");
+    expect(stale.error).toContain("restart from the first window");
 
     const next = await outline(client, BIG_OUTLINE_DOC, {
       outline_from_line: fromLine,
@@ -197,7 +197,7 @@ describe("裁定 30：分层戳", () => {
     // 旧戳下钻 ⇒ 戳不符失败（裁定 32 §7；证明新戳已生效，而不是缓存里躺着的旧版本）
     const rs = await section(client, WHOLE_SEC_DOC, { heading: "整秒", doc_version: before.doc_version });
     expect(rs.payload).toBeNull();
-    expect(rs.error).toContain("版本戳与当前版本不符");
+    expect(rs.error).toContain("doc_version does not match the current version");
     // 拿新戳读得到改后的内容（乙乙乙乙）
     const fresh = await section(client, WHOLE_SEC_DOC, { heading: "整秒", doc_version: after.doc_version });
     expect((fresh.payload as { content: string }).content).toContain("乙乙乙乙");
