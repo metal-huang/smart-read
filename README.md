@@ -260,6 +260,8 @@ The supplied coordinates (start line 4, expected end line 6) do not match this s
 
 目录响应里的 `structure_quality` 字段（四项文本统计指标加权总分 + 采样建议）**默认不返回**。它当前是实验性旁路观察：语言不变性验证（同内容中英直译对照）实证四项指标对中文与中英混排文档被系统性压低，口径重校准完成前不作为任何行为依据（评分不再触发目录折叠，折叠只看目录规模）。需要观察时可显式开启：在 `~/.smartread/config.json` 里加 `"structureQuality": { "enabled": true }`（便利字段，写错只回退默认、不影响读取）。
 
+评分器本身**不会被删除**——这是实验性开关，不是功能移除；口径校准方向明确（消除对 CJK 的系统性压低），修好后即可默认打开。
+
 ---
 
 ## 五、v1 不做的事

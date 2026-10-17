@@ -134,6 +134,7 @@ export const CONFIG = {
    * 四项指标全部按字节口径校准，语言不变性验证（同内容中英直译对照）实证总分差 0.11–0.15、
    * cohesion 分量差 2.7–3.3 倍——中英混排与纯中文文档被系统性压低。指标口径重校准完成前
    * 仅作旁路观察，需在配置文件 `structureQuality.enabled: true` 显式开启。
+   * 评分器与四项指标保留不删除（2026-10-17 裁定）：方向是口径重校准，不是移除。
    */
   scoreWeights: { headingDensity: 0.35, cohesion: 0.35, dispersion: 0.2, paragraphLen: 0.1 },
   strategyHintThresholds: [0.3, 0.6],
