@@ -1,0 +1,297 @@
+# SmartRead MCP
+
+[English](README.md) · 中文
+
+给 Agent 用的**结构感知渐进式阅读工具**：先给目录，再按你点的那一节给正文，或用 search 先定位再下钻。方向与 RAG 相反——不在写入时切好块存进库，而是**读取时按文档结构现切**，所以没有任何向量库、没有网络调用、没有落盘缓存（解析缓存只在内存里）。分发出去的也只有一个文件：依赖全部打进产物、零运行时依赖，装它不会在你机器上展开一棵依赖树。
+
+每次响应只交付当前需要的目录窗口、章节片段或命中清单；规模与截断都用 UTF-8 字节数和真实游标表达，不靠 token 估算。
+
+```
+smart_read_outline ──目录（一行一节）──▶ 你挑一行
+        ▲                                      │
+        │                        把那一行照抄回来：标题 + 尾注 {起-止}
+   续读游标（也是行号）                            ▼
+                                   smart_read_section ──▶ 只有那一节的正文
+```
+
+> **下钻只需照抄目录那一行**：`heading`（那一行的标题文本）+ `section_line`（同一行尾注 `{起-止}` 的起始行），**标题与行号至少给一个**；再带上响应回带的 `doc_version` 版本戳，**照抄回传即是并发校验**。`upto` 入参已删——结束行照常印在尾注与面包屑里供导航，但不是入参。同一戳内坐标对不上时不拒读，而是在 `notices` 里告诉你它现在在哪几行；**戳与当前版本不符时本次调用直接失败**，请重取目录拿新戳。
+
+---
+
+## 一、接上它（三分钟）
+
+**Node ≥ 20。** 三种接法，选一种。
+
+**Claude Code（一条命令）**
+
+```bash
+npm install && npm run build
+claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
+```
+
+`<repo>` 换成你克隆下来的仓库绝对路径（Windows 例：`C:/path/to/smart-read-markdown-mcp`，macOS/Linux 例：`/path/to/smart-read-markdown-mcp`）。
+
+会话里 `/mcp` 应看到 `smartread` connected 与三个工具；没看到就重启一次客户端。
+
+**通用 MCP 配置（`.mcp.json` / Claude Desktop 等同形）**
+
+```json
+{
+  "mcpServers": {
+    "smartread": {
+      "command": "node",
+      "args": ["<repo>/dist/index.js"]
+    }
+  }
+}
+```
+
+**只在本仓里试**：`npm run dev` 起 stdio 进程，或直接用 `npx tsx` 调 handler（见 `bench/measure-perf.ts` 的用法）。改过 `src/` 之后**必须 `npm run build`**——它跑的是 `dist/index.js`，提交前钩子不会替你构建。
+
+**通用阅读顺序是 outline 优先**：需要浏览或读一份 Markdown 时先取目录，再按需下钻；已有明确查找目标时也可以直接 search。**例外是任务本身必须逐字拿到全文**，例如全文翻译、逐行校对、逐字内容审计；此时应直接用客户端的文件读取能力，不要把多次窗口调用拼成替代方案。Server instructions 与工具描述表达的是默认偏好，不是覆盖用户明确指令的硬约束。
+
+---
+
+## 二、调用与响应长什么样
+
+以下是按当前响应契约整理的节选示例；`doc_version`、`size_bytes`、行号与命中数均随文档变化，不能照抄其中的动态值。
+
+**1）通用阅读先取目录：**`smart_read_outline({ path: "docs/prd/....md" })`
+
+```jsonc
+{
+  "doc_version": "0cf1b7351f09",           // 版本戳，响应回带；下钻时必带（照抄回传即是并发校验）
+  "structure_level": "full",   // 结构提取程度：full=章节树可用 / paragraphs=无标题结构按段落分组 / none=没有任何结构
+  "size_bytes": 1820,                       // 本响应序列化后的 UTF-8 字节数
+  "payload": {
+    "file_meta": { "path": "D:/repo/docs/prd.md", "format": "markdown", "size_bytes": 62345 },
+    "structure": {
+      "total_sections": 30, "max_depth": 3,
+      "truncated": false, "next_outline_from_line": null, "remaining_entries": 0,
+      "presentation": { "form": "tree", "folded_below_level": null, "encoding": "markdown" },
+      "outline": "# PRD：SmartRead MCP —— 面向 Agent 的结构感知渐进式文档阅读工具 {1-410 8 28200} [裁定, v1, 标题, 大纲, 行号]\n## 第一部分：背景与动机 {9-81 5 3200} [部分, 动机, 背景]\n### 1.1 要解决的问题 {11-22 0 366} [问题, 范式, 读取, 全文, 三种]"
+    },
+    // structure_quality 默认不返回（实验性特性，2026-10-16）。开启方法见下方配置文件一节。
+    // 开启后形如：{ "score": 0.47, "strategy_hint": "...", "metrics": { "heading_density": 1.24, ... } }
+  },
+  "next_actions_hint": [
+    "smart_read_section(section_line=1, depth=0, path=\"D:/repo/docs/prd.md\", doc_version=\"0cf1b7351f09\")",
+    "smart_read_search(query=\"<keyword or question>\", path=\"D:/repo/docs/prd.md\")"
+  ],
+  "notices": ["Outline format: each row is `title {start-end children_count size_bytes}`, optionally followed by `[tags]`; start/end are one-based source lines, and size_bytes is UTF-8 bytes"]
+}
+```
+
+**目录行怎么读**（这是本工具唯一需要你学会的语法，一行一节）：
+
+```
+### 1.1 要解决的问题 {11-22 0 366} [问题, 范式, 读取, 全文, 三种]
+└── 标题原文，逐字等于源文件那一行 ──┘└起-止 ┘ │ │    └ 该节子树规模（UTF-8 字节数直印）
+                                            │ └ 子节数：0 = 叶子；>0 = 还有更深的没展开
+                                            └ 起始行 = 下钻入口（这一行的标题文本同样是入口）
+尾注后的 [..] = 该节的补充线索词 tags：top 5、词频降序、每个 ≤20 字符，只含正文里超出标题的词
+（用 tags 判断这节额外讲了什么、要不要下钻；某节 tags 为空说明该节内容基本被标题覆盖，就不印）
+```
+
+- 标题**不美化**：闭合井号 `## 标题 ##`、多余空格、行内标记一律原样保留，setext 标题（下面压 `====` 那种）就没有井号——因为"这一行逐字等于源文件那一行"比好看值钱。唯一的例外是**超长标题**：超过 2000 码位只留前 2000，并加 `...(over 2000 code points; truncated)`；实际发生截断时 notices 会说明，截断后的标题仍能抄回 `heading`。
+- 层级看井号，我们**不按深度补写**；`{}` 从**行尾往前**剥，所以标题里自己写成一串 `{5-24 4 2629}` 也能完整还原。
+
+**2）取那一节的正文：**`smart_read_section({ path: "docs/prd/....md", section_line: 11, doc_version: "<第 1 步回带的戳>" })`——或者只把标题抄回来 `smart_read_section({ path: "docs/prd/....md", heading: "### 1.1 要解决的问题", doc_version: "..." })`，标题与行号至少给一个，两个都给时以标题定位、行号当核对。**要从这里学两句**：目录那一行里不含文档坐标，所以 **`path` 必填**——它就是这次读哪份文档的锚；**`doc_version` 同必填**——它就是"你手里坐标取自哪个版本"的戳，outline/search 响应回带，照抄即可。戳对不上时本次调用直接失败，请重取目录拿当前版本的戳重试。
+
+返回 `content`（含标题行原文）、`section_id`、`line_range`、`section_path`、`breadcrumb`、`children` 与字节统计。正文超过单节预算（`sectionByteBudget`，默认 6000 字节）就切在段落边界并给 `next_content_offset`，回传即续读——**绝不会截了就算**。
+
+**版本戳与坐标是两件事，不能混为一谈：**
+
+- `doc_version` 与当前版本一致：若 `section_line` 只是抄错或与标题指向的当前起始行不一致，仍按标题定位照读，并在 `notices` 报当前范围。
+- `doc_version` 与当前版本不符：本次调用直接业务失败，不重读旧坐标；按 hint 重取目录获得新戳后再试。
+
+例如同戳内的坐标提示形如：
+
+```text
+The supplied coordinates (start line 4, expected end line 6) do not match this section's current range (7-9); returned using the current coordinates
+```
+
+同名节有多处且无法靠行号唯一消歧时不猜，回候选清单让你补行号。
+
+**3）在文档里定位一个词：**`smart_read_search({ path: "docs/prd/....md", query: "反向 RAG", limit: 3 })`——search 的职责是**定位**不是阅读：返回 grep 式命中清单，一行一条 `行号 方式: 原文`、按相关度降序，所属节变化处印一行锚点（`## 标题 {起-止}`）。响应节选：
+
+```jsonc
+{
+  "structure_level": "full",   // 结构提取程度：full=章节树可用 / paragraphs=无标题结构按段落分组 / none=没有任何结构
+  "size_bytes": 612,
+  "payload": {
+    "query": "反向 RAG",
+    "total_hits": 8, "shown_hits": 3, "truncated": true,
+    "results": "### 1.2 产品定位：反向 RAG {23-41}\n23 exact: ### 1.2 产品定位：反向 RAG\n25 exact: RAG 与 SmartRead 是同一问题的两种相反时序——...\n27 exact: - **RAG 在写入时切**：...",
+    "context_delivered": { "requested": 0, "lines": 0, "trimmed": false }
+  },
+  "next_actions_hint": ["smart_read_section(section_line=23, path=\"D:/repo/docs/prd.md\", doc_version=\"0cf1b7351f09\")", "smart_read_search(query=\"<keyword or question>\", path=\"D:/repo/docs/prd.md\")"],
+  "notices": ["Found 8 hits, but limit=3 returned only the first 3. Raise limit or narrow the query"]
+}
+```
+
+检索先跑 BM25 主层（中文按 bigram，索引另补 CJK 单字）；全文档零命中时才用英文编辑距离扩展，兜底层不扩 CJK。命中行的 `方式` 不是算法名，而是行级判读：`exact` = 该行含全部查询词、`partial` = 只含部分查询词、`fuzzy` = 英文拼写变体兜底命中。主层与兜底层不混合。命中行号本身就是定位凭据——`smart_read_section(path, section_line=23, doc_version=...)` 一次调用拿回那节正文与全局位置。默认只给命中行，要看前后文传 `context=N`（每条前后各 N 行，上限 50）；`limit` 上限 100、只往下调，与整次响应 40 KB 双闸先到先停。长命中行按命中点聚焦，省略处以 `…` 或 `…[+N matches]…` 呈现；出现时 notices 会解释。查无命中给空清单加换词建议，不报错；首标题前的散行（含 frontmatter 信息区）不印锚点，但命中行号照样能下钻——section 直接返回该区域整体原文（它不是章节，`section_id` 与 `section_path` 为 null）。
+
+**4）没有结构的文档也照样给地图**（`structure_level` 换成 `paragraphs`，原因写在 `structure_level_reason`）：
+
+```jsonc
+{ "structure_level": "paragraphs", "structure_level_reason": "No heading structure detected; grouped by paragraphs",
+  "payload": { "structure": { "outline": "(Paragraph group 1) {1-9 0 381}\n..." } } }   // 节选：响应包装其余字段与上方完整示例同形
+```
+
+**5）不该读的文件，它明确拒绝且不发内容**（`payload: null`，走业务响应包装，协议层不报错）：
+
+```jsonc
+{ "structure_level": "none",                                    // 没读到文件 ⇒ 没有提取出任何结构（真话）
+  "error": "Only Markdown (.md / .markdown) is supported in v1; received extension .json. Convert it to .md or use the native Read/Grep tool" }
+```
+
+**看失败响应只认 `error` 有没有**：`structure_level` 只说"提取出多少结构"，与成败无关——查无一份结构完好的文档会回 `structure_level: "full"` + `error`，别把前者读成"这份文档没结构"（那正是把"不知道"硬填成"没有"的旧口径害处）。
+
+---
+
+## 三、三工具完整契约
+
+### 3.1 共用规则：路径、版本戳与响应
+
+- `path` 对三个工具都必填。优先用绝对路径；相对路径按客户端 roots 解析：恰好一个根命中就读那份，多根命中回候选绝对路径，零命中回文件不存在并列 roots。客户端不支持 roots 或根列表为空时退回服务端 cwd，并在 notices 声明最终路径。roots 只是便利锚点，白名单仍作用于最终路径。
+- `doc_version` 是 CAS 版本戳，不是定位凭据。section 必填；outline 只有带 `outline_from_line` 续读时必填；search 不需要入参，但响应照常回带供后续 section 使用。戳不符时所有依赖旧戳的调用都业务失败。
+- 成功响应没有 `error`；业务失败有 `error`，不向协议层抛异常。只有 zod strict 校验失败、缺按动作必填参数等用法错误走 `-32602`。`structure_level` 在成功与失败响应中都只表达结构提取程度。
+- `size_bytes` 是本响应序列化后的 UTF-8 字节数；文档、章节和子树规模也都用 UTF-8 字节。`next_actions_hint` 只给本次可直接照抄的下一步调用；`notices` 解释本次实际发生的折叠、截断、降级、路径解析或呈现，不是静态字段字典。
+
+### 3.2 `smart_read_outline`
+
+| 参数 | 规则 |
+| :--- | :--- |
+| `path` | 必填，目标 `.md` / `.markdown` 文件 |
+| `outline_from_line` | 可选续读游标，源文件 1-based 行号；从该处继续给目录 |
+| `doc_version` | 带 `outline_from_line` 时必填，原样回传上一窗的戳 |
+
+- 目录一行一节：`title {start-end children_count size_bytes}`，可再跟 `[tags]`。`start/end` 是源文件真实行号，`children_count` 是直接子节数，`size_bytes` 是该节整棵子树的 UTF-8 字节数直印；tags 是正文超出标题的补充线索词。
+- `presentation.form`：`tree` = 未折叠、未瘦身的完整树呈现；`compact` = 导航成本过高时收掉正文首行追加；`flattened` = 有折叠或按段落组降级平铺。`folded_below_level` 给出折叠线，`children_count` 继续表达被折掉的直接子节数；用 `smart_read_section(section_line=..., depth=1)` 展开。
+- 首窗 notices 解释目录行格式；续读窗不重复。目录超过整次响应 40 KB 或 2000 物理行任一预算时，`truncated=true` 并回 `next_outline_from_line` 与 `remaining_entries`，把游标和戳原样回传续读。
+- `file_meta` 给路径、格式与文件字节数；`frontmatter` 单独给文档头字段与原文截断信息。`structure_quality` 是**实验性特性，默认关闭**（2026-10-16）：需在配置文件里 `"structureQuality": { "enabled": true }` 显式开启，开启后给评分（`score`）、策略提示（`strategy_hint`）与四项文本指标。无标题文档回 `structure_level: "paragraphs"`，以 `(Paragraph group N)` 作为伪目录标题，不把它冒充真实章节。
+- `reading_guide`（裁定 34）是这份文档的用法判定，不是规模复述：首窗按文档规模印出**盈亏节数** `k* = floor(N×D / (D + N×E))`（`N` 节数、`D` 取 `file_meta.size_bytes`、`E` 单次调用除正文外的固定开销 2000 字节；结果下界为 1），并写明超过该节数后整读比逐节读更省。判定顺序：无结构（`structure_level=none`）只说直读是唯一选项 → 无标题（`paragraphs`）以 chunk 为单位给同一判据 → `k* < 8` 建议用内置读取器（目录已分页时改说「各节很小」，不再说「别翻页」）→ 其余给定位型指引（search 先行、目录行下钻）。成本判据只在首窗发；续读窗只留续读提示，到末窗为空串。
+
+### 3.3 `smart_read_section`
+
+| 参数 | 规则 |
+| :--- | :--- |
+| `path`、`doc_version` | 均必填 |
+| `heading` / `section_line` | 至少给一个；同时给时标题用于定位、行号用于校验 |
+| `depth` | 可省，0–6，默认 0；1/2/… 展开对应层数的子节，受总预算约束 |
+| `content_offset` | 可省，默认 0；使用上次响应的 `next_content_offset` 续读，单位是 content 字符串的 UTF-16 码元偏移 |
+| `start_from_line` | 可省；从该源行所在段落起点开始交付，节首之前的内容不交付 |
+
+- `heading` 依次尝试：整行照抄、只抄标题文字、截断标题前缀；前三级全落空后才剥 outline 自印的 `[tags]` 与 `{起-止 子节数 规模}` 尾注再重跑前三级。真标题与尾注格式相撞时先原样匹配；多解用 `section_line` 严格就近消歧，消不了就回候选，不猜。
+- 同戳而坐标不一致时照读当前定位并 notices 报新范围；查无回 in-band `error` 和可抄坐标。`section_line` 落在首标题前散行区时直读该区域整体原文，`section_id` 与 `section_path` 为 null。
+- `content_offset` 与 `start_from_line` 同给时前者优先。`start_from_line` 落进子节时 notices 给子节凭据，落出本节时业务失败；从节中开始时 notices 明确节首之前未交付。
+- `truncated=true` 时必有 `next_content_offset`；到末尾后游标为 null，继续从末尾请求不会伪造剩余内容。
+- 主要 payload：`content`、`content_bytes`（本次实际交付）、`direct_bytes`（本节自身直接内容全量，depth=0 的读取对象）、`subtree_bytes`（含全部后代的全量子树）、`line_range`、`section_path`、`children`、`breadcrumb`。`children[].omitted=true` 表示该子节内容本次未交付或未完整交付，不表示子节不存在。
+- `breadcrumb.parent/prev/next` 都是 `{line, upto, title}`：`line` 可抄给 `section_line`，`upto` 只供导航、不是入参，`title` 是不带 ATX 井号的纯标题；`siblings_total` 是同级总数。
+- 标题截断分两把尺：outline/search 锚点标题为 2000 码位；section 的 `children[].title`、breadcrumb 标题和 `section_path` 各组件为 200 码位，`section_path` 整链另有 2000 码位上限。截断带英文可见后缀，实际发生时 notices 说明；`section_id` 只供交叉引用，不作调用入口。
+
+### 3.4 `smart_read_search`
+
+| 参数 | 规则 |
+| :--- | :--- |
+| `path`、`query` | 均必填；query 为 1–1000 Unicode 码位，大小写不敏感 |
+| `limit` | 可省，默认与上限均为 100，只能往下调 |
+| `context` | 可省，默认 0，每条命中前后各 N 行，上限 50 |
+
+- 搜索范围只有 `path` 指定的一份文档。BM25 主层有命中即返回；全文档零命中才走英文拼写变体 fuzzy 兜底，CJK 不做模糊扩展，主层与兜底层不混合。支持关键词或自然语言查询，但不提供同义改写或向量语义召回。
+- `total_hits` 是全文档真实命中数，`shown_hits` 是本次交付数；条数与整次响应 40 KB 双闸先到先停。`truncated=true` 时 notices 区分是 limit/条数还是字节预算导致，不把“调大 limit”当作所有截断的通用建议。
+- 命中行格式为 `line method: text`。`exact` 表示该行含全部查询词，可用于确定性存在核对；`partial` 只含部分查询词；`fuzzy` 是英文拼写变体。存在非 exact 命中时 notices 解释三档，全 exact 不重复附加。
+- 长行围绕命中点聚焦，省略文本用 `…`，`…[+N matches]…` 表示该缺口还省略了 N 次命中；完整原文转 section 读取。`context_delivered` 恒定回带请求值、实际交付上下文行数和是否被预算裁减。
+- 命中行号可直接给 `section_line`；首标题前散行也能命中和下钻。空命中是成功的空清单，不是错误。
+
+### 3.5 拒绝与降级路径
+
+- 非 Markdown 扩展名、二进制魔数、超文件大小、白名单越界、文件不存在或不可访问，都走业务失败响应；未读到文件时 `structure_level: "none"`。
+- 无标题不等于失败：能解析但无章节树时按段落分组，回 `paragraphs` 与 `structure_level_reason`；空文件回 `none` 和 `Empty file; no readable content`。
+- 配置文件 JSON/字段类型无法解读时白名单 fail-closed；便利配置字段写错只回退默认并给 stderr 提醒，不改变读取契约。
+
+---
+
+## 四、限制与开关
+
+**硬限制**（不是配置项，是 v1 的设计边界）
+
+- 只收 `.md` / `.markdown`；二进制、PDF、ZIP 伪装成 `.md` 都会被魔数嗅探拦下。
+- 单文件 ≤ **2 MiB**（判定用 `stat` 的字节数，超限**不把文件读进内存**即拒）。
+- 零网络、零外部存储：解析缓存都在进程内存，重启即清空；**无会话概念**，全面无状态。
+
+**默认行为里几个会被问到的数**（真源在 `src/config.ts`，这里只说职责，取值去读它）
+
+| 行为 | 受什么管 |
+| :--- | :--- |
+| 一窗目录给多少 | 双闸先到先停：**整次响应 ≤ 40 KB** + **目录 ≤ 2000 物理行** |
+| 多大的目录开始只给骨架 | 条目数越过 80 → 默认只铺开前 2 层（深层以"子节数"表意，用 `depth=1` 展开） |
+| 一节正文多少字节后截断续读 | 6000；`depth` 展开总预算 16000 |
+| 一次搜索给多少命中 | **≤ 100 条**（`limit` 只往下调）与**整次响应 ≤ 40 KB** 双闸先到先停；前后文 `context` 上限 50 |
+| 缓存活多久 | 解析缓存 5 分钟 TTL + 64 MiB 字节闸；无会话概念，缓存是进程里唯一的共享态 |
+
+**用户配置文件：`~/.smartread/config.json`**（安全边界 + 便利开关，用文件不用环境变量）
+
+```json
+{ "allowedDirs": ["/path/to/docs", "/path/to/projects"], "maxFileSizeBytes": 524288, "telemetry": { "enabled": true }, "outlineFirstLineEnabled": true, "outlineFirstLineChars": 40, "tagTokenizer": "icu" }
+```
+
+- **没有这个文件 = 全放行**（个人使用零摩擦）。
+- 有文件但读不出来（JSON 语法错、字段类型错）= **拒绝一切读取并说明原因**：白名单是你显式划的边界，静默失效比报错危险。
+- 比对前先 `realpath` 解析，符号链接逃不出去；Windows 下大小写与正反斜杠已归一。
+- `allowedDirs` 里 `~` 可指主目录：`~/docs`、`~\docs`、`~` 本身都会展开；`~user`、`$HOME`、`%USERPROFILE%` 不展开也不报错（请写绝对路径）。展开只是写法便利、不圈禁在主目录内——`~/../etc` 与直接写绝对路径等价（配置文件本身就是信任根）。
+- 便利字段（`telemetry` / `structureQuality` / `outlineFirstLineEnabled` / `outlineFirstLineChars` / `tagTokenizer`）解读失败只回退默认，不牵连读取，但启动时会在 stderr 逐条点名是哪个字段写错了。`telemetry`、`structureQuality` 必须写成 `{ "enabled": true }` 这种对象形态，写成 `"telemetry": true` 会被忽略（会收到提醒）。
+- `tagTokenizer`（大纲 tags 的切词策略，默认 `icu`）：`icu` 用 Node 内置的 `Intl.Segmenter`，零依赖零数据文件；`jieba` 会探测本机安装的 `@node-rs/jieba`（本工具不自带，需你在自己的项目里装），没装到则回退 `icu` 并在启动时点名；`auto` 有则用、无则静默回退 `icu`。
+- 遥测开了之后日志落在 **`~/.smartread/metrics/YYYYMMDD.jsonl`**（按日切分，只记元数据、永不记文档内容，写失败静默）。回读出周级轨迹报告：`npm run analyze:metrics [天数=7]`。
+
+**开关：正文首行进不进目录（默认关）**
+
+打开后，叶子节会在目录行之后**另起一行**给出该节正文的第一句话（前 40 字，超出加省略号），行末那个单独的数字是**这句话自己所在的行号**：
+
+```
+### 1.1 要解决的问题 {11-22 0 366}
+- 主流 Agent（Claude Code、Cursor、Open Interpr… {13}
+```
+
+- 有子节的节不给（那类节的首行往往就是第一个子节的标题，重复且没用）；**降级文档的段落组会给**——那种目录里这是唯一线索。
+- 它对大目录的影响取决于**骨架可见层里有没有叶子**：追加与否只看该节是不是叶子（`children_count === 0`），与目录是否折叠无关——折叠成骨架的目录只要可见层有叶子就照样追加。语料 structured / wide 实测零影响只是巧合条件（可见两层恰好全是父节），不是机制保证；中小文档和降级散文会变（本仓 PRD 30 行 → 54 行）。
+- 为什么要留这么个东西：它是个**待验证的假设**——同一份文档带/不带每节开头那句话，哪种更容易让读的人选对该去的节。评测台会拿它当自变量。
+- 现在怎么打开：在 `~/.smartread/config.json` 里加 `"outlineFirstLineEnabled": true`（便利字段，写错了只回退默认、不影响读取）。截断长度用 `"outlineFirstLineChars": 60` 调（默认 40）。
+
+**开关：结构质量评分（实验性，默认关）**
+
+目录响应里的 `structure_quality` 字段（四项文本统计指标加权总分 + 采样建议）**默认不返回**。它当前是实验性旁路观察：语言不变性验证（同内容中英直译对照）实证四项指标对中文与中英混排文档被系统性压低，口径重校准完成前不作为任何行为依据（评分不再触发目录折叠，折叠只看目录规模）。需要观察时可显式开启：在 `~/.smartread/config.json` 里加 `"structureQuality": { "enabled": true }`（便利字段，写错只回退默认、不影响读取）。
+
+评分器本身**不会被删除**——这是实验性开关，不是功能移除；口径校准方向明确（消除对 CJK 的系统性压低），修好后即可默认打开。
+
+---
+
+## 五、v1 不做的事
+
+- **语义检索（同义改写召回）**：v1 以 BM25 主层、CJK bigram/单字索引与英文编辑距离兜底先行。编辑距离只兜英文拼写变体，兜不了"认证"→"登录"这类同义改写——这类召回留到 v2，且届时须有评测数据支撑才做。
+- **本地语义模型**：不做。包体、三平台 CI、首搜延迟、阻塞四项代价留给 v2 再付。
+- **多格式**：只收 Markdown。二进制、PDF、ZIP 即使改名成 `.md` 也会被魔数嗅探拦下。
+- **写回 / 编辑**：只读。所有写入、编辑能力都交给原生工具。
+
+---
+
+## 六、想深挖"为什么这么设计"
+
+设计取舍与决策过程全在仓内文档（**未随 npm 包发布**——`files` 只发 `dist` 与 README，`LICENSE` 由 npm 无条件带上；请看源码仓）：
+
+- `docs/tech/DECISIONS.md` — **裁定总账**：每条裁定的主题、方案出处、落地记录与现行状态（哪些被改判过）
+- `docs/tech/内部审查索引.md` — **内部审查索引**：文档里出现的每一处「内部审查『…』」在这里都能查到主题与落点
+- `docs/prd/20260914_PRD_结构感知渐进式文档阅读.md` — 接口契约与验收标准（§3 契约、§4 降级与缓存行为、§5 AC、第六部分"我们发誓不做的事"）
+- `docs/design/` — 各里程碑的设计裁定（token 经济与结构保真、章节定位改判、响应包装契约拆分等）
+- `docs/tech/impl/` — 每批实现裁定、校准值与踩坑（易腐数值只写在这里，且带测量日）
+- `docs/tech/` — 竞品调研与「与通用工具的边界」分析
+- `AGENTS.md` — 协作硬约束（含"章节定位照抄目录那一行、严禁数组下标"那条红线）
+
+**开发**：`npm run check`（默认档，脏区/依赖/lint 对基线/重复代码/格式/类型/全量测试 + 守卫确定性检查项）、`check:fast`（秒级五项：四项 CORE + 定向格式）、`check:full`（加构建、knip、完整守卫）。提交前不必手跑——`.husky/pre-commit` 跑的就是默认档，红的提交不出去。度量台：`npm run bench:gen && npm run bench:perf`，断言侧 `npm run check:perf`。
+
+---
+
+## 七、许可证
+
+MIT，见 `LICENSE`。选它的理由：与依赖栈一致——`unified` / `remark-*` / `zod` 全是 MIT，生态传播优先。

@@ -52,6 +52,7 @@ describe("isDocsOnlyChange（G16 快速通道判据，按路径来源不按后�
     expect(isDocsOnlyChange(["docs/prd/x.md"])).toBe(true);
     expect(isDocsOnlyChange(["docs/a.md", "docs/b.md"])).toBe(true);
     expect(isDocsOnlyChange(["README.md"])).toBe(true);
+    expect(isDocsOnlyChange(["README.zh-CN.md"])).toBe(true);
     expect(isDocsOnlyChange(["AGENTS.md", "docs/a.md"])).toBe(true);
   });
   it("tests/fixtures 的 .md 是测试前提，算代码改动", () => {

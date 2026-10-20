@@ -10,8 +10,10 @@ import { join, posix } from "node:path";
 /**
  * G16 快速通道判据（2026-10-06 门禁假绿面 §一-1 改）：按**路径来源**，不按后缀——
  * 仅 `docs/` 目录与仓库根说明文件算纯文档改动；`tests/fixtures/*.md` 是测试前提，算代码改动。
+ * 根说明文件放行 `README` 的语言变体（`README.zh-CN.md` 这类，2026-10-20 开源双语版落地时补）。
  */
-export const ROOT_DOC_FILE = /^(?:README|AGENTS|CHANGELOG|LICENSE|CONTRIBUTING)(?:\.[a-z]+)?$/i;
+export const ROOT_DOC_FILE =
+  /^(?:README(?:[.-][a-z]{2}(?:-[A-Za-z]{2})?)?|AGENTS|CHANGELOG|LICENSE|CONTRIBUTING)(?:\.[a-z]+)?$/i;
 export const isDocsOnlyChange = (files) =>
   files.length > 0 && files.every((f) => f.startsWith("docs/") || (!f.includes("/") && ROOT_DOC_FILE.test(f)));
 
