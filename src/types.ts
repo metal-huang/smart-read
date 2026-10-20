@@ -178,7 +178,7 @@ interface ScoreMetrics {
   heading_density: number;
   /** 全文字节数 / 段落数（E1：原 avg_paragraph_tokens） */
   avg_paragraph_bytes: number;
-  /** 相邻段落 bigram Jaccard 重叠率均值 */
+  /** 相邻段落词级 Jaccard 重叠率均值（ICU 切词；功能词按段落文档频率自适应剔除） */
   lexical_cohesion: number;
   /** top10 高频词的段间分布熵（归一） */
   top_term_dispersion: number;

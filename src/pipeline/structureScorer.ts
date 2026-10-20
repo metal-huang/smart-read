@@ -1,10 +1,20 @@
 /**
  * StructureScorer（设计 §5.4A）：结构质量评分器，零依赖特征打分。
  * 把二值 mode 降级泛化为连续分 [0,1] + 三档策略提示；纯读取时派生数据。
- * 四指标：标题密度 / 平均段落长度 / 相邻段落 bigram 衔接率 / top 高频词段间分布熵。
+ * 四指标：标题密度 / 平均段落长度 / 相邻段落词级衔接率 / top 高频词段间分布熵。
+ *
+ * 2026-10-17 改判（口径重校准第一批）：衔接率与离散度改用词级切分，不再用 CJK bigram。
+ * bigram 口径下英文整词与中文双字滑窗的候选空间不对称（英文一个词一个候选，中文 n 字 run 有
+ * n-1 个候选），中英直译对照 en/zh 总分比 1.23；换词级切分后落到 0.98。且**不需要停用词表**——
+ * 词级切分下再叠人工停用词会把中文削过头（en/zh 比值掉到 0.54）。功能词改用语言中立的
+ * 自适应口径剔除：出现在超过半数段落、且至少跨 3 段的词（见 functionalWords）。
+ *
+ * 切分策略锁 ICU，不跟随 tags 的 jieba 配置：jieba 只改 CJK 侧，会让 en/zh 比值从 1.14 恶化到
+ * 1.59，且结果随用户机器是否装包而变，评分不可复现。锁 ICU 后同一份文档在任何机器上同分。
  */
 import { CONFIG } from "../config.js";
-import { tokenize, bigramSet, jaccard } from "../search/tokenizer.js";
+import { jaccard } from "../search/tokenizer.js";
+import { createIcuTokenizer } from "../search/wordTokenizer.js";
 import { sliceLines, buildLineStarts } from "./sectionIndexer.js";
 import type { ParseResult, HeadingDraft } from "./structureParser.js";
 import type { StructureScore } from "../types.js";
@@ -21,10 +31,25 @@ export type { StructureScore };
 const HEADING_DENSITY_CAP = 7.4; // ≥7.4 标题/2KB 视为满分（= 旧「8 标题/千 token」× r≈2.16 的字节等值）
 const PARAGRAPH_IDEAL_BYTES = 430; // ≤ 此值段落长度分量满分（旧 200 token × r）
 const PARAGRAPH_BAD_BYTES = 1720; // ≥ 此值段落长度分量 0 分（旧 800 token × r）
-const COHESION_CAP = 0.12; // bigram Jaccard ≥ 此值衔接分量满分
+/**
+ * 词级 Jaccard ≥ 此值衔接分量满分。
+ * 2026-10-17 随切分口径重标：bigram 时代是 0.12（中文候选空间被 n² 撑大，分母虚高）。
+ * 新端点按「总分分布与旧口径对齐」标定：<local-corpus> 3000 份真实中文长文上扫 0.14–0.26，
+ * 总分 p05/p10/p25/p50/p75/p90/p95 七分位与旧口径的 L1 距离在 0.18 处最小（0.160），
+ * 均值差 0.002。这样 0.3 / 0.6 两个档位阈值的语义不变，只是中文不再被系统性压分。
+ */
+const COHESION_CAP = 0.18;
 const TOP_TERM_COUNT = 10;
-/** 高频词预过滤：出现在 >50% 段落中的词视同功能词，不参与离散度计算 */
+/** 自适应停用词：出现在 >50% 段落中的词视同功能词 */
 const STOPWORD_DF_RATIO = 0.5;
+/**
+ * 但段落太少时 df 比值没有判别力：n=2 时任何共现词 df/n 恒为 1，过滤会把唯一的重叠信号清空，
+ * 衔接率恒为 0。故 n < 3 时不做过滤，比值口径只在 3 段及以上启用。
+ */
+const STOPWORD_MIN_PARAGRAPHS = 3;
+
+/** 评分器专用切分策略（锁 ICU，见头部注释；不复用 Runtime 的 tags 策略） */
+const TOKENIZER = createIcuTokenizer();
 
 const clamp01 = (x: number): number => Math.min(1, Math.max(0, x));
 
@@ -47,11 +72,37 @@ function strategyHint(score: number): string {
   return "Sparse structure; prefer smart_read_search and paragraph chunks over progressive drill-down";
 }
 
+/**
+ * 自适应停用词集合：出现它的段落数占比超过 STOPWORD_DF_RATIO 即判为功能词。
+ * 与语言无关——中文「的/是/在」和英文「the/of/and」都会被同一套规则捞出来，不需要维护词表。
+ * 段落数不足 STOPWORD_MIN_PARAGRAPHS 时不过滤（见该常量注释）。
+ */
+function functionalWords(paraTokens: string[][]): Set<string> {
+  const n = paraTokens.length;
+  const stop = new Set<string>();
+  if (n < STOPWORD_MIN_PARAGRAPHS) return stop;
+  const df = new Map<string, number>();
+  for (const tokens of paraTokens) {
+    for (const t of new Set(tokens)) df.set(t, (df.get(t) ?? 0) + 1);
+  }
+  for (const [term, d] of df) {
+    if (d / n > STOPWORD_DF_RATIO) stop.add(term);
+  }
+  return stop;
+}
+
+/** 相邻段落 Jaccard 均值（<2 段无法计算，视为满分中性） */
+function meanAdjacentJaccard(sets: Set<string>[]): number {
+  if (sets.length < 2) return 1;
+  let sum = 0;
+  for (let i = 0; i < sets.length - 1; i++) sum += jaccard(sets[i], sets[i + 1]);
+  return sum / (sets.length - 1);
+}
+
 /** top 高频词的段间分布熵（归一至 [0,1]）：熵高 = 词均匀散落各段 = 主题离散 */
-function termDispersion(paragraphTexts: string[]): number {
-  const n = paragraphTexts.length;
+function termDispersion(paraTokens: string[][], stop: Set<string>): number {
+  const n = paraTokens.length;
   if (n < 2) return 0;
-  const paraTokens = paragraphTexts.map(tokenize);
   const paraSets = paraTokens.map((t) => new Set(t));
 
   // 全文词频 + 文档频率预过滤（功能词剔除）
@@ -66,7 +117,7 @@ function termDispersion(paragraphTexts: string[]): number {
     }
   }
   const candidates = [...freq.entries()]
-    .filter(([t]) => (df.get(t) ?? 0) / n <= STOPWORD_DF_RATIO)
+    .filter(([t]) => !stop.has(t))
     .sort((a, b) => b[1] - a[1])
     .slice(0, TOP_TERM_COUNT);
   if (candidates.length === 0) return 0;
@@ -116,17 +167,15 @@ export function scoreStructure(parse: ParseResult, totalBytes: number): Structur
   // 指标 2：平均段落长度
   const avgParagraphBytes = parse.paragraphs.length > 0 && totalBytes > 0 ? totalBytes / parse.paragraphs.length : 0;
 
-  // 指标 3：相邻段落 bigram 衔接率均值（<2 段无法计算，视为满分中性）
-  let cohesion = 1;
-  if (paragraphTexts.length >= 2) {
-    const sets = paragraphTexts.map(bigramSet);
-    let sum = 0;
-    for (let i = 0; i < sets.length - 1; i++) sum += jaccard(sets[i], sets[i + 1]);
-    cohesion = sum / (sets.length - 1);
-  }
+  // 词级切分与功能词只算一次，指标 3 / 4 共用
+  const paraTokens = paragraphTexts.map((t) => TOKENIZER.words(t));
+  const stop = functionalWords(paraTokens);
+
+  // 指标 3：相邻段落词级衔接率均值（<2 段无法计算，视为满分中性）
+  const cohesion = meanAdjacentJaccard(paraTokens.map((t) => new Set(t.filter((w) => !stop.has(w)))));
 
   // 指标 4：top 高频词段间分布熵（<2 段无法计算，视为 0）
-  const dispersion = termDispersion(paragraphTexts);
+  const dispersion = termDispersion(paraTokens, stop);
 
   // 归一化分量
   const cHeading = clamp01(headingDensity / HEADING_DENSITY_CAP);
