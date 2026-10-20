@@ -461,7 +461,7 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
   const limits: OutlineLimits = { maxBytes: CONFIG.outlineWindowMaxBytes, maxLines: CONFIG.outlineWindowMaxLines };
   const firstLineChars = rt.policy.convenience.outlineFirstLineChars;
   const isFirstWindow = args.outline_from_line === undefined;
-  const build = (window: OutlineWindow, fromLine: number | undefined) =>
+  const build = (window: OutlineWindow, fromLine: number | undefined, envelopeOnly = false) =>
     outlineEnvelope({
       docVersion,
       p,
@@ -471,6 +471,7 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
       isFirstWindow,
       firstLineChars,
       parseMs,
+      envelopeOnly,
     });
   // 主闸量的是**整次响应**的字节（裁定 22），而信封其余部分（名片原文、评分、指南、hint）不随窗口变：
   // 撞闸时把这部分真实开销从字节闸里扣掉、重装一次。2026-09-26 审查返修：截断态翻转本身会多长
@@ -494,7 +495,7 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
   // 字节预算可 ≤0，「首条无条件交付」会合法越闸）：两轮后仍越闸就退化为只给信封不给目录文本；
   // 续读游标照留（truncated 时 pagingNote/hint 不变），fromLine 传 undefined 以免误报"越过最后一条"
   if (Buffer.byteLength(JSON.stringify(built.envelope), "utf8") > limits.maxBytes) {
-    built = build({ ...window, entries: [] }, undefined);
+    built = build({ ...window, entries: [] }, undefined, true);
     built.envelope.notices = [
       ...(built.envelope.notices ?? []),
       "Fixed response overhead exhausted the budget: only the envelope and metadata are returned; outline text omitted",
@@ -502,6 +503,48 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
   }
   recordEnvelopeMetric(built.input, built.envelope, rt.metricsSink);
   return finalizeEnvelope(built.envelope, opened.notice);
+}
+
+/** 盈亏节数：读 k 节走本服务更省，超过就整读更省。空文档/无节文档钳到 1 */
+function breakEvenSections(p: ParsedDoc): number {
+  const totalSections = p.outline.totalEntries;
+  // D 取 sizeBytes（stat 的真实文件字节），与同一响应里 file_meta.size_bytes 同源——模型拿这个数做比较，
+  // 判据也必须用同一个分母。不用 totalBytes：那是剥 BOM、UTF-8 解码后的字节，BOM 与非 UTF-8 文件上会分叉。
+  const docBytes = p.sizeBytes;
+  if (docBytes <= 0 || totalSections <= 0) return 1;
+  const envelope = CONFIG.sectionEnvelopeBytes;
+  return Math.max(1, Math.floor((totalSections * docBytes) / (docBytes + totalSections * envelope)));
+}
+
+/** 成本句：单复数随 k 走，单位由调用方给（section / chunk） */
+function costSentence(k: number, unit: string): string {
+  const kb = Math.round((CONFIG.sectionEnvelopeBytes / 1024) * 10) / 10;
+  return `Each call here adds about ${kb} KB of metadata before content, so reading more than about ${k} ${unit}${k === 1 ? "" : "s"} of this file costs more than reading it whole.`;
+}
+
+/**
+ * 阅读成本判据（裁定 34）：把盈亏节数算成模型能直接比较的一个数，不让模型套公式。
+ * k* = N×D / (D + N×E)。走本服务读 k 节的成本是 k×(D/N) + k×E，整读是 D，两者相等时解出 k*。
+ * k* 越小，这份文档越不适合渐进式读取；模型只需数它打算读几节，与印出的数字比一次。
+ * 成本判据是一次性决策辅助，续读窗重复发只是每窗多付 270~370B，故只在首窗发。
+ * envelopeOnly 供 40KB 兜底分支使用：那次响应连目录文本都装不下，判据同样省掉。
+ */
+function readingGuide(p: ParsedDoc, isFirstWindow: boolean, pagingNote: string, envelopeOnly: boolean): string {
+  if (!isFirstWindow || envelopeOnly) return pagingNote.trimStart();
+  if (p.structureLevel === "none")
+    return `No sections were extracted from this file; reading it directly is the only option.${pagingNote}`;
+  const k = breakEvenSections(p);
+  if (p.structureLevel === "paragraphs") {
+    return `No heading structure; content is grouped into paragraph chunks. Locate with smart_read_search, then read the matching chunk with smart_read_section. ${costSentence(k, "chunk")}${pagingNote}`;
+  }
+  if (k >= CONFIG.outlineSmallDocThreshold) {
+    return `Targeted reading only. To locate content, call smart_read_search first, then copy a chosen outline row (heading or start line) into smart_read_section. For a full read or a general gist, use the built-in file reader instead. ${costSentence(k, "section")}${pagingNote}`;
+  }
+  // 目录已分页时不能说「别翻页」——那与紧接着的续读游标自相矛盾，只保留「正文小、整读更省」
+  const lead = pagingNote
+    ? "Sections here are individually small. For bulk reading use the built-in file reader; use this tool only for a specific section you already know by name."
+    : "Too small to page through: prefer the built-in file reader, and use this tool only for a specific section you already know by name.";
+  return `${lead} ${costSentence(k, "section")}${pagingNote}`;
 }
 
 /** 大纲响应的组装。撞过字节闸的响应会走多轮（handleOutline 的迭代回校），所以它必须是无副作用的纯构造 */
@@ -514,6 +557,8 @@ interface OutlineResponseInput {
   isFirstWindow: boolean;
   firstLineChars: number;
   parseMs?: number;
+  /** 40KB 兜底分支：连目录都装不下时，成本判据同样省掉 */
+  envelopeOnly?: boolean;
 }
 
 function outlineEnvelope({
@@ -525,11 +570,11 @@ function outlineEnvelope({
   isFirstWindow,
   firstLineChars,
   parseMs,
+  envelopeOnly = false,
 }: OutlineResponseInput): { input: EnvelopeInput; envelope: Envelope } {
   const rendered = p.outline;
   const degraded = p.structureLevel === "paragraphs";
   const totalSections = rendered.totalEntries;
-  const totalBytes = p.totalBytes;
   const pagingNote = window.truncated
     ? // truncated ⇒ next_outline_from_line 必非 null（paginateOutline 的不变量），原 `?? 1` 是死分支
       ` ${window.remaining_entries} outline entries remain after this window (${rendered.entries.length} in the presentation sequence; ${totalSections} sections in the document). Continue with ${outlineFromLineHint(
@@ -565,9 +610,7 @@ function outlineEnvelope({
     structure_quality: p.score
       ? { score: p.score.score, strategy_hint: p.score.strategy_hint, metrics: p.score.metrics }
       : undefined,
-    reading_guide: degraded
-      ? `No heading structure was detected; the document is grouped into ${totalSections} paragraph chunks. Read chunks progressively with smart_read_section, or locate content with smart_read_search.${pagingNote}`
-      : `This document has ${totalSections} sections and is ${Math.round(totalBytes / 1024)} KB. Read progressively with smart_read_section and depth; use smart_read_search to locate specific content.${pagingNote}`,
+    reading_guide: readingGuide(p, isFirstWindow, pagingNote, envelopeOnly),
   };
 
   const hints: string[] = [];

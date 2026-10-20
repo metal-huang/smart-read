@@ -169,6 +169,7 @@ The supplied coordinates (start line 4, expected end line 6) do not match this s
 - `presentation.form`：`tree` = 未折叠、未瘦身的完整树呈现；`compact` = 导航成本过高时收掉正文首行追加；`flattened` = 有折叠或按段落组降级平铺。`folded_below_level` 给出折叠线，`children_count` 继续表达被折掉的直接子节数；用 `smart_read_section(section_line=..., depth=1)` 展开。
 - 首窗 notices 解释目录行格式；续读窗不重复。目录超过整次响应 40 KB 或 2000 物理行任一预算时，`truncated=true` 并回 `next_outline_from_line` 与 `remaining_entries`，把游标和戳原样回传续读。
 - `file_meta` 给路径、格式与文件字节数；`frontmatter` 单独给文档头字段与原文截断信息。`structure_quality` 是**实验性特性，默认关闭**（2026-10-16）：需在配置文件里 `"structureQuality": { "enabled": true }` 显式开启，开启后给评分（`score`）、策略提示（`strategy_hint`）与四项文本指标。无标题文档回 `structure_level: "paragraphs"`，以 `(Paragraph group N)` 作为伪目录标题，不把它冒充真实章节。
+- `reading_guide`（裁定 34）是这份文档的用法判定，不是规模复述：首窗按文档规模印出**盈亏节数** `k* = floor(N×D / (D + N×E))`（`N` 节数、`D` 取 `file_meta.size_bytes`、`E` 单次调用除正文外的固定开销 2000 字节；结果下界为 1），并写明超过该节数后整读比逐节读更省。判定顺序：无结构（`structure_level=none`）只说直读是唯一选项 → 无标题（`paragraphs`）以 chunk 为单位给同一判据 → `k* < 8` 建议用内置读取器（目录已分页时改说「各节很小」，不再说「别翻页」）→ 其余给定位型指引（search 先行、目录行下钻）。成本判据只在首窗发；续读窗只留续读提示，到末窗为空串。
 
 ### 3.3 `smart_read_section`
 

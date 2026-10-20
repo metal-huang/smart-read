@@ -97,6 +97,16 @@ export const CONFIG = {
    */
   degradedChunkByteBudget: 3_000,
   /**
+   * 单次 section 调用除正文外的固定开销（裁定 34，2026-10-15）：用于 outline 回带的盈亏节数
+   * k* = N×D / (D + N×E)。实测依据为 174 次 section 响应的逐字段拆解（children 755 + hint 491 +
+   * 顶层字段与 JSON 结构 340 + breadcrumb 242 + section_path/section_id 160 = 1,988B），取整为 2000。
+   * 只计调用边际开销：tools/list 与 instructions 在连接建立后是沉没成本，不进此值。
+   * payload 结构若精简（IMPL 裁定 33 §八 的 children/hint 待办），须同步重新标定。
+   */
+  sectionEnvelopeBytes: 2_000,
+  /** 盈亏节数低于此值时走「文档太小、别翻页」档（裁定 34，产品判断而非测量结果） */
+  outlineSmallDocThreshold: 8,
+  /**
    * search 命中行原文的码位上限（批 B 裁定 2 紧凑配套①）：超出加 `…`。
    * 沿用旧"上下文预览 200 字符"的尺度，语义已随改判换成"每行原文限长"。
    */
