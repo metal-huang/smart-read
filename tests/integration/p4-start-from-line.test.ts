@@ -245,22 +245,25 @@ describe("P4：depth 与中点入场组合", () => {
 });
 
 describe("散行区双重量跨页恒定（2026-10-07 对抗复审 P2-1）", () => {
-  it("巨散行区续读：page2 的 direct_tokens/subtree_tokens 与 page1 逐字相等", async () => {
+  it("巨散行区续读：page2 的 direct_bytes/subtree_bytes 与 page1 逐字相等", async () => {
     const { client } = await setup();
     const p1 = (await section(client, { path: BIG_PREAMBLE_DOC, section_line: 1 })).payload as {
-      direct_tokens: number;
-      subtree_tokens: number;
+      direct_bytes: number;
+      subtree_bytes: number;
       truncated: boolean;
       next_content_offset: number | null;
     };
     expect(p1.truncated).toBe(true); // 前提：散行区确实超一跳预算、分了页
     const p2 = (
       await section(client, { path: BIG_PREAMBLE_DOC, section_line: 1, content_offset: p1.next_content_offset })
-    ).payload as { direct_tokens: number; subtree_tokens: number };
-    // 修复前取「content+remaining」= 从 offset 起的剩余窗口估算：5000 行散行实测 page1=86771、
-    // page2=83101，同一区域两页两个值；修复后两页都恒等于散行区整体估算
-    expect(p2.direct_tokens).toBe(p1.direct_tokens);
-    expect(p2.subtree_tokens).toBe(p1.subtree_tokens);
-    expect(p1.direct_tokens).toBe(p1.subtree_tokens); // 散行区无子节，两重量同值
+    ).payload as { direct_bytes: number; subtree_bytes: number };
+    const fullBytes = Buffer.byteLength(
+      [...Array.from({ length: 300 }, (_, i) => `散行第${i + 1}行${"填充文字".repeat(12)}`), ""].join("\n"),
+      "utf8",
+    );
+    expect(p1.direct_bytes).toBe(fullBytes);
+    expect(p1.subtree_bytes).toBe(fullBytes);
+    expect(p2.direct_bytes).toBe(fullBytes);
+    expect(p2.subtree_bytes).toBe(fullBytes);
   });
 });

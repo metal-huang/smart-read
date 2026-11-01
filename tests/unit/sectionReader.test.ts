@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
 import { buildLineStarts, indexSections, sliceLines, type IndexedNode } from "../../src/pipeline/sectionIndexer.js";
-import { readSection, truncateAtBudget } from "../../src/pipeline/sectionReader.js";
+import { readPreamble, readSection, truncateAtBudget } from "../../src/pipeline/sectionReader.js";
 import { CONFIG } from "../../src/config.js";
 
 const SOURCE = `# 根节
@@ -210,33 +210,66 @@ describe("字节账本自洽（设计 §3.2-4/5 减法；E1 起字节精确计�
   const para = "这是一段用于撑大篇幅的测试文本，包含足够多的中文常用字，以便触发单节字节预算截断逻辑，编号";
   const giantSource = `# 巨型节\n\n${Array.from({ length: 120 }, (_, i) => `${para}${i}。`).join("\n\n")}\n`;
 
-  it("每跳预算守约、remaining 单调递减至 0、各跳字节之和与整节精确值恒等", () => {
-    const { index, lineStarts } = setup(giantSource);
-    const node = index.get("s-巨型节")!;
-    const expected = sliceLines(giantSource, lineStarts, node.lineRange[0], node.meta.directEndLine);
-    const exactTotal = Buffer.byteLength(expected, "utf8");
-
+  function expectPagedByteAccounting(
+    full: string,
+    read: (offset: number | undefined) => ReturnType<typeof readSection>,
+  ) {
     let offset: number | undefined = undefined;
+    let assembled = "";
     let deliveredBytes = 0;
-    let prevRemaining = Number.POSITIVE_INFINITY;
     let hops = 0;
     for (;;) {
-      const { payload } = readSection(node, index, giantSource, lineStarts, 0, offset);
+      const { payload } = read(offset);
+      assembled += payload.content;
       deliveredBytes += payload.content_bytes;
-      expect(payload.content_bytes).toBeLessThanOrEqual(CONFIG.sectionByteBudget + 150);
-      expect(payload.remaining_bytes).toBeLessThan(prevRemaining);
-      prevRemaining = payload.remaining_bytes;
+      expect(payload.content_bytes).toBe(Buffer.byteLength(payload.content, "utf8"));
+      expect(payload.remaining_bytes).toBe(
+        Buffer.byteLength(full.slice(payload.next_content_offset ?? full.length), "utf8"),
+      );
       hops++;
       if (!payload.truncated) {
+        expect(payload.next_content_offset).toBeNull();
         expect(payload.remaining_bytes).toBe(0);
         break;
       }
       offset = payload.next_content_offset!;
       if (hops > 100) throw new Error("续读未收敛");
     }
-    // 字节计量无估算误差：拼接无丢无重（上方续读闭环测试已钉）⇒ 账本合计与整节精确字节恒等
-    expect(deliveredBytes).toBe(exactTotal);
+    expect(assembled).toBe(full);
+    expect(deliveredBytes).toBe(Buffer.byteLength(full, "utf8"));
     expect(hops).toBeGreaterThan(1);
+  }
+
+  it("多字节逐页：每页 remaining_bytes 精确等于 next 后缀的 UTF-8 字节数", () => {
+    const { index, lineStarts } = setup(giantSource);
+    const node = index.get("s-巨型节")!;
+    const full = sliceLines(giantSource, lineStarts, node.lineRange[0], node.meta.directEndLine);
+    expectPagedByteAccounting(full, (offset) => readSection(node, index, giantSource, lineStarts, 0, offset));
+  });
+
+  it("depth 展开后的多字节逐页账目同样精确", () => {
+    const source = `${giantSource}\n## 子节\n子节内容。\n`;
+    const { index, lineStarts } = setup(source);
+    const node = index.get("s-巨型节")!;
+    const child = index.get("s-巨型节--子节")!;
+    const full = `${sliceLines(source, lineStarts, node.lineRange[0], node.meta.directEndLine)}\n${sliceLines(source, lineStarts, child.lineRange[0], child.meta.directEndLine)}`;
+    expectPagedByteAccounting(full, (offset) => readSection(node, index, source, lineStarts, 1, offset));
+  });
+
+  it("文头零散行多字节逐页账目同样精确", () => {
+    const source = giantSource.slice(giantSource.indexOf("\n\n") + 2);
+    const { lineStarts } = setup(source);
+    const endLine = source.split("\n").length - 1;
+    const full = sliceLines(source, lineStarts, 1, endLine);
+    expectPagedByteAccounting(full, (offset) => readPreamble(source, lineStarts, endLine, offset));
+  });
+
+  it("多字节硬切路径的逐页交付与剩余字节账目精确", () => {
+    const source = `# 硬切\n${"🚀".repeat(2000)}\n`;
+    const { index, lineStarts } = setup(source);
+    const node = index.get("s-硬切")!;
+    const full = sliceLines(source, lineStarts, node.lineRange[0], node.meta.directEndLine);
+    expectPagedByteAccounting(full, (offset) => readSection(node, index, source, lineStarts, 0, offset));
   });
 });
 
