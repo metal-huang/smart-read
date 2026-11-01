@@ -1,7 +1,7 @@
 /**
  * analyze:metrics — 回读 ~/.smartread/metrics/*.jsonl，输出周级轨迹报告。
  *
- * 指标：平均每响应 token、响应/全文比、缓存命中率、调用序列分布。
+ * 指标：平均每响应字节、响应/全文比、缓存命中率、调用序列分布。
  * 用法：npm run analyze:metrics [天数=7]
  */
 import { readdirSync, readFileSync, existsSync } from "node:fs";
@@ -14,8 +14,8 @@ interface MetricRow {
   /** 2026-10-02 裁定 31 起不再记（无状态化）；旧日志里的行仍可能带它 */
   session_id?: string;
   doc_version?: string;
-  mode: string;
-  response_tokens: number;
+  structure_level: string;
+  response_bytes: number;
   truncated: boolean;
   cache_hit: boolean;
   path?: string;
@@ -69,18 +69,16 @@ for (const r of rows) {
 }
 
 const totalResponses = rows.length;
-const totalTokens = rows.reduce((s, r) => s + r.response_tokens, 0);
-const avgTokens = Math.round(totalTokens / totalResponses);
+const totalBytes = rows.reduce((s, r) => s + r.response_bytes, 0);
+const avgBytes = Math.round(totalBytes / totalResponses);
 const cacheHits = rows.filter((r) => r.cache_hit).length;
 const truncatedCount = rows.filter((r) => r.truncated).length;
 
-// 响应/全文比：只对 outline 响应算（它有 size_bytes 和 total_tokens_estimate）
+// 响应/全文比：只对 outline 响应算（它有 size_bytes）
 const outlineRows = rows.filter((r) => r.tool === "smart_read_outline" && r.size_bytes && r.size_bytes > 0);
 const avgRatio =
   outlineRows.length > 0
-    ? (outlineRows.reduce((s, r) => s + r.response_tokens / ((r.size_bytes ?? 1) / 4), 0) / outlineRows.length).toFixed(
-        3,
-      )
+    ? (outlineRows.reduce((s, r) => s + r.response_bytes / (r.size_bytes ?? 1), 0) / outlineRows.length).toFixed(3)
     : "N/A";
 
 // 工具调用分布
@@ -94,7 +92,7 @@ for (const [, list] of [...bySession.entries()].slice(0, 20)) {
 }
 
 console.log(`=== 遥测报告（近 ${days} 天，${totalResponses} 次响应）===`);
-console.log(`平均每响应 token：${avgTokens}`);
+console.log(`平均每响应字节：${avgBytes}`);
 console.log(`响应/全文比（outline）：${avgRatio}`);
 console.log(`缓存命中率：${((cacheHits / totalResponses) * 100).toFixed(1)}%（${cacheHits}/${totalResponses}）`);
 console.log(`截断率：${((truncatedCount / totalResponses) * 100).toFixed(1)}%（${truncatedCount}/${totalResponses}）`);

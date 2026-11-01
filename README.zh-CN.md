@@ -108,7 +108,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 例如同戳内的坐标提示形如：
 
 ```text
-The supplied coordinates (start line 4, expected end line 6) do not match this section's current range (7-9); returned using the current coordinates
+The supplied coordinate (line 4) does not match this section's current coordinates (the file version is unchanged because doc_version matches the current version): "1.1 要解决的问题" now spans lines 7-9; content was read anyway
 ```
 
 同名节有多处且无法靠行号唯一消歧时不猜，回候选清单让你补行号。

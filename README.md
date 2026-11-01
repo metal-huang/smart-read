@@ -108,7 +108,7 @@ The response carries `content` (including the original heading line), `section_i
 A same-stamp coordinate notice looks like:
 
 ```text
-The supplied coordinates (start line 4, expected end line 6) do not match this section's current range (7-9); returned using the current coordinates
+The supplied coordinate (line 4) does not match this section's current coordinates (the file version is unchanged because doc_version matches the current version): "1.1 The problem" now spans lines 7-9; content was read anyway
 ```
 
 When several sections share a name and line numbers cannot disambiguate them, it does not guess — it returns the candidates so you can add a line number.

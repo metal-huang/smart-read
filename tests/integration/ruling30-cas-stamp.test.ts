@@ -1,6 +1,6 @@
 /**
  * 裁定 30（2026-10-02）集成测试：CAS 版本戳闭环。
- * 钉子矩阵：戳一致才说「文件版本没变」；戳不符软照读 + 不归因措辞（不点名戳值、两种可能都摆上）；
+ * 钉子矩阵：戳一致才说「文件版本没变」；戳不符一律业务失败 + 不归因措辞（不点名戳值、两种可能都摆上）；
  * 戳不符 + content_offset ⇒ 游标作废 in-band 信封（绝不拿旧游标切新版本）；
  * 目录续读带戳、戳不符 ⇒ 从第一页重取；分层戳——mtime 恰整秒的粗粒度盘升级全文哈希，
  * 同尺寸、同 mtime 的内容改写照样被检出。
@@ -57,7 +57,7 @@ const section = (client: Client, path: string, args: Record<string, unknown>) =>
 beforeAll(writeDocs);
 afterAll(() => rmSync(TMP, { recursive: true, force: true }));
 
-describe("裁定 30：措辞三分叉", () => {
+describe("裁定 32 §7：同戳坐标照读、戳不符一律业务失败", () => {
   it("戳一致 ⇒ 坐标对不上时明说「文件版本没变——你带的版本戳与当前一致」", async () => {
     const client = await setup();
     const opened = await outline(client, SIMPLE_DOC);
