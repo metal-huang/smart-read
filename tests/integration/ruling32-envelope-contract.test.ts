@@ -213,7 +213,7 @@ describe("裁定 32 §5 验收：旧值域与旧字段不得残留在响应里",
   it("入参面已换名：line / upto 不再是参数（带旧参走 zod strict -32602）", async () => {
     const client = await setup();
     const doc = await outline(client, STRUCTURED);
-    // §6.1：line → section_line。带旧名走协议层错误，不进业务信封
+    // §6.1：line → section_line。带旧名走协议层错误，不进业务响应包装
     await expect(
       call(client, "smart_read_section", { path: STRUCTURED, line: 1, doc_version: doc.doc_version }),
     ).rejects.toThrow();

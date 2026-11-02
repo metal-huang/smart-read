@@ -117,7 +117,7 @@ describe("反斜杠静默无响应（本地工程台账 2026-10-05 条）", () =
   // （POSIX 合法字符），届时再放开 runIf。
   const itWin32 = it.runIf(process.platform === "win32");
 
-  itWin32("治本：hint 印正斜杠路径，path 值照抄回 JSON 合法；反斜杠路径调用本身正常出信封", async () => {
+  itWin32("治本：hint 印正斜杠路径，path 值照抄回 JSON 合法；反斜杠路径调用本身正常出响应包装", async () => {
     await assertHintForwardSlash(STRUCTURED);
   });
 
@@ -140,7 +140,7 @@ async function assertHintForwardSlash(docPath: string): Promise<void> {
   const [ct, st] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(st), client.connect(ct)]);
 
-  // Windows 上 docPath 是反斜杠绝对路径：合法转义送入，业务链路与正斜杠等价，必须出正常信封
+  // Windows 上 docPath 是反斜杠绝对路径：合法转义送入，业务链路与正斜杠等价，必须出正常响应包装
   const result = await client.callTool({ name: "smart_read_outline", arguments: { path: docPath } });
   const env = JSON.parse(
     (result.content as Array<{ type: string; text: string }>).find((c) => c.type === "text")!.text,

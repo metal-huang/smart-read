@@ -81,7 +81,7 @@ function num(id: string, value: number): number {
 
 /**
  * 响应体精确字节（E1 2026-10-08：全仓规模一把尺，Buffer.byteLength 精确可数、原折算估算退役）。
- * 大纲自裁定 20 起是 Markdown 目录行文本，体积类指标一律直接量这块文本（连同信封一起编码会虚高）。
+ * 大纲自裁定 20 起是 Markdown 目录行文本，体积类指标一律直接量这块文本（连同响应包装一起编码会虚高）。
  */
 const bodyBytes = (payload: unknown): number => Buffer.byteLength(JSON.stringify(payload), "utf8");
 const wireBytes = (wire: string): number => Buffer.byteLength(wire, "utf8");
@@ -149,7 +149,7 @@ async function measureOne(key: Key): Promise<void> {
     num("outline_cold_ms", coldMs);
     num("outline_hot_ms", hotMs);
     num("first_window_body_bytes", firstBody);
-    // 裁定 22 的主闸量的就是这个：整次响应的 UTF-8 字节（含信封、评分、指南、名片原文）
+    // 裁定 22 的主闸量的就是这个：整次响应的 UTF-8 字节（含响应包装、评分、指南、frontmatter 信息区原文）
     num("first_window_response_bytes", Buffer.byteLength(JSON.stringify(hot), "utf8"));
     num("first_window_ratio_pct", +((firstBody / docBytes) * 100).toFixed(2));
     metric(
@@ -174,7 +174,7 @@ async function measureOne(key: Key): Promise<void> {
       `双闸 ${CONFIG.outlineWindowMaxBytes} 字节(整次响应) / ${CONFIG.outlineWindowMaxLines} 行，序列共 ${full.entries.length} 条`,
     );
     // search 整次响应字节（批 B 裁定 2 的 40 KB 闸在度量台的探头，2026-10-06 台账条 4）：
-    // 信封不含任何计时字段、检索与排序全确定 ⇒ 字节数逐次全等，走确定性守卫表。
+    // 响应包装不含任何计时字段、检索与排序全确定 ⇒ 字节数逐次全等，走确定性守卫表。
     // query="批次 100" 命中超百条、真撞字节闸（2026-10-06 实测 40717 B，距闸 243 B）——
     // 这个探头同时证明"闸在工作"：实现放超或闸值脱钩都会红。
     const [searchEnv] = await timed(() => handleSearch({ query: "批次 100", path }, rt));

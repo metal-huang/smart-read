@@ -13,7 +13,7 @@
  *   本身就是命中的行与已印过的行不重复当上下文印。
  *
  * 双闸先到先停：条数（调用方已把 limit 与固定上限取过 min）+ 结果文本字节数
- * （`Buffer.byteLength` 精确算；信封其余开销由调用方预扣后传入）。按"一条命中及其
+ * （`Buffer.byteLength` 精确算；响应包装其余开销由调用方预扣后传入）。按"一条命中及其
  * 上下文"为一个交付单元过闸，保证游标单调、锚点不孤悬。**首单元同样过闸**（2026-10-04
  * P4 修复：旧口径"首单元无条件交付"会被 `context=50` + 宽行顶穿 40 KB——最坏 101 行
  * ×200 码位×3 字节 ≈ 60 KB）：单元内**命中行与锚点必须完整保住**，前/后上下文行在剩余
@@ -58,7 +58,7 @@ export interface FormattedHits {
   text: string;
   /** 实际印出的命中条数 */
   shownHits: number;
-  /** 命中的总条数（未受闸影响的真实值，信封的 total_hits） */
+  /** 命中的总条数（未受闸影响的真实值，响应包装的 total_hits） */
   totalHits: number;
   /** shownHits < totalHits 即真（条数闸或字节闸先到） */
   truncated: boolean;

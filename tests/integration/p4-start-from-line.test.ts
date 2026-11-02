@@ -1,8 +1,8 @@
 /**
  * P4 巨节中点入场（2026-10-04）：smart_read_section 的 start_from_line 入参端到端验收。
  * 覆盖：基本中点入场（段首回退 + 截头 notice）、落点在首段（无截头）、落出本节（in-band
- * 失败信封）、落进子节（notice + 子节把手 hint）、与 content_offset 同给（offset 胜）、
- * 散行区穿线（直读 + 落出散行区）、depth=1 时子节照常交付。
+ * 失败响应包装）、落进子节（notice + 子节定位凭据 hint）、与 content_offset 同给（offset 胜）、
+ * 文头零散行穿线（直读 + 落出文头零散行）、depth=1 时子节照常交付。
  * 断言口径同裁定 24：钉机器可读的值（content 起讫、line_range、h:section_line=N），措辞只断关键词。
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -21,7 +21,7 @@ const MAIN_DOC = `${TMP}main.md`;
 const PREAMBLE_DOC = `${TMP}preamble.md`;
 const CRLF_DOC = `${TMP}crlf.md`;
 const GIANT_DOC = `${TMP}giant.md`;
-/** 300 行巨散行区（≈2 万折算 token，超一跳预算必分页）：复审 P2-1「续读页双重量恒定」的载体 */
+/** 300 行巨文头零散行（≈2 万折算 token，超一跳预算必分页）：复审 P2-1「续读页双重量恒定」的载体 */
 const BIG_PREAMBLE_DOC = `${TMP}big-preamble.md`;
 
 // 行号布局（断言依赖，改动内容时同步数行）：
@@ -43,13 +43,13 @@ const MAIN_BODY = [
   "子节B内容。",
 ].join("\n");
 
-// 1 名片段 / 3 散行第二段 / 5 # 正文（散行区 = 第 1-4 行）
-const PREAMBLE_BODY = ["名片第一段。", "", "散行第二段乙。", "", "# 正文", "正文内容。"].join("\n");
+// 1 frontmatter 信息区段 / 3 散行第二段 / 5 # 正文（文头零散行 = 第 1-4 行）
+const PREAMBLE_BODY = ["frontmatter 信息区第一段。", "", "散行第二段乙。", "", "# 正文", "正文内容。"].join("\n");
 
 // 与 MAIN_BODY 逐字同内容、仅行尾换 \r\n（2026-10-06 P0-3：CRLF 段间隔 \r\n\r\n 曾永不命中）
 const CRLF_BODY = MAIN_BODY.replace(/\n/g, "\r\n");
 
-// 台账 P2-10：本节直接内容超一跳预算且 sfl 落进子节时，子节把手 hint 不得被续读 hint 挤掉。
+// 台账 P2-10：本节直接内容超一跳预算且 sfl 落进子节时，子节定位凭据 hint 不得被续读 hint 挤掉。
 // 布局：1 # 巨节 / 3-121 共 60 段直接内容（超预算必截断）/ 123 ## 子节X / 124 子节X内容
 const GIANT_FILLER = "这是一段用于撑大篇幅的测试文本，包含足够多的中文常用字，以便触发单节 token 预算截断逻辑，编号";
 const GIANT_BODY = `# 巨节\n\n${Array.from({ length: 60 }, (_, i) => `${GIANT_FILLER}${i}。`).join("\n\n")}\n\n## 子节X\n子节X内容。\n`;
@@ -142,7 +142,7 @@ describe("P4：start_from_line 巨节中点入场（2026-10-04）", () => {
     expect(textOf(env)).toContain("the section start through line 2 was omitted");
   });
 
-  it("落出本节范围：in-band 失败信封，不给正文", async () => {
+  it("落出本节范围：in-band 失败响应包装，不给正文", async () => {
     const { client } = await setup();
     const env = await section(client, { section_line: 1, start_from_line: 100 });
     expect(env.structure_level).toBe("full"); // 裁定 32 §3.1：文档已读，档位照实填（不再谎报 none）
@@ -151,7 +151,7 @@ describe("P4：start_from_line 巨节中点入场（2026-10-04）", () => {
     expect(env.error).toContain("1-14");
   });
 
-  it("落进子节：从头给本节 + notice 指明落在哪个子节 + hint 递那一节的把手", async () => {
+  it("落进子节：从头给本节 + notice 指明落在哪个子节 + hint 递那一节的定位凭据", async () => {
     const { client } = await setup();
     const env = await section(client, { section_line: 1, start_from_line: 11 });
     expect(env.structure_level).toBe("full");
@@ -160,7 +160,7 @@ describe("P4：start_from_line 巨节中点入场（2026-10-04）", () => {
     expect(contentOf(env)).toContain("首段内容甲。");
     expect(textOf(env)).toContain('falls in child section "子节A"');
     expect(textOf(env)).toContain("10-12");
-    // hint 递子节A 的可抄把手（section_line=10），且真的能调
+    // hint 递子节A 的可抄定位凭据（section_line=10），且真的能调
     const hint = (env.next_actions_hint ?? []).find((h) => h.startsWith("smart_read_section(section_line=10,"));
     expect(hint).toBeDefined();
     expect(hint).toContain("path");
@@ -177,7 +177,7 @@ describe("P4：start_from_line 巨节中点入场（2026-10-04）", () => {
     expect(textOf(env)).toContain("the section start through line 4 was omitted");
   });
 
-  it("落进子节且本节同时截断：子节把手 hint 不被续读 hint 挤掉（2026-10-06 台账 P2-10）", async () => {
+  it("落进子节且本节同时截断：子节定位凭据 hint 不被续读 hint 挤掉（2026-10-06 台账 P2-10）", async () => {
     const { client } = await setup();
     // 末尾换行使空行 125 被子节X 吸收：巨节 1-125、子节X 123-125
     const env = await section(client, { path: GIANT_DOC, section_line: 1, start_from_line: 124 });
@@ -185,11 +185,11 @@ describe("P4：start_from_line 巨节中点入场（2026-10-04）", () => {
     expect((env.payload as { truncated: boolean }).truncated).toBe(true);
     expect(textOf(env)).toContain('falls in child section "子节X"');
     const hints = env.next_actions_hint ?? [];
-    // 续读 hint 与子节把手同时在（修复前 truncated 分支优先，notice 说的「用 hint」指空）
+    // 续读 hint 与子节定位凭据同时在（修复前 truncated 分支优先，notice 说的「用 hint」指空）
     expect(hints.some((h) => h.startsWith("smart_read_section(section_line=1,") && h.includes("content_offset="))).toBe(
       true,
     );
-    // 裁定 32 §6.2：子节把手 hint 只印起始行（depth 默认 0），不再有 upto= 参数位
+    // 裁定 32 §6.2：子节定位凭据 hint 只印起始行（depth 默认 0），不再有 upto= 参数位
     expect(hints.some((h) => /^smart_read_section\(section_line=123, depth=0,/.test(h) && !h.includes("upto="))).toBe(
       true,
     );
@@ -204,13 +204,13 @@ describe("P4：start_from_line 巨节中点入场（2026-10-04）", () => {
   });
 });
 
-describe("P4：散行区 start_from_line（2026-10-04）", () => {
-  it("散行区穿线：preamble 直读同样接受 start_from_line，落出散行区走失败信封", async () => {
+describe("P4：文头零散行 start_from_line（2026-10-04）", () => {
+  it("文头零散行穿线：preamble 直读同样接受 start_from_line，落出文头零散行走失败响应包装", async () => {
     const { client } = await setup();
     const env = await section(client, { path: PREAMBLE_DOC, section_line: 1, start_from_line: 3 });
     expect(env.structure_level).toBe("full");
     expect(contentOf(env).startsWith("散行第二段乙。")).toBe(true);
-    expect(contentOf(env)).not.toContain("名片第一段。");
+    expect(contentOf(env)).not.toContain("frontmatter 信息区第一段。");
     expect(textOf(env)).toContain("lines 1-2 were omitted");
 
     const out = await section(client, { path: PREAMBLE_DOC, section_line: 1, start_from_line: 5 });
@@ -219,12 +219,12 @@ describe("P4：散行区 start_from_line（2026-10-04）", () => {
     expect(out.error).toContain("1-4");
   });
 
-  it("散行区 offset 优先：start_from_line 与 content_offset 同给时以 offset 为准（2026-10-04 P4 审查补测）", async () => {
+  it("文头零散行 offset 优先：start_from_line 与 content_offset 同给时以 offset 为准（2026-10-04 P4 审查补测）", async () => {
     const { client } = await setup();
     const env = await section(client, { path: PREAMBLE_DOC, section_line: 1, start_from_line: 3, content_offset: 0 });
     expect(env.structure_level).toBe("full");
-    // offset 胜 ⇒ 从头给，名片段必须在、截头 notice 不得出现
-    expect(contentOf(env)).toContain("名片第一段。");
+    // offset 胜 ⇒ 从头给，frontmatter 信息区段必须在、截头 notice 不得出现
+    expect(contentOf(env)).toContain("frontmatter 信息区第一段。");
     expect(textOf(env)).toContain("content_offset takes precedence");
     expect(textOf(env)).not.toContain("were omitted");
   });
@@ -244,8 +244,8 @@ describe("P4：depth 与中点入场组合", () => {
   });
 });
 
-describe("散行区双重量跨页恒定（2026-10-07 对抗复审 P2-1）", () => {
-  it("巨散行区续读：page2 的 direct_bytes/subtree_bytes 与 page1 逐字相等", async () => {
+describe("文头零散行双重量跨页恒定（2026-10-07 对抗复审 P2-1）", () => {
+  it("巨文头零散行续读：page2 的 direct_bytes/subtree_bytes 与 page1 逐字相等", async () => {
     const { client } = await setup();
     const p1 = (await section(client, { path: BIG_PREAMBLE_DOC, section_line: 1 })).payload as {
       direct_bytes: number;
@@ -253,7 +253,7 @@ describe("散行区双重量跨页恒定（2026-10-07 对抗复审 P2-1）", () 
       truncated: boolean;
       next_content_offset: number | null;
     };
-    expect(p1.truncated).toBe(true); // 前提：散行区确实超一跳预算、分了页
+    expect(p1.truncated).toBe(true); // 前提：文头零散行确实超一跳预算、分了页
     const p2 = (
       await section(client, { path: BIG_PREAMBLE_DOC, section_line: 1, content_offset: p1.next_content_offset })
     ).payload as { direct_bytes: number; subtree_bytes: number };

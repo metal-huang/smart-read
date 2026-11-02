@@ -141,7 +141,7 @@ describe("截断后的元数据回传定位不破（headingForms 剥同族标记
     expect(payload.section_id).toBe(target.section_id);
   });
 
-  it("breadcrumb 把手 title（纯文本 + 截断标记）抄回 heading 同样直达", async () => {
+  it("breadcrumb 定位凭据 title（纯文本 + 截断标记）抄回 heading 同样直达", async () => {
     const { envelope } = await section({ section_line: 1, depth: 1 });
     const children = (envelope.payload as SectionPayload).children;
     const middle = await section({ section_line: children[5].line, depth: 0 });
@@ -152,8 +152,8 @@ describe("截断后的元数据回传定位不破（headingForms 剥同族标记
     expect((hit.envelope.payload as SectionPayload).line_range[0]).toBe(prev.line);
   });
 
-  it("多解/查无失败信封里的候选标题与 requested 回声同样限长（旁路维度封死）", async () => {
-    // 抄超长标题的前 100 码位当前缀：前缀匹配命中全部 10 节、无行号可消歧 → 候选清单失败信封
+  it("多解/查无失败响应包装里的候选标题与 requested 回声同样限长（旁路维度封死）", async () => {
+    // 抄超长标题的前 100 码位当前缀：前缀匹配命中全部 10 节、无行号可消歧 → 候选清单失败响应包装
     const prefix = [..."子节超长标题".repeat(900)].slice(0, 100).join("");
     const { envelope, bytes } = await section({ heading: prefix });
     expect(envelope.error).toBeTruthy();

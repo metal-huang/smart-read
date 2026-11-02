@@ -4,7 +4,7 @@
  * 跨工具文档解析走 PRD §3.1.5 三规则：section_id 唯一性是 (文档, section_id) 二元组；
  * path 必填、恒为 path 锚定（2026-09-28 裁定 28，"会话焦点文档"机制整体退役）；
  * 版本一致性走 doc_version CAS 戳（2026-10-02 裁定 30/31：会话层退役，全面无状态）。
- * 错误策略：业务失败走 in-band 信封，不向协议层抛业务异常。
+ * 错误策略：业务失败走 in-band 响应包装，不向协议层抛业务异常。
  */
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
@@ -116,7 +116,7 @@ function businessFailure(
   );
 }
 
-/** 出口统一收尾：裁定 29 的锚定 notice（cwd 回退声明）是信封组装后的旁路追加 */
+/** 出口统一收尾：裁定 29 的锚定 notice（cwd 回退声明）是响应包装组装后的旁路追加 */
 function withNotice(envelope: Envelope, notice: string | undefined): Envelope {
   if (!notice || envelope.notices?.includes(notice)) return envelope;
   return { ...envelope, notices: [...(envelope.notices ?? []), notice] };
@@ -156,7 +156,7 @@ function unresolvedFailure(
       structureLevelReason: opts.structureLevelReason,
       error: reason,
       // requested 回声调用方入参（heading 原文）：2026-10-09 台账 P1-11 同类闸——入参长度不受文件上限约束，
-      // 一条超长 heading 查无就能让失败信封裸奔。截断带同族可见标记（与 search query 的码位上限同族思路）
+      // 一条超长 heading 查无就能让失败响应包装裸奔。截断带同族可见标记（与 search query 的码位上限同族思路）
       payload: { requested: opts.requested === undefined ? undefined : echoTitle(opts.requested) },
       nextActionsHint: hints,
     },
@@ -170,7 +170,7 @@ type Loaded =
 
 /**
  * 读取失败的共用装载结果（stat 后读 / 缓存重读两处调用点同构——E2-② 把文案收进 readFailureReason 后，
- * 两个调用点剩下的信封构造逐字相同，被 jscpd 判成 14 行克隆块、2026-10-09 门禁拦下；构造也收进来）
+ * 两个调用点剩下的响应包装构造逐字相同，被 jscpd 判成 14 行克隆块、2026-10-09 门禁拦下；构造也收进来）
  */
 const readFailure = (tool: ToolName, absPath: string, rt: Runtime): Loaded => ({
   ok: false,
@@ -249,7 +249,7 @@ function buildParsedDoc(
 
 /**
  * 裁定 29（2026-10-01）入口锚定：相对路径优先锚到客户端 roots 声明的项目根——唯一命中直读；
- * 多根命中 / 零命中在这里就回 in-band 失败信封；客户端不支持 roots 时退回服务端 cwd 解析，
+ * 多根命中 / 零命中在这里就回 in-band 失败响应包装；客户端不支持 roots 时退回服务端 cwd 解析，
  * 由调用方把 notice 旁路追加进响应 notices。绝对路径照旧，不查 roots。
  * roots 只是便利锚点：白名单 checkPath 照旧在 loadDocByPath 里作用于解析后的最终路径，两者不合并。
  */
@@ -266,7 +266,7 @@ async function resolveInputPath(
   return { absPath: resolved.absPath, notice: resolved.notice };
 }
 
-/** 三 handler 共用的开场：缓存清扫 → 锚定（裁定 29）；锚定失败直接给可回的失败信封 */
+/** 三 handler 共用的开场：缓存清扫 → 锚定（裁定 29）；锚定失败直接给可回的失败响应包装 */
 async function openTarget(
   args: { path: string },
   rt: Runtime,
@@ -412,7 +412,7 @@ async function loadDocByPath(
 }
 
 /**
- * 文档头出口（设计 §6.1 + 裁定 19：名片与大纲在响应体里分家）。
+ * 文档头出口（设计 §6.1 + 裁定 19：frontmatter 信息区与大纲在响应体里分家）。
  * 与 `file_meta`（文件的物理事实）、`structure`（大纲）平级的顶层字段，三键：
  * 挑出的单行键值 / 整段原文 / **被切掉的字符数**。封顶各记各账，互不挤占；
  * 超限不许静默切——只报"是否截断"不算可见，丢失量必须自己站在字段里。
@@ -445,7 +445,7 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
   const { docVersion, parsed: p, cacheHit, parseMs } = loaded;
 
   // 裁定 30 目录分页带戳：带 outline_from_line 续读时 doc_version 必填（zod 层已挡缺失），
-  // 戳不符 ⇒ 跨页游标建立在旧版本上（目录跨页撕裂与正文同族）⇒ in-band 信封让它从第一页重取
+  // 戳不符 ⇒ 跨页游标建立在旧版本上（目录跨页撕裂与正文同族）⇒ in-band 响应包装让它从第一页重取
   if (args.outline_from_line !== undefined && args.doc_version !== docVersion) {
     return businessFailure(
       "smart_read_outline",
@@ -473,10 +473,10 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
       parseMs,
       envelopeOnly,
     });
-  // 主闸量的是**整次响应**的字节（裁定 22），而信封其余部分（名片原文、评分、指南、hint）不随窗口变：
+  // 主闸量的是**整次响应**的字节（裁定 22），而响应包装其余部分（frontmatter 信息区原文、评分、指南、hint）不随窗口变：
   // 撞闸时把这部分真实开销从字节闸里扣掉、重装一次。2026-09-26 审查返修：截断态翻转本身会多长
-  // hint/续读提示（约百字节），"第二次只会更少"不成立——改为迭代回校，每轮按当前信封实算 reserve，
-  // 信封形状最多变一次，三轮内收敛；遥测只对最终交付的信封记一次（弃用候选不进 metrics）。
+  // hint/续读提示（约百字节），"第二次只会更少"不成立——改为迭代回校，每轮按当前响应包装实算 reserve，
+  // 响应包装形状最多变一次，三轮内收敛；遥测只对最终交付的响应包装记一次（弃用候选不进 metrics）。
   let window = paginateOutline(p.outline.entries, args.outline_from_line, limits, firstLineChars);
   let built = build(window, args.outline_from_line);
   for (let round = 0; round < 2; round++) {
@@ -492,7 +492,7 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
     built = build(window, args.outline_from_line);
   }
   // 终局兜底（2026-10-05 本地工程台账『§三』：双闸"回校一次"没有后置断言——预留开销逼近闸值时第二轮
-  // 字节预算可 ≤0，「首条无条件交付」会合法越闸）：两轮后仍越闸就退化为只给信封不给目录文本；
+  // 字节预算可 ≤0，「首条无条件交付」会合法越闸）：两轮后仍越闸就退化为只给响应包装不给目录文本；
   // 续读游标照留（truncated 时 pagingNote/hint 不变），fromLine 传 undefined 以免误报"越过最后一条"
   if (Buffer.byteLength(JSON.stringify(built.envelope), "utf8") > limits.maxBytes) {
     built = build({ ...window, entries: [] }, undefined, true);
@@ -592,7 +592,7 @@ function outlineEnvelope({
       // 保留即重复字段。全文规模看 size_bytes（stat 的真实字节数）。
       size_bytes: p.sizeBytes,
     },
-    // 裁定 19：名片与文件物理事实分家——它不是"文件的属性"，是"文档在讲什么"的免费线索
+    // 裁定 19：frontmatter 信息区与文件物理事实分家——它不是"文件的属性"，是"文档在讲什么"的免费线索
     frontmatter: frontmatterField(p),
     structure: {
       total_sections: totalSections,
@@ -925,7 +925,7 @@ function resolveByHeading(
   return { node: picked[0] };
 }
 
-/** 按行号定位（无第二把手可对账） */
+/** 按行号定位（无第二定位凭据可对账） */
 function resolveByLine(p: ParsedDoc, nodes: IndexedNode[], line: number): { node?: IndexedNode; miss?: string } {
   const node = sectionAtLine(p.roots, line);
   if (node) return { node };
@@ -943,14 +943,14 @@ function resolveByLine(p: ParsedDoc, nodes: IndexedNode[], line: number): { node
  * 定位一节（裁定 24）。标题优先、行号当校验：文件改动后标题比行号稳，而漂移恰恰是要报的东西。
  * 三态里的"坐标对不上"不拒读——把新坐标写进 notices，要不要重取整份大纲由调用方判断。
  *
- * 2026-10-06 裁定 32 §7改判裁定 30 的三分叉：**戳不符不再软照读**，由调用方在上游拦掉并回失败信封，
+ * 2026-10-06 裁定 32 §7改判裁定 30 的三分叉：**戳不符不再软照读**，由调用方在上游拦掉并回失败响应包装，
  * 走到这里时戳必然一致，故措辞只剩"文件版本没变"这一支（有戳为凭，那句话是真话）。
  */
 function locateSection(p: ParsedDoc, args: SectionArgs): Located {
   const notices: string[] = [];
   const nodes = Array.from(p.index.values());
 
-  // 两个把手都缺的情形在协议层已被 zod refine 拦成 -32602（server.ts section schema），
+  // 两个定位凭据都缺的情形在协议层已被 zod refine 拦成 -32602（server.ts section schema），
   // 2026-10-06 裁定 32 §6.4 判为死代码删除：这里的 `!` 只为类型收窄，不是可达分支。
   const resolved =
     args.heading !== undefined ? resolveByHeading(p, nodes, args) : resolveByLine(p, nodes, args.section_line!);
@@ -972,7 +972,7 @@ function locateSection(p: ParsedDoc, args: SectionArgs): Located {
   return { node, notices };
 }
 
-/** section 两个出口（散行区 / 正常节）共用的信封骨架：两路的差异只在 payload/hints/notices/continueCursor */
+/** section 两个出口（文头零散行 / 正常节）共用的响应包装骨架：两路的差异只在 payload/hints/notices/continueCursor */
 function sectionEnvelope(
   p: ParsedDoc,
   opts: {
@@ -1051,8 +1051,8 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     );
   }
 
-  // 散行区读取（2026-09-27 裁定①）：行号落在首标题之前（frontmatter 名片与无属主行）时直接返回
-  // 该区域原文——它不是章节（无 id/路径/面包屑），但 search 印出的行号必须是有效把手，不许吃查无信封。
+  // 文头零散行读取（2026-09-27 裁定①）：行号落在首标题之前（frontmatter 信息区与无属主行）时直接返回
+  // 该区域原文——它不是章节（无 id/路径/面包屑），但 search 印出的行号必须是有效定位凭据，不许吃查无响应包装。
   // 只在"纯按行号定位"时进入：带了 heading 就由标题定位，section_line 退回顾有的校验角色。
   const preambleEnd = (p.roots[0]?.lineRange[0] ?? 1) - 1;
   if (
@@ -1061,7 +1061,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     args.section_line >= 1 &&
     args.section_line <= preambleEnd
   ) {
-    // start_from_line 同穿线（P4）：落点只许在散行区行内；与 content_offset 同给时 offset 胜
+    // start_from_line 同穿线（P4）：落点只许在文头零散行内；与 content_offset 同给时 offset 胜
     let preambleOffset = args.content_offset;
     const preambleNotices: string[] = [];
     if (args.start_from_line !== undefined) {
@@ -1132,7 +1132,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
   const { node, notices: locateNotices } = located;
 
   // start_from_line 中途入场（2026-10-04 P4）：行 → 段首偏移 → 当 content_offset 传入。
-  // 落点只许在本节直接内容（标题行到 directEndLine）：落进子节递子节把手、落出本节走 in-band 失败信封
+  // 落点只许在本节直接内容（标题行到 directEndLine）：落进子节递子节定位凭据、落出本节走 in-band 失败响应包装
   let effectiveOffset = args.content_offset;
   const startNotices: string[] = [];
   let startHints: string[] = [];
@@ -1152,7 +1152,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
         { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
       );
     } else if (sfl > node.meta.directEndLine) {
-      // 落进某个子节：递那一节的把手（找包含该行的最深子节）
+      // 落进某个子节：递那一节的定位凭据（找包含该行的最深子节）
       let owner = node.children.find((c) => sfl >= c.lineRange[0] && sfl <= c.lineRange[1]);
       for (;;) {
         const deeper = owner?.children.find((c) => sfl >= c.lineRange[0] && sfl <= c.lineRange[1]);
@@ -1193,7 +1193,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     hints = [
       sectionOffsetHint(p.absPath, node.lineRange, payload.next_content_offset, docVersion),
       // 台账 P2-10（2026-10-06）：sfl 落进子节且本节同时被截断时，notice 说「要直读那一节用 hint」，
-      // 子节把手不能因续读 hint 优先而指空
+      // 子节定位凭据不能因续读 hint 优先而指空
       ...startHints,
       searchHint(p.absPath),
     ];
@@ -1277,7 +1277,7 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
     if (empty) {
       hints.push(outlineHint(p.absPath));
     } else {
-      // hint 恒指首个命中：散行区命中同样可下钻（2026-09-27 裁定①——section 直接返回该区域原文）。
+      // hint 恒指首个命中：文头零散行命中同样可下钻（2026-09-27 裁定①——section 直接返回该区域原文）。
       // 巨节条件发射（2026-10-04 P4）：属主节超一跳预算时 hint 直接带 start_from_line 中点入场，
       // 否则修复永不触发（小节照旧整节给）。判定用**直接内容**口径（2026-10-06 台账 P1-1）：
       // depth=0 一跳只交付直接内容，子树口径会让「短引言+巨子树」节过发射——跟 hint 走 sfl
@@ -1363,9 +1363,9 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
   };
 
   // 与大纲同一迭代回校（裁定 22 的口径在 search 复用，裁定 2 紧凑配套②）：主闸量整次响应字节，
-  // 撞闸时把信封其余开销从闸里预扣、按新预算重排。2026-09-26 审查返修：截断态翻转会多长
-  // hint/notice（约 110 B），"第二次只会更少不会更多"被证伪——改为每轮按当前信封实算 reserve
-  // 迭代收敛（形状最多变一次，三轮内收敛）；遥测只对最终交付的信封记一次。
+  // 撞闸时把响应包装其余开销从闸里预扣、按新预算重排。2026-09-26 审查返修：截断态翻转会多长
+  // hint/notice（约 110 B），"第二次只会更少不会更多"被证伪——改为每轮按当前响应包装实算 reserve
+  // 迭代收敛（形状最多变一次，三轮内收敛）；遥测只对最终交付的响应包装记一次。
   let budget = CONFIG.searchResponseMaxBytes;
   let formatted = format(budget);
   let built = build(formatted);

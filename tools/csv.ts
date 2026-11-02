@@ -67,7 +67,7 @@ export function outlineEntries(structure: { presentation: { encoding: string }; 
   return entries;
 }
 
-/** 大纲载体的原文（体积类断言用：只比大纲这一块文本，不算信封与元信息） */
+/** 大纲载体的原文（体积类断言用：只比大纲这一块文本，不算响应包装与元信息） */
 export function outlineWire(structure: { presentation: { encoding: string }; outline?: string }): string {
   if (structure.presentation.encoding !== "markdown")
     throw new Error(`outlineWire 只接 markdown 载体（裁定 20），收到 ${structure.presentation.encoding}`);

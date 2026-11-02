@@ -43,7 +43,7 @@ describe("D3 文档头（frontmatter）", () => {
     });
   });
 
-  it("名片区原文逐字留存（不含分隔线），键值挑不出的嵌套条目靠它兜底", () => {
+  it("frontmatter 信息区原文逐字留存（不含分隔线），键值挑不出的嵌套条目靠它兜底", () => {
     expect(parse.frontmatterRaw).toBe(
       "title: 部署手册\ndate: 2026-09-14\ntags: [ops, mcp]\ndraft: false\nowner:\n  name: 张三",
     );

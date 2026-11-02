@@ -1,5 +1,5 @@
 /**
- * 裁定 24 的定位器契约（DESIGN 章节定位把手改判 §6）：把手是目录那一行本身。
+ * 裁定 24 的定位器契约（DESIGN 章节定位凭据改判 §6）：定位凭据是目录那一行本身。
  *
  * 断言口径（2026-09-26 变异测试后定下的规矩）：**钉机器可读的值，不钉文案**——坐标一律断
  * `payload.line_range` 与回复里的 `section_line=N` 数字（裁定 32 §6.2 起hint 不再印 `upto=`，
@@ -194,7 +194,7 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(TMP, { recursive: true, force: true }));
 
-describe("裁定 24：单把手的几种写法", () => {
+describe("裁定 24：单定位凭据的几种写法", () => {
   it("只给行号（旧契约下缺 doc_version 会被 -32602 拒掉）", async () => {
     const { client } = await setup();
     const { env, entries } = await toc(client, DOC);
@@ -318,7 +318,7 @@ describe("裁定 24：三态", () => {
     }
   });
 
-  it("把手互斥但文件没改：不许说成版本不符（那会骗 Agent 去白重取目录）", async () => {
+  it("定位凭据互斥但文件没改：不许说成版本不符（那会骗 Agent 去白重取目录）", async () => {
     const { client } = await setup();
     const { env, entries } = await toc(client, DOC);
     const target = byTitle(entries, "运行");
@@ -334,7 +334,7 @@ describe("裁定 24：三态", () => {
     expect(rangeOf(rs)).toEqual(target.line_range);
   });
 
-  it("散行区（首标题前）直读：返回该区域原文，不是章节（id/路径为 null），hint 指第一节", async () => {
+  it("文头零散行（首标题前）直读：返回该区域原文，不是章节（id/路径为 null），hint 指第一节", async () => {
     const { client } = await setup();
     const { env, entries } = await toc(client, DOC);
     const first = entries[0]!;
@@ -344,7 +344,7 @@ describe("裁定 24：三态", () => {
       doc_version: env.doc_version!,
     });
     expect(rs.structure_level).toBe("full");
-    // 区域 = 第 1 行到首标题前（机器可读坐标钉死，裁定① 2026-09-27：散行行号不再吃查无信封）
+    // 区域 = 第 1 行到首标题前（机器可读坐标钉死，裁定① 2026-09-27：散行行号不再吃查无响应包装）
     expect(rangeOf(rs)).toEqual([1, first.line_range[0] - 1]);
     expect(contentOf(rs)).toContain("开头两句散文");
     const pl = rs.payload as { section_id: string | null; section_path: string | null };
@@ -473,7 +473,7 @@ describe("裁定 24/28/30：hint 用目录那一行抄得到的值 + 写实的 p
       path: DOC,
       doc_version: env.doc_version!,
     });
-    // 叶子节的下一节把手就是它自己那份可抄凭据：取第一条 section hint 原样回放
+    // 叶子节的下一节定位凭据就是它自己那份可抄凭据：取第一条 section hint 原样回放
     const hint = (rs.next_actions_hint ?? []).find((h) => h.startsWith("smart_read_section("))!;
     const m = /^smart_read_section\(section_line=(\d+), depth=\d+, path=(".*"), doc_version=(".*")\)$/.exec(hint);
     expect(m).toBeTruthy();
@@ -490,8 +490,8 @@ describe("裁定 24/28/30：hint 用目录那一行抄得到的值 + 写实的 p
   });
 });
 
-/** 裁定 25（2026-09-27）：breadcrumb / 叶子节 hint 不再回 section_id，一律给可抄把手（status 工具已由裁定 26 删除） */
-describe("裁定 25：回声表面一律回可抄把手", () => {
+/** 裁定 25（2026-09-27）：breadcrumb / 叶子节 hint 不再回 section_id，一律给可抄定位凭据（status 工具已由裁定 26 删除） */
+describe("裁定 25：回声表面一律回可抄定位凭据", () => {
   // 裁定 32 §6.2：breadcrumb 载荷**不改字段名**（仍是 line/upto/title，那是导航信息），
   // 改的是"哪个是入参"——line 照抄给 section_line；upto 已不是入参，只作结束行参考。
   interface Handle {
@@ -503,7 +503,7 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
     (env.payload as { breadcrumb: { parent?: Handle; prev?: Handle; next?: Handle; siblings_total: number } })
       .breadcrumb;
 
-  it("中间子节的 breadcrumb 三向把手：{line, upto, title} 与目录尾注同源，且每一个都能抄回 section 读到对应节", async () => {
+  it("中间子节的 breadcrumb 三向定位凭据：{line, upto, title} 与目录尾注同源，且每一个都能抄回 section 读到对应节", async () => {
     const { client } = await setup();
     const { env, entries } = await toc(client, SIB_DOC);
     const mid = byTitle(entries, "乙");
@@ -532,7 +532,7 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
       },
       siblings_total: 2,
     });
-    // 钉子①：把手不需要回大纲、不需要任何换算，照抄即读（title 只是给人看的，定位靠 line/upto）
+    // 钉子①：定位凭据不需要回大纲、不需要任何换算，照抄即读（title 只是给人看的，定位靠 line/upto）
     for (const [handle, text] of [
       [bc.next!, "丙正文"],
       [bc.prev!, "甲正文"],
@@ -636,7 +636,7 @@ describe("裁定 25：回声表面一律回可抄把手", () => {
     ]);
   });
 
-  it("降级文档（chunk）：把手同样可抄——breadcrumb.next 指下一组、无父节键，叶子 hint 同款", async () => {
+  it("降级文档（chunk）：定位凭据同样可抄——breadcrumb.next 指下一组、无父节键，叶子 hint 同款", async () => {
     const { client } = await setup();
     const { env, entries } = await toc(client, CHUNKS_DOC);
     expect(env.structure_level).toBe("paragraphs");

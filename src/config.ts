@@ -11,18 +11,18 @@ export const CONFIG = {
   depthByteBudget: 16_000,
   /**
    * 裁定 24：`heading` 歧义或查无时，一条回复里最多列几个候选节。
-   * 5 是"人能一次扫完、又不至于把整份目录塞进失败信封"的取值。
+   * 5 是"人能一次扫完、又不至于把整份目录塞进失败响应包装"的取值。
    */
   headingCandidateMax: 5,
   /**
-   * 单文件大小上限（G2）：超限走 Level 2 信封且**不把文件读进内存**（大小来自 stat）。
+   * 单文件大小上限（G2）：超限走 Level 2 响应包装且**不把文件读进内存**（大小来自 stat）。
    * 2 MiB 是 2026-09-22 复核期从 20 MiB 收紧来的：这个上限的真实职责是拦住"误把数据转储当文档"，
    * 不是给正常使用留空间——2 MiB 中文约 70 万 token，早已超出任何 Agent 上下文。
    * 提醒：度量台语料里最大的一份 1.65 MiB，再往下调会先把 `bench:perf` 拒掉。用户可在配置文件里改。
    */
   maxFileSizeBytes: 2 * 1024 * 1024,
   /**
-   * 文档头原文进响应的字符上限：名片区动辄含整段摘要，不设闸会顶穿大纲窗预算。
+   * 文档头原文进响应的字符上限：frontmatter 信息区动辄含整段摘要，不设闸会顶穿大纲窗预算。
    * 超限只给前段并置 truncated 位（2026-09-22 裁定"原文整段也给"的配套护栏）。
    */
   frontmatterRawCharLimit: 4000,
@@ -52,7 +52,7 @@ export const CONFIG = {
   outlineLineMaxChars: 2_000,
   /**
    * section 响应里标题类元数据的码位限长（2026-10-09 台账 P1-11）：children[].title、
-   * breadcrumb 把手 title、section_path 组件、notice 里回声的节标题。超出截断并加同族可见标记。
+   * breadcrumb 定位凭据 title、section_path 组件、notice 里回声的节标题。超出截断并加同族可见标记。
    * 与大纲行 2000 不同尺：这些字段是导航标签（标题全文在 content 与大纲里），取与
    * searchHitLineChars 同级的 200；同节同名前缀撞名时由 children[].line / breadcrumb.line 消歧。
    */

@@ -55,7 +55,7 @@ describe("depth 组装", () => {
     expect(payload.children.map((c) => c.omitted)).toEqual([true, true]);
   });
 
-  it("breadcrumb 给父与同级邻位的可抄把手（裁定 25：{line, upto, title}，不再是 section_id）", () => {
+  it("breadcrumb 给父与同级邻位的可抄定位凭据（裁定 25：{line, upto, title}，不再是 section_id）", () => {
     const { index, lineStarts } = setup(SOURCE);
     const child = index.get("s-根节--子节一")!;
     const { payload } = readSection(child, index, SOURCE, lineStarts, 0, undefined);
@@ -84,15 +84,15 @@ describe("E 组：同级邻位与兄弟规模无关（设计 §7.1）", () => {
     const { payload } = readSection(node, index, wide, lineStarts, 0, undefined);
     expect(Object.keys(payload.breadcrumb)).toHaveLength(4);
     expect(payload.breadcrumb.siblings_total).toBe(299);
-    // 2026-09-27 裁定 25 重标：id 串换成 {line, upto, title} 把手，实测 159 字符（旧 id 形态阈值 120）
+    // 2026-09-27 裁定 25 重标：id 串换成 {line, upto, title} 定位凭据，实测 159 字符（旧 id 形态阈值 120）
     expect(JSON.stringify(payload.breadcrumb).length).toBeLessThan(200);
   });
 
-  it("邻位把手可抄回：prev/next 的行号区间就落在相邻兄弟节上（裁定 25）", () => {
+  it("邻位定位凭据可抄回：prev/next 的行号区间就落在相邻兄弟节上（裁定 25）", () => {
     const { index, lineStarts } = setup(wide);
     const self = index.get("s-宽节--节150")!;
     const { payload } = readSection(self, index, wide, lineStarts, 0, undefined);
-    // 把手不含 id——消费侧拿 line 去对目录行（这里用索引反查模拟"抄回定位"）
+    // 定位凭据不含 id——消费侧拿 line 去对目录行（这里用索引反查模拟"抄回定位"）
     const atLine = (line: number): IndexedNode => Array.from(index.values()).find((n) => n.lineRange[0] === line)!;
     const prev = atLine(payload.breadcrumb.prev!.line);
     const next = atLine(payload.breadcrumb.next!.line);

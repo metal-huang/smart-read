@@ -107,7 +107,7 @@ describe.runIf(process.platform === "win32")("大小写变体（win32）", () =>
     writeFileSync(DOC_LOWER, DOC_V1, "utf8");
   });
 
-  it("查无信封：变体路径同样给可抄坐标（裁定 31 后不再回带文档清单）", async () => {
+  it("查无响应包装：变体路径同样给可抄坐标（裁定 31 后不再回带文档清单）", async () => {
     const client = await setup(new Runtime({ configPath: join(TMP, "absent-config.json") }));
     const e1 = await outline(client, DOC_LOWER);
     const miss = await call(client, "smart_read_section", {

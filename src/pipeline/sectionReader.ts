@@ -8,11 +8,11 @@ import { sliceLines } from "./sectionIndexer.js";
 import type { IndexedNode, SectionHandle } from "../types.js";
 
 export interface ReadSectionPayload {
-  /** 内容寻址的章节标识：入口已换成行号（裁定 20），本字段仅供交叉引用与"同节续读"；散行区读取（裁定① 2026-09-27）不是章节，为 null */
+  /** 内容寻址的章节标识：入口已换成行号（裁定 20），本字段仅供交叉引用与"同节续读"；文头零散行读取（裁定① 2026-09-27）不是章节，为 null */
   section_id: string | null;
   /** 该节的行号范围（1-based inclusive），与大纲行的尾注同源 */
   line_range: [number, number];
-  /** 祖先标题链；散行区没有标题，为 null */
+  /** 祖先标题链；文头零散行没有标题，为 null */
   section_path: string | null;
   depth_applied: number;
   content: string;
@@ -33,7 +33,7 @@ export interface ReadSectionPayload {
   children: Array<{ section_id: string; line: number; title: string; size_bytes: number; omitted: boolean }>;
   /**
    * 同级只给邻位与总数（设计 §7.1 E 裁定）：字段数恒定，不随兄弟节数增长。
-   * 裁定 25（2026-09-27）：parent/prev/next 从 section_id 换成可抄把手——拿着 id 调不了 section，
+   * 裁定 25（2026-09-27）：parent/prev/next 从 section_id 换成可抄定位凭据——拿着 id 调不了 section，
    * "还能去哪"必须连"怎么去"一起给。无此方向时键缺席（不给 null）。
    */
   breadcrumb: { parent?: SectionHandle; prev?: SectionHandle; next?: SectionHandle; siblings_total: number };
@@ -60,7 +60,7 @@ function plainTitle(node: IndexedNode): string {
 }
 
 /**
- * 一节的可抄把手（裁定 25）：breadcrumb 三向共用这一份——行号区间与目录尾注同源。
+ * 一节的可抄定位凭据（裁定 25）：breadcrumb 三向共用这一份——行号区间与目录尾注同源。
  * 2026-10-06 裁定 32 §6.2：`upto` **不再是入参**（照抄进 section 会吃 zod strict -32602），
  * 印刷面保留纯为导航——「这节到哪行结束」是有用信息。`line` 侧对应入参名是 `section_line`。
  */
@@ -228,7 +228,7 @@ export function truncateAtBudget(full: string, offset: number, budget: number): 
 }
 
 /**
- * read_section 主入口。返回 payload；"已到节末尾"等非致命情形由 notices 承载（router 侧拼信封）。
+ * read_section 主入口。返回 payload；"已到节末尾"等非致命情形由 notices 承载（router 侧拼响应包装）。
  */
 export function readSection(
   node: IndexedNode,
@@ -286,7 +286,7 @@ export function readSection(
     };
   });
 
-  // 裁定 25：邻位 id → 可抄把手。无此方向（或索引缺失，属不可能但别炸）时键缺席，与 wire 现风格一致
+  // 裁定 25：邻位 id → 可抄定位凭据。无此方向（或索引缺失，属不可能但别炸）时键缺席，与 wire 现风格一致
   const handleOf = (id: string | undefined): SectionHandle | undefined => {
     const target = id === undefined ? undefined : index.get(id);
     return target === undefined ? undefined : sectionHandle(target);
@@ -338,8 +338,8 @@ export function readSection(
 }
 
 /**
- * 散行区读取（2026-09-27 裁定①：frontmatter 可搜的配套协议）：首标题前的行不属于任何章节，
- * 但 search 印出的行号必须是有效把手——直接返回该区域原文，不冒充节（section_id/section_path
+ * 文头零散行读取（2026-09-27 裁定①：frontmatter 可搜的配套协议）：首标题前的行不属于任何章节，
+ * 但 search 印出的行号必须是有效定位凭据——直接返回该区域原文，不冒充节（section_id/section_path
  * 为 null、无面包屑无子节），截断续读复用同一预算机制。
  */
 export function readPreamble(
@@ -374,9 +374,9 @@ export function readPreamble(
       depth_applied: 0,
       content,
       content_bytes: contentBytes,
-      // 散行区无子节：双重量同值，恒等于该区域整体字节数——与截断/续读窗口无关（2026-10-07
+      // 文头零散行无子节：双重量同值，恒等于该区域整体字节数——与截断/续读窗口无关（2026-10-07
       // 复审 P2-1：曾取 content+remaining 的和，那是"从 offset 起剩余窗口"的值，
-      // 续读页会随窗口缩水，与字段语义"全量计量"矛盾）。散行区已读入内存，一次计量成本可忽略
+      // 续读页会随窗口缩水，与字段语义"全量计量"矛盾）。文头零散行已读入内存，一次计量成本可忽略
       direct_bytes: fullBytes,
       subtree_bytes: fullBytes,
       truncated,

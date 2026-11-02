@@ -211,8 +211,8 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     // 裁定 31：session_id 从 wire 删除（全面无状态化）
     expect(propsOf("smart_read_outline")).toEqual(["path", "outline_from_line", "doc_version"]);
 
-    // 裁定 24：入口把手是目录那一行本身（"heading 与 line 至少给一个"是跨字段规则，走 refine 而不是
-    // required 列表）；2026-09-28 裁定 28：path 提为必填——焦点机制退役，缺 path 走 -32602 而非信封；
+    // 裁定 24：入口定位凭据是目录那一行本身（"heading 与 line 至少给一个"是跨字段规则，走 refine 而不是
+    // required 列表）；2026-09-28 裁定 28：path 提为必填——焦点机制退役，缺 path 走 -32602 而非响应包装；
     // 2026-10-02 裁定 30：doc_version 提为必填（CAS 版本戳，不是定位凭证）
     expect(requiredOf("smart_read_section")).toEqual(["path", "doc_version"]);
     expect(propsOf("smart_read_section")).toEqual([
@@ -348,7 +348,7 @@ describe("S4 用法错误 → -32602（各工具按动作必填）", () => {
     );
     expect(noStamp.message).toContain("doc_version");
     expect(noStamp.message).toContain("CAS version stamp");
-    // 把手 + 版本戳齐全的两种单把手调用都不该再被拒
+    // 定位凭据 + 版本戳齐全的两种单定位凭据调用都不该再被拒
     const ov = await outline(client);
     await expect(
       client.callTool({
@@ -364,13 +364,13 @@ describe("S4 用法错误 → -32602（各工具按动作必填）", () => {
     ).resolves.toBeTruthy();
   });
 
-  it("section/search 缺 path → -32602 用法错误，不是信封（2026-09-28 裁定 28：path 必填、焦点机制退役）", async () => {
+  it("section/search 缺 path → -32602 用法错误，不是响应包装（2026-09-28 裁定 28：path 必填、焦点机制退役）", async () => {
     const { client } = await setup();
     const sec = await expectProtocolError(client, "smart_read_section", { section_line: 3 }, -32602);
     expect(sec.message).toContain("path");
     const sea = await expectProtocolError(client, "smart_read_search", { query: "架构" }, -32602);
     expect(sea.message).toContain("path");
-    // 带上 path 的同一调用立即恢复为正常信封——它死在参数校验层，不死于业务层（裁定 30：版本戳也带上）
+    // 带上 path 的同一调用立即恢复为正常响应包装——它死在参数校验层，不死于业务层（裁定 30：版本戳也带上）
     const ov = await outline(client);
     const ok = await callTool(client, "smart_read_section", {
       section_line: 3,
@@ -426,7 +426,7 @@ describe("S4 用法错误：热态缺 path 不泄漏已读内容（裁定 28 复
     const { client } = await setup();
     const PROSE = `${FIXTURES}messy-rambling.md`;
     const [ovA, ovB] = await Promise.all([outline(client), callTool(client, "smart_read_outline", { path: PROSE })]);
-    // 两份都被真实读过（B 是无标题散文会降级，但信封照带回版本戳），进程进入热态
+    // 两份都被真实读过（B 是无标题散文会降级，但响应包装照带回版本戳），进程进入热态
     expect(ovA.structure_level).toBe("full");
     expect(ovB.doc_version).toBeTruthy();
 
@@ -487,8 +487,8 @@ describe("未知工具名", () => {
   });
 });
 
-describe("S5/S6 outline 冒烟（裁定 31：无状态化，信封不再回带 session_id）", () => {
-  it("outline 返回合法信封：mode 字段存在、版本戳回带、hint 指向真工具名", async () => {
+describe("S5/S6 outline 冒烟（裁定 31：无状态化，响应包装不再回带 session_id）", () => {
+  it("outline 返回合法响应包装：mode 字段存在、版本戳回带、hint 指向真工具名", async () => {
     const { client } = await setup();
     const envelope = await outline(client);
     expect("session_id" in envelope).toBe(false);
@@ -526,8 +526,8 @@ describe("S5/S6 outline 冒烟（裁定 31：无状态化，信封不再回带 s
   });
 });
 
-describe("其余两工具冒烟（不抛异常、走 in-band 信封）", () => {
-  it("section 真实返回节内容；search 真实检索返回命中信封", async () => {
+describe("其余两工具冒烟（不抛异常、走 in-band 响应包装）", () => {
+  it("section 真实返回节内容；search 真实检索返回命中响应包装", async () => {
     const { client } = await setup();
     const ov = await outline(client);
     const first = outlineEntries((ov.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure)[0];

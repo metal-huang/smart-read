@@ -140,7 +140,7 @@ export class AccessPolicy {
    * 便利字段：解读失败只回退默认，不牵连读取（与安全项的 fail-closed 相对）。
    * 安全字段出错时跳过本步——配置不可信时不开任何便利开关。
    * 2026-10-06 §三-7：回退不再全程无声——形态错的字段逐一记入 warnings，
-   * 由服务入口在启动时 stderr 点名（唯一现成输出通道；信封 notices 不接它，不碰读取契约）。
+   * 由服务入口在启动时 stderr 点名（唯一现成输出通道；响应包装 notices 不接它，不碰读取契约）。
    */
   private applyConvenienceFields(obj: Record<string, unknown>): void {
     if ("telemetry" in obj) {

@@ -23,7 +23,7 @@ const TMP = fileURLToPath(new URL("../.tmp/search/", import.meta.url));
 const SEARCH_DOC = `${TMP}search-doc.md`;
 const MANY_HITS_DOC = `${TMP}many-hits.md`;
 const PROSE_DOC = `${TMP}prose.md`;
-/** 截断翻转带载体：pass1 文本 40868B 未触闸、+信封开销超 40960（旧两段回校在此交付 41046B 的实证构造） */
+/** 截断翻转带载体：pass1 文本 40868B 未触闸、+响应包装开销超 40960（旧两段回校在此交付 41046B 的实证构造） */
 const LONG_DOC = `${TMP}long-lines.md`;
 /** 3000 行单命中文档：context 钳制上限的载体 */
 const CLAMP_DOC = `${TMP}clamp-doc.md`;
@@ -168,7 +168,7 @@ beforeAll(() => {
     ),
     "utf8",
   );
-  // 66 节 × 194 填充：pass1 文本 40868B 未触闸、+信封开销超 40960 的翻转带（实测定位，勿调参）
+  // 66 节 × 194 填充：pass1 文本 40868B 未触闸、+响应包装开销超 40960 的翻转带（实测定位，勿调参）
   writeFileSync(
     LONG_DOC,
     Array.from({ length: 66 }, (_, i) => `## 第${i + 1}节\n洪水${"演".repeat(194)}`).join("\n\n"),
@@ -260,7 +260,7 @@ describe("smart_read_search 端到端（AC-4）", () => {
     expect(searchPayload(shortOnly).results).not.toContain("…");
     expect(shortOnly.notices?.some((n) => n.includes("Search line presentation")) ?? false).toBe(false);
 
-    // 锚点与 section 把手同一形状：标题 + {起-止}，与大纲条目对得上
+    // 锚点与 section 定位凭据同一形状：标题 + {起-止}，与大纲条目对得上
     const ov = await outline(client, SEARCH_DOC);
     const entries = outlineEntries((ov.payload as { structure: Parameters<typeof outlineEntries>[0] }).structure);
     const cfg = byTitle(entries, "配置");
@@ -455,7 +455,7 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
     expect(Buffer.byteLength(JSON.stringify(envelope), "utf8")).toBeLessThanOrEqual(40960);
   });
 
-  it("截断翻转带的迭代回校：pass1 未截断但信封超闸时，最终响应仍 ≤40 KB", async () => {
+  it("截断翻转带的迭代回校：pass1 未截断但响应包装超闸时，最终响应仍 ≤40 KB", async () => {
     const { client } = await setup();
     const envelope = await search(client, "洪水", { path: LONG_DOC });
     const p = searchPayload(envelope);
@@ -466,7 +466,7 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
     expect(Buffer.byteLength(JSON.stringify(envelope), "utf8")).toBeLessThanOrEqual(40960);
   });
 
-  it("散行区命中的 hint 直指首个命中并可下钻：section 直读该区域原文（2026-09-27 裁定①改写）", async () => {
+  it("文头零散行命中的 hint 直指首个命中并可下钻：section 直读该区域原文（2026-09-27 裁定①改写）", async () => {
     const { client } = await setup();
     await assertPreambleDrilldown(client, false);
   });
@@ -507,7 +507,7 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
     );
     const env = await search(client, "洪水", { path: LONG_DOC });
     const searchRecords = records.filter((r) => r.tool === "smart_read_search");
-    expect(searchRecords).toHaveLength(1); // 修复前回校路径记两条，第一条还带被丢弃信封的值
+    expect(searchRecords).toHaveLength(1); // 修复前回校路径记两条，第一条还带被丢弃响应包装的值
     expect(searchRecords[0].truncated).toBe(true);
     expect(searchRecords[0].response_bytes).toBe(env.size_bytes);
 
@@ -544,7 +544,7 @@ describe("P4：search 40 KB 闸与巨节中点入场（2026-10-04）", () => {
       arguments: { query: "独特词", path: WIDE_CTX_DOC, context: 50 },
     });
     const raw = (result.content as Array<{ type: string; text: string }>)[0].text;
-    // 整次响应（含信封与 hint）必须 ≤ 40 KB 主闸——旧口径这里交付 ≈59 KB
+    // 整次响应（含响应包装与 hint）必须 ≤ 40 KB 主闸——旧口径这里交付 ≈59 KB
     expect(Buffer.byteLength(raw, "utf8")).toBeLessThanOrEqual(40960);
     const p = searchPayload(JSON.parse(raw) as Envelope);
     expect(p.total_hits).toBe(1);

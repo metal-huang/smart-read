@@ -1,6 +1,6 @@
 /**
  * 裁定 29（2026-10-01）集成测试：相对路径锚定客户端 roots 项目根。
- * 矩阵：支持 roots——单根命中 / 多根唯一命中 / 多根歧义→信封列候选 / 零命中→信封列根列表 /
+ * 矩阵：支持 roots——单根命中 / 多根唯一命中 / 多根歧义→响应包装列候选 / 零命中→响应包装列根列表 /
  * 绝对路径不触发 roots 查询 / list_changed 后重取；不支持 roots 或根列表为空——退回服务端 cwd 解析
  * 且 notices 必须声明解析结果（裁定 28 复核残留问题 A 的销项）。
  */
@@ -97,12 +97,12 @@ describe("裁定 29：客户端支持 roots", () => {
     expect(metaPath(e)).toBe(resolve(ROOT_B, "only-b.md"));
   });
 
-  it("多根歧义：in-band 失败信封，列出候选绝对路径，要求改用绝对路径", async () => {
+  it("多根歧义：in-band 失败响应包装，列出候选绝对路径，要求改用绝对路径", async () => {
     const { client } = await setupWithRoots(() => [ROOT_A, ROOT_B]);
     const e = await outline(client, "same.md");
     expect(e.payload).toBeNull();
     expect(e.error).toContain("multiple project roots");
-    // #17（2026-10-07）：信封文案印的路径过 displayPath 安全化——win32 下候选是正斜杠形，
+    // #17（2026-10-07）：响应包装文案印的路径过 displayPath 安全化——win32 下候选是正斜杠形，
     // 照抄回新请求是合法 JSON（反斜杠形会蒸发于 stdio 层）。POSIX 上两种写法全等，这条只在 win32 有牙
     expect(e.error).toContain(forwardSlash(resolve(ROOT_A, "same.md")));
     expect(e.error).toContain(forwardSlash(resolve(ROOT_B, "same.md")));
@@ -110,7 +110,7 @@ describe("裁定 29：客户端支持 roots", () => {
     expect(e.error).toContain("absolute path");
   });
 
-  it("零命中：文件不存在信封，列出根列表", async () => {
+  it("零命中：文件不存在响应包装，列出根列表", async () => {
     const { client } = await setupWithRoots(() => [ROOT_A, ROOT_B]);
     const e = await outline(client, "nope.md");
     expect(e.payload).toBeNull();

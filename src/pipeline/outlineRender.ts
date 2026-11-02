@@ -34,7 +34,7 @@ export interface OutlineWindow {
   remaining_entries: number;
 }
 
-/** 双闸预算。字节闸由调用方从主闸里扣掉信封其余开销后传入，见 router 的"回校一次" */
+/** 双闸预算。字节闸由调用方从主闸里扣掉响应包装其余开销后传入，见 router 的"回校一次" */
 export interface OutlineLimits {
   maxBytes: number;
   maxLines: number;
@@ -225,7 +225,7 @@ export function renderOutlineLines(entries: OutlineEntry[], firstLineChars: numb
 
 /**
  * 一条目录块的字节与物理行数。字节按**渲染出的行**用 Buffer.byteLength 精确算（裁定 22 换口径，
- * E1 起信封与节级规模同走这一把字节尺）。每行各多算一个换行字节，整窗保守多算 1 字节。
+ * E1 起响应包装与节级规模同走这一把字节尺）。每行各多算一个换行字节，整窗保守多算 1 字节。
  */
 function blockFootprint(entry: OutlineEntry, firstLineChars: number): { bytes: number; lines: number } {
   const block = outlineBlock(entry, firstLineChars);

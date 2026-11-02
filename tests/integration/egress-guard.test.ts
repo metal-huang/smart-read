@@ -1,7 +1,7 @@
 /**
  * 出口体积兜底（2026-10-05 本地工程台账『§三』）：outline/search 的双闸"回校一次"固定两轮、原本没有
  * 后置断言——预留开销逼近闸值时第二轮字节预算可 ≤0，「首条无条件交付」会合法越闸。
- * router 出口现在各有一次终局自检：仍越闸就退化为"只给信封不给正文"并写 notice。
+ * router 出口现在各有一次终局自检：仍越闸就退化为"只给响应包装不给正文"并写 notice。
  * 触发方式：把主闸常量临时改小（运行时可写、用例内恢复），让固定开销必然越闸。
  * 证伪方式：删掉 router 里任一处终局兜底，对应用例立即变红（正文非空 / notice 缺失）。
  */
@@ -53,9 +53,9 @@ beforeAll(writeDocs);
 afterEach(() => Object.assign(gates, ORIGINAL));
 afterAll(() => rmSync(TMP, { recursive: true, force: true }));
 
-describe("出口终局兜底：固定开销越闸时退化为只给信封", () => {
+describe("出口终局兜底：固定开销越闸时退化为只给响应包装", () => {
   it("outline：仍越闸 ⇒ 目录文本从略 + notice，元信息照给", async () => {
-    gates.outlineWindowMaxBytes = 600; // 连信封固定开销都装不下 ⇒ 两轮后仍越闸
+    gates.outlineWindowMaxBytes = 600; // 连响应包装固定开销都装不下 ⇒ 两轮后仍越闸
     const client = await setup();
     const rs = await call(client, "smart_read_outline", { path: DOC });
     const structure = (rs.payload as { structure: { outline: string; total_sections: number } }).structure;
@@ -81,7 +81,7 @@ describe("出口终局兜底：固定开销越闸时退化为只给信封", () =
   });
 
   it("search：仍越闸 ⇒ 命中文本从略 + notice，命中统计照给", async () => {
-    gates.searchResponseMaxBytes = 400; // 连信封固定开销都装不下 ⇒ 两轮后仍越闸
+    gates.searchResponseMaxBytes = 400; // 连响应包装固定开销都装不下 ⇒ 两轮后仍越闸
     const client = await setup();
     const rs = await call(client, "smart_read_search", { path: DOC, query: "填充文字" });
     const payload = rs.payload as { total_hits: number; shown_hits: number; results: string };

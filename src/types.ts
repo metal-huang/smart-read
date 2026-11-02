@@ -19,7 +19,7 @@ export interface OutlineArgs {
   outline_from_line?: number;
   /**
    * 版本戳（2026-10-02 裁定 30）：带 outline_from_line 续读时**必填**——目录跨页撕裂与正文同族，
-   * 戳不符则游标作废、in-band 信封让它从第一页重取。首页不需要（outline 是发戳方）。
+   * 戳不符则游标作废、in-band 响应包装让它从第一页重取。首页不需要（outline 是发戳方）。
    */
   doc_version?: string;
 }
@@ -27,12 +27,12 @@ export interface OutlineArgs {
 /** smart_read_section 入参（PRD §3.1.2；path 必填——2026-09-28 裁定 28，焦点机制退役） */
 export interface SectionArgs {
   /**
-   * 入口把手之一（裁定 24）：目录那一行的标题文本，原样抄。按前缀匹配——
+   * 入口定位凭据之一（裁定 24）：目录那一行的标题文本，原样抄。按前缀匹配——
    * 超长标题在大纲里是被截断显示的，抄到前缀就够。与 `section_line` 至少给一个。
    */
   heading?: string;
   /**
-   * 入口把手之二（裁定 24，2026-10-06 裁定 32 §6.1 由 `line` 改名）：**落在目标章节里的任意行号**（定位用）。
+   * 入口定位凭据之二（裁定 24，2026-10-06 裁定 32 §6.1 由 `line` 改名）：**落在目标章节里的任意行号**（定位用）。
    * 行号是源文件里真实印出的坐标，不是数组下标；落在哪一节就取哪一节（多层嵌套时取最深的一节）。
    * 与 `heading` 同时给出时**以标题定位、行号当核对**，且本值必须等于该节起始行（否则按坐标漂移报新范围）。
    */
@@ -46,8 +46,8 @@ export interface SectionArgs {
   content_offset?: number;
   /**
    * 可选（2026-10-04 P4 落地，巨节中点入场）：从该行**所在段落的起点**开始给本节内容——
-   * 超长章不必从头翻。只接受落在本节直接内容内的行号（落进子节按 notice 递子节把手、
-   * 落出本节走 in-band 失败信封）；与 `content_offset` 同给时以后者为准。
+   * 超长章不必从头翻。只接受落在本节直接内容内的行号（落进子节按 notice 递子节定位凭据、
+   * 落出本节走 in-band 失败响应包装）；与 `content_offset` 同给时以后者为准。
    */
   start_from_line?: number;
   /** 必填（裁定 28）：目录那一行不含文档坐标，读的哪份文档由它锚定 */
@@ -65,7 +65,7 @@ export interface SearchArgs {
   context?: number;
 }
 
-/** 公共响应信封（PRD §3.2；2026-10-02 裁定 31 起无 session_id——全面无状态，版本一致性走 doc_version 戳） */
+/** 公共响应包装（PRD §3.2；2026-10-02 裁定 31 起无 session_id——全面无状态，版本一致性走 doc_version 戳） */
 export interface Envelope {
   /** 版本戳回带（裁定 30）：下次 section/目录续读调用必须原样回传，服务端据此做并发校验 */
   doc_version?: string;
@@ -246,7 +246,7 @@ export interface ParsedDoc {
 }
 
 /**
- * 可抄把手（2026-09-27 裁定 25）：breadcrumb 的位置回带用它，
+ * 可抄定位凭据（2026-09-27 裁定 25）：breadcrumb 的位置回带用它，
  * 不再是 section_id——拿着 id 无法调 section（入参要 heading/section_line），"还能去哪"必须有"怎么去"。
  * `line`/`upto` 就是该节行号区间（与目录行尾注 {起-止} 同源）；`title` 是纯标题文本
  * （不带 ATX 井号，与 section_path 段同形态；降级段落组用其假名「（段落组 N）」）。

@@ -1,4 +1,4 @@
-/** 信封构造器 + next_actions_hint 生成（设计 §4.1）。 */
+/** 响应包装构造器 + next_actions_hint 生成（设计 §4.1）。 */
 import { recordMetric, type MetricsSink } from "./metrics.js";
 import type { Envelope, StructureLevel, ToolName } from "./types.js";
 
@@ -14,7 +14,7 @@ export interface EnvelopeInput {
   payload: unknown;
   nextActionsHint?: string[];
   notices?: string[];
-  /** 仅供裁定 13 的度量钩子，不进信封 */
+  /** 仅供裁定 13 的度量钩子，不进响应包装 */
   truncated?: boolean;
   cacheHit?: boolean;
   /** 裁定 13 补全字段：路径、文档大小、续读游标、解析耗时、呈现形态、评分 */
@@ -27,7 +27,7 @@ export interface EnvelopeInput {
   score?: number;
 }
 
-/** 纯构造：信封对象本身（无副作用——撞闸回校会构造多个候选信封，只有最终交付的那个该被计量） */
+/** 纯构造：响应包装对象本身（无副作用——撞闸回校会构造多个候选响应包装，只有最终交付的那个该被计量） */
 export function buildEnvelope(input: EnvelopeInput): Envelope {
   const text = JSON.stringify(input.payload ?? null);
   const envelope: Envelope = {
@@ -45,7 +45,7 @@ export function buildEnvelope(input: EnvelopeInput): Envelope {
   return envelope;
 }
 
-/** 遥测记录（裁定 13 旁路）：与构造分家，由 handler 对最终交付的信封调一次——回校的弃用候选不得落账。
+/** 遥测记录（裁定 13 旁路）：与构造分家，由 handler 对最终交付的响应包装调一次——回校的弃用候选不得落账。
  * sink 必传（缺陷 2b，2026-10-06）：遥测归属发起请求的 Runtime 实例，缺省兜空操作会让"漏传"与"关态"不可分辨。 */
 export function recordEnvelopeMetric(input: EnvelopeInput, envelope: Envelope, sink: MetricsSink): void {
   recordMetric(sink, {
@@ -77,15 +77,15 @@ const q = (v: string): string => JSON.stringify(v);
 
 /**
  * 路径印刷安全化（2026-10-05 反斜杠静默无响应条治本；2026-10-07 台账 P2 #16 补平台闸）：
- * 信封本体是 JSON，Windows 反斜杠路径经客户端解码后显示为单反斜杠，Agent 照抄回新请求就是非法
+ * 响应包装本体是 JSON，Windows 反斜杠路径经客户端解码后显示为单反斜杠，Agent 照抄回新请求就是非法
  * JSON 转义（\P、\.），SDK stdio 层 parse 失败且无法回响应。Node 在 Windows 接受正斜杠，等价。
- * 反斜杠在 POSIX 是合法文件名字符——`a\b.md` 转换后会错印成 `a/b.md`（信封正常、路径错误的安静
+ * 反斜杠在 POSIX 是合法文件名字符——`a\b.md` 转换后会错印成 `a/b.md`（响应包装正常、路径错误的安静
  * 失败），故只在 win32 转换，POSIX 原样印。platform 形参供测试两分支，缺省取运行时平台。
  */
 export const displayPath = (p: string, platform: NodeJS.Platform = process.platform): string =>
   platform === "win32" ? p.replace(/\\/g, "/") : p;
 
-/** hint 与信封文案里印路径一律先过 displayPath；doc_version 等材料不含反斜杠，照旧走 q() */
+/** hint 与响应包装文案里印路径一律先过 displayPath；doc_version 等材料不含反斜杠，照旧走 q() */
 const qPath = (p: string): string => q(displayPath(p));
 
 /**
@@ -101,7 +101,7 @@ export function outlineHint(path: string): string {
 }
 
 /**
- * 入口把手是目录那一行（裁定 24），path 必填（2026-09-28 裁定 28）：hint 里的每个值都必须让
+ * 入口定位凭据是目录那一行（裁定 24），path 必填（2026-09-28 裁定 28）：hint 里的每个值都必须让
  * 调用能直接成功——path 就是正在读的这份文档（路径经 q() JSON 转义）。
  * 2026-10-06 裁定 32 §6.1/§6.2：入参名 `line` → `section_line`；`upto` 已删（照抄会吃 -32602），
  * 故hint 只印起始行，结束行仍印在目录行尾注 {起-止} 里供导航。
@@ -140,7 +140,7 @@ export function searchHint(path: string): string {
 }
 
 /**
- * 查无信封里的重试示例：坐标在 error 里给好了（`section_line=N`），path 一并写实。
+ * 查无响应包装里的重试示例：坐标在 error 里给好了（`section_line=N`），path 一并写实。
  * 2026-10-06 裁定 32 §2.4：字段载体随mode_reason → error 迁走，提示词必须同步改指 error，
  * 否则 hint 把 Agent 指向一个不存在的字段。
  */
@@ -149,7 +149,7 @@ export function sectionRetryHint(path: string, docVersion?: string): string {
 }
 
 /**
- * search 命中后的下钻示例（批 B 裁定 2：命中行号本身就是合法把手）。
+ * search 命中后的下钻示例（批 B 裁定 2：命中行号本身就是合法定位凭据）。
  * 行号落在哪一节就被哪一节吸收（裁定 24 证据 A），一次调用同时拿回正文与全局位置。
  */
 export function sectionLineHint(path: string, line: number, docVersion?: string): string {

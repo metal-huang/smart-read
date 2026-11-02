@@ -291,7 +291,7 @@ function indexAsChunks(parse: ParseResult, lineStarts: number[]): IndexResult {
  * 按文档序累加根级块封组（设计 §5.2-2/3）：累计成本达预算即封组，**绝不在块内部切**（反模式 4）。
  * 单块自身超预算 ⇒ 独占一组，读它走既有 content_offset 续读闭环，无需额外机制。
  * 成本用启发式估算（设计 §3.2：解析路径不引入 BPE）；组预算取读预算的一半，吸收启发式的失准方向
- * 与信封开销，使正常组一跳读完（取值理由见 IMPL M2.5 C 组）。
+ * 与响应包装开销，使正常组一跳读完（取值理由见 IMPL M2.5 C 组）。
  */
 function groupBlocks(parse: ParseResult, lineStarts: number[]): Span[] {
   const groups: Span[] = [];

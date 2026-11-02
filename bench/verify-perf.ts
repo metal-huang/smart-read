@@ -181,7 +181,7 @@ const CHECKS: Check[] = [
   {
     id: "structured.first_window_response_bytes",
     max: 18_000,
-    why: `裁定 22 的主闸口径就是它：整次响应的 UTF-8 字节（含信封、评分、指南、名片原文），硬顶 ${CONFIG.outlineWindowMaxBytes}。2026-10-08 E1 尾注换字节后实测水位 16289（尾注规模值位数变长所致），重钉 18000（+10.5% 余量），离硬顶仍有 2.5 倍余量`,
+    why: `裁定 22 的主闸口径就是它：整次响应的 UTF-8 字节（含响应包装、评分、指南、frontmatter 信息区原文），硬顶 ${CONFIG.outlineWindowMaxBytes}。2026-10-08 E1 尾注换字节后实测水位 16289（尾注规模值位数变长所致），重钉 18000（+10.5% 余量），离硬顶仍有 2.5 倍余量`,
   },
   {
     id: "structured.first_window_ratio_pct",
@@ -220,7 +220,7 @@ const CHECKS: Check[] = [
   {
     id: "wide.single_section_body_bytes",
     max: 480,
-    why: "E 前 2461 折算 token（299 条兄弟全枚举），E 后 91；2026-09-27 裁定 25 把手从 id 串换成 {line, upto, title} 对象后实测水位 140 折算 token；2026-10-08 E1 字节口径重标：direct_bytes/subtree_bytes 双字段下实测水位 437 B，钉 480（+10% 余量；确定性指标无抖动）",
+    why: "E 前 2461 折算 token（299 条兄弟全枚举），E 后 91；2026-09-27 裁定 25 定位凭据从 id 串换成 {line, upto, title} 对象后实测水位 140 折算 token；2026-10-08 E1 字节口径重标：direct_bytes/subtree_bytes 双字段下实测水位 437 B，钉 480（+10% 余量；确定性指标无抖动）",
   },
   { id: "wide.breadcrumb_fields", max: 4, why: "面包屑字段数恒定，不随同级数增长" },
   { id: "wide.outline_entries", exact: 301, why: "同级节数" },

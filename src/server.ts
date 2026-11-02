@@ -196,7 +196,7 @@ const TOOLS: Array<{
  * `arguments` 整个不是对象（null/数组/字符串——LLM 高发形态）时裸 ZodError 冒到协议层被映射成 -32603
  * （假「内部错误」，本地工程台账『F 条』）。绕开它：直接调基类 Protocol 的 setRequestHandler 注册一把宽松 schema，
  * arguments 的形态校验收进我们自己的 handler，形态错误由我们抛 -32602 说人话。
- * 代价：SDK 顺带做的 CallToolResult 出站校验一并跳过——出参是我们自己构造的信封，本来就可信。
+ * 代价：SDK 顺带做的 CallToolResult 出站校验一并跳过——出参是我们自己构造的响应包装，本来就可信。
  */
 const LooseCallToolRequestSchema = z
   .object({

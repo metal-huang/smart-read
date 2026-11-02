@@ -32,7 +32,7 @@ const PROSE_DOC = `${TMP}prose-long.md`;
 const HUGE_PROSE_DOC = `${TMP}prose-huge-block.md`;
 /** 超过大小上限的文档（G2 的用例载体，配 1KB 上限的配置使用） */
 const OVERSIZE_DOC = `${TMP}oversize.md`;
-/** 名片区原文超字符上限的文档（2026-09-22 裁定"原文整段也给"的截断护栏载体） */
+/** frontmatter 信息区原文超字符上限的文档（2026-09-22 裁定"原文整段也给"的截断护栏载体） */
 const HUGE_FM_DOC = `${TMP}frontmatter-huge.md`;
 /** 90 节 / 三层的大目录：骨架折叠门槛之上的端到端载体（2026-09-22 裁定"大文档先给骨架"） */
 const SKELETON_DOC = `${TMP}skeleton-doc.md`;
@@ -80,7 +80,7 @@ interface OutlinePayload {
     path: string;
     size_bytes: number;
   };
-  /** 裁定 19：名片与大纲在响应体里分家，与 file_meta/structure 平级 */
+  /** 裁定 19：frontmatter 信息区与大纲在响应体里分家，与 file_meta/structure 平级 */
   frontmatter?: {
     fields: Record<string, string>;
     raw?: string;
@@ -131,7 +131,7 @@ async function collectOutline(client: Client, path: string) {
     firstEnvelope,
     /** 主闸量的是整次响应的字节（裁定 22），不是大纲那块文本 */
     firstBytes: Buffer.byteLength(JSON.stringify(firstEnvelope), "utf8"),
-    /** 下钻把手的另一半：行号配 path 才定位到那份文档（裁定 28）；文档号只是可选对账字段 */
+    /** 下钻定位凭据的另一半：行号配 path 才定位到那份文档（裁定 28）；文档号只是可选对账字段 */
     docVersion: firstEnvelope.doc_version!,
     windows,
     entries,
@@ -277,9 +277,9 @@ beforeAll(() => {
     "utf8",
   );
 
-  // 名片区原文超上限：300 条键值，每条含 30 个汉字，必然越过 frontmatterRawCharLimit
+  // frontmatter 信息区原文超上限：300 条键值，每条含 30 个汉字，必然越过 frontmatterRawCharLimit
   const pad = Array.from({ length: 300 }, (_, i) => `note_${i}: ${"细节".repeat(15)}`).join("\n");
-  writeFileSync(HUGE_FM_DOC, `---\ntitle: 巨型名片\n${pad}\n---\n\n# 首节\n\n正文。\n`, "utf8");
+  writeFileSync(HUGE_FM_DOC, `---\ntitle: 巨型frontmatter 信息区\n${pad}\n---\n\n# 首节\n\n正文。\n`, "utf8");
 
   // 大目录骨架化（2026-09-22 裁定）：30 章 × 3 层 = 90 节，条目数越过 outlineSkeletonEntryThreshold
   let skSeed = 0;
@@ -413,7 +413,7 @@ describe("AC-1 结构文档全流程", () => {
     const b = await collectOutline(client, BIG_DOC);
     // 载体即文本，确定性最容易验：两份目录文本一字不差
     expect(outlineWire(structureOf(b.firstEnvelope))).toBe(outlineWire(structureOf(a.firstEnvelope)));
-    // 行号范围同样不得漂移（它是入口把手）
+    // 行号范围同样不得漂移（它是入口定位凭据）
     expect(b.entries.map((n) => n.line_range.join("-"))).toEqual(a.entries.map((n) => n.line_range.join("-")));
     // id 不再出大纲，但仍由内容决定：同一节在两次独立调用里读到，回带的 section_id 必须相同
     const target = byTitle(a.entries, "## 采集");
@@ -432,7 +432,7 @@ describe("AC-1 附：大纲双闸与翻页（M2.5 B 组裁定 7/11 + 裁定 22�
     const st = structureOf(firstEnvelope);
     expect(entries.length).toBeGreaterThan(outlineEntries(st).length); // 本文档必须真的需要翻页
     expect(firstTruncated).toBe(true);
-    // 主闸量的是整次响应（含信封、评分、指南），不是大纲那块文本——把它排除在闸外等于白送
+    // 主闸量的是整次响应（含响应包装、评分、指南），不是大纲那块文本——把它排除在闸外等于白送
     expect(firstBytes).toBeLessThanOrEqual(CONFIG.outlineWindowMaxBytes);
     expect(firstWire.split("\n").length).toBeLessThanOrEqual(CONFIG.outlineWindowMaxLines);
     expect(st.next_outline_from_line).toBeGreaterThan(1); // 游标就是行号，从 1 数（第 0 行不存在）
@@ -609,7 +609,7 @@ describe("AC-2 版本戳与缓存失效（2026-10-02 裁定 31：会话层退役
       ...spansBefore,
       byTitle(after.entries, "追加章节").line_range.join("-"),
     ]);
-    // 查无信封照常工作（裁定 31 后不再回带会话内文档清单，只回 requested 与可抄坐标）
+    // 查无响应包装照常工作（裁定 31 后不再回带会话内文档清单，只回 requested 与可抄坐标）
     const miss = await call(client, "smart_read_section", {
       heading: "查无此节",
       path: BIG_DOC,
@@ -756,7 +756,7 @@ describe("AC-3 降级路径（M2 已覆盖部分）", () => {
     expect((envelope.payload as OutlinePayload).doc_meta!.title).toBeTruthy();
   });
 
-  it("section 行号不在任何节内 → in-band 失败信封给出可抄出口，不抛异常（档位照实 full）", async () => {
+  it("section 行号不在任何节内 → in-band 失败响应包装给出可抄出口，不抛异常（档位照实 full）", async () => {
     const { client } = await setup();
     const opened = await outline(client, `${FIXTURES}structured-3-levels.md`);
     const rs = await section(client, `${FIXTURES}structured-3-levels.md`, 999_999, {
@@ -805,7 +805,7 @@ describe("失败文案的路径印刷（2026-10-09 台账 P2尾巴③）：错�
 describe("§6 结构保真端到端（D 组）", () => {
   const TITLE_DOC = `${FIXTURES}title-fidelity.md`;
 
-  it("文档头不产章节、不进 id，名片与大纲分家（裁定 19）", async () => {
+  it("文档头不产章节、不进 id，frontmatter 信息区与大纲分家（裁定 19）", async () => {
     const { client } = await setup();
     const { firstEnvelope, entries } = await collectOutline(client, TITLE_DOC);
     const payload = firstEnvelope.payload as OutlinePayload;
@@ -815,7 +815,7 @@ describe("§6 结构保真端到端（D 组）", () => {
       tags: "[ops, mcp]",
       draft: "false",
     });
-    // 名片不再住在文件物理事实里
+    // frontmatter 信息区不再住在文件物理事实里
     expect("frontmatter" in payload.file_meta).toBe(false);
     expect("frontmatter_raw" in payload.file_meta).toBe(false);
     expect(entries.some((e) => e.title.includes("部署手册"))).toBe(false);
@@ -848,7 +848,7 @@ describe("§6 结构保真端到端（D 组）", () => {
     expect(p.content).toContain("这段是代码块之后的第一个段落");
   });
 
-  it("名片原文整段给出（裁定 14）+ 完整时丢失量为 0（裁定 19）", async () => {
+  it("frontmatter 信息区原文整段给出（裁定 14）+ 完整时丢失量为 0（裁定 19）", async () => {
     const { client } = await setup();
     const { firstEnvelope } = await collectOutline(client, TITLE_DOC);
     const fm = firstEnvelope.payload as OutlinePayload;
@@ -860,7 +860,7 @@ describe("§6 结构保真端到端（D 组）", () => {
     expect(fm.frontmatter?.raw_omitted_chars).toBe(0);
   });
 
-  it("名片原文超字符上限：报出被切掉的字符数，不留布尔位（裁定 19）", async () => {
+  it("frontmatter 信息区原文超字符上限：报出被切掉的字符数，不留布尔位（裁定 19）", async () => {
     const { client } = await setup();
     const opened = await outline(client, HUGE_FM_DOC);
     const fm = (opened.payload as OutlinePayload).frontmatter!;
@@ -874,11 +874,11 @@ describe("§6 结构保真端到端（D 组）", () => {
     expect(raw.endsWith("\n")).toBe(false);
     expect(raw.split("\n").pop()).toMatch(/^note_\d+: (?:细节){15}$/);
     // 开头不丢：第一行仍是 title，Agent 不会因为截断丢掉主题线索
-    expect(raw.startsWith("title: 巨型名片\n")).toBe(true);
-    expect(fm.fields.title).toBe("巨型名片");
+    expect(raw.startsWith("title: 巨型frontmatter 信息区\n")).toBe(true);
+    expect(fm.fields.title).toBe("巨型frontmatter 信息区");
   });
 
-  it("无名片区的文档：整个 frontmatter 字段缺席（不是空壳）", async () => {
+  it("无frontmatter 信息区的文档：整个 frontmatter 字段缺席（不是空壳）", async () => {
     const { client } = await setup();
     const opened = await outline(client, BIG_DOC);
     const payload = opened.payload as OutlinePayload;
@@ -892,7 +892,7 @@ describe("§6 结构保真端到端（D 组）", () => {
     const payload = opened.payload as OutlinePayload;
     expect(payload.doc_meta?.title).toBe("prose-long.md");
     expect(payload.doc_meta?.title).not.toContain("Paragraph group");
-    // 失败信封照常工作（裁定 31 起不再回带会话内文档清单，只回 requested 与可抄坐标）
+    // 失败响应包装照常工作（裁定 31 起不再回带会话内文档清单，只回 requested 与可抄坐标）
     const missed = await section(client, PROSE_DOC, 999_999, {
       doc_version: opened.doc_version!,
     });
@@ -967,7 +967,7 @@ describe("§3.1.5 跨工具文档解析规则（裁定 10；2026-09-28 裁定 28
     expect(cross.structure_level).toBe("full");
   });
 
-  it("行号不在文档内 → in-band 信封给出可抄坐标（协议层不报错；裁定 31 起不再列会话内文档清单）", async () => {
+  it("行号不在文档内 → in-band 响应包装给出可抄坐标（协议层不报错；裁定 31 起不再列会话内文档清单）", async () => {
     const { client } = await setup();
     const b = await outline(client, DUP_B, {});
     const rs = await section(client, DUP_B, 999_999, { doc_version: b.doc_version! });
