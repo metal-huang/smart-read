@@ -22,7 +22,7 @@ import { parseStructure } from "../src/pipeline/structureParser.js";
 import { buildLineStarts, indexSections } from "../src/pipeline/sectionIndexer.js";
 import { createIcuTokenizer, wordStarts } from "../src/search/wordTokenizer.js";
 
-export interface ProbeViolation {
+interface ProbeViolation {
   caseIdx: number;
   invariant: "A" | "B" | "C" | "D" | "E";
   detail: string;

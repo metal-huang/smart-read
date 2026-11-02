@@ -145,7 +145,7 @@ function wordIntegrityRight(text: CpText, edge: number): number | null {
 export const NO_SNAP = -1;
 
 /** 吸附入参（单组与多组片段缘同用） */
-export interface SnapEdgeInput {
+interface SnapEdgeInput {
   text: CpText;
   edge: number;
   env: SnapEnv;
