@@ -1,7 +1,8 @@
 #!/usr/bin/env tsx
 import { execFileSync, spawn } from "node:child_process";
-import { createWriteStream, existsSync } from "node:fs";
+import { createWriteStream, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { finished } from "node:stream/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -31,11 +32,13 @@ interface ToolCall {
 
 interface TraceSummary {
   mcpConnected: boolean;
+  resultSuccess: boolean;
   calls: Array<{
     index: number;
     name: string;
     args: unknown;
     protocolError: boolean;
+    businessError: boolean;
     evidenceHit: boolean;
   }>;
   firstCallLegal: boolean;
@@ -125,17 +128,27 @@ function addToolUses(record: Record<string, unknown>, calls: ToolCall[], byId: M
   }
 }
 
+function parseEnvelope(text: string): ToolCall["envelope"] | undefined {
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+    const envelope = parsed as Record<string, unknown>;
+    if (!["full", "paragraphs", "none"].includes(String(envelope.structure_level)) || !("payload" in envelope)) {
+      return undefined;
+    }
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
 function applyToolResult(value: Record<string, unknown>, byId: Map<string, ToolCall>): void {
   if (value.type !== "tool_result" || typeof value.tool_use_id !== "string") return;
   const call = byId.get(value.tool_use_id);
   if (!call) return;
   call.resultText = textFromContent(value.content);
   call.isError = value.is_error === true || call.resultText.includes("-32602");
-  try {
-    call.envelope = JSON.parse(call.resultText) as ToolCall["envelope"];
-  } catch {
-    call.envelope = undefined;
-  }
+  call.envelope = parseEnvelope(call.resultText);
 }
 
 function applyToolResults(record: Record<string, unknown>, byId: Map<string, ToolCall>): void {
@@ -161,9 +174,15 @@ function legalFirstCall(call?: ToolCall): boolean {
   return (
     call !== undefined &&
     (ALLOWED_TOOLS as readonly string[]).includes(call.name) &&
+    call.resultText !== undefined &&
     call.isError !== true &&
-    call.envelope?.error === undefined
+    call.envelope !== undefined &&
+    call.envelope.error === undefined
   );
+}
+
+function protocolError(call: ToolCall): boolean {
+  return call.resultText === undefined || call.isError === true || call.envelope === undefined;
 }
 
 export function parseColdStartTrace(streamJsonl: string, testCase?: EvalCase): TraceSummary {
@@ -173,6 +192,7 @@ export function parseColdStartTrace(streamJsonl: string, testCase?: EvalCase): T
     .map((line) => JSON.parse(line) as Record<string, unknown>);
   if (records.length === 0) throw new Error("cold-start trace is empty");
   let mcpConnected = false;
+  let resultSuccess = false;
   let finalAnswer = "";
   const calls: ToolCall[] = [];
   const byId = new Map<string, ToolCall>();
@@ -180,18 +200,23 @@ export function parseColdStartTrace(streamJsonl: string, testCase?: EvalCase): T
     mcpConnected ||= isSmartReadInit(record);
     addToolUses(record, calls, byId);
     applyToolResults(record, byId);
-    if (record.type === "result" && typeof record.result === "string") finalAnswer = record.result;
+    if (record.type === "result") {
+      resultSuccess ||= record.subtype === "success" && record.is_error !== true;
+      if (typeof record.result === "string") finalAnswer = record.result;
+    }
   }
   scoreEvidence(calls, testCase);
   const firstSection = calls.find((call) => call.name === "mcp__smart-read__smart_read_section");
   const firstEvidence = calls.find((call) => call.evidenceHit === true);
   return {
     mcpConnected,
+    resultSuccess,
     calls: calls.map((call, index) => ({
       index: index + 1,
       name: call.name,
       args: call.args,
-      protocolError: call.isError === true || call.envelope?.error !== undefined,
+      protocolError: protocolError(call),
+      businessError: call.envelope?.error !== undefined,
       evidenceHit: call.evidenceHit === true,
     })),
     firstCallLegal: legalFirstCall(calls[0]),
@@ -201,8 +226,19 @@ export function parseColdStartTrace(streamJsonl: string, testCase?: EvalCase): T
   };
 }
 
+function usableTrace(summary: TraceSummary, exitCode: number | null, timedOut: boolean): boolean {
+  return (
+    exitCode === 0 &&
+    !timedOut &&
+    summary.resultSuccess &&
+    summary.mcpConnected &&
+    summary.calls.length > 0 &&
+    summary.calls.every((call) => !call.protocolError)
+  );
+}
+
 export function assertUsableTrace(summary: TraceSummary, exitCode: number | null, timedOut: boolean): void {
-  if (exitCode !== 0 || timedOut || !summary.mcpConnected || summary.calls.length === 0) {
+  if (!usableTrace(summary, exitCode, timedOut)) {
     throw new Error("cold-start run did not complete a real MCP tool-call chain");
   }
 }
@@ -236,9 +272,10 @@ interface RunCaseOptions {
 async function runCase(testCase: EvalCase, options: RunCaseOptions): Promise<ColdStartSummary> {
   const { corpusRoot, runDir, timeoutMs, maxBudgetUsd } = options;
   const caseDir = join(runDir, testCase.id);
-  const workDir = join(caseDir, "work");
+  const workDir = mkdtempSync(join(tmpdir(), "smart-read-cold-start-"));
+  const pluginDir = join(workDir, "plugins");
   const homeDir = join(caseDir, "server-home");
-  mkdirSync(workDir, { recursive: true });
+  mkdirSync(pluginDir, { recursive: true });
   mkdirSync(homeDir, { recursive: true });
   const absolutePath = resolve(corpusRoot, testCase.path);
   const prompt = buildColdStartPrompt(testCase, absolutePath);
@@ -262,6 +299,9 @@ async function runCase(testCase: EvalCase, options: RunCaseOptions): Promise<Col
     "-p",
     prompt,
     "--bare",
+    "--disable-slash-commands",
+    "--plugin-dir",
+    pluginDir,
     "--mcp-config",
     configPath,
     "--strict-mcp-config",
@@ -269,14 +309,12 @@ async function runCase(testCase: EvalCase, options: RunCaseOptions): Promise<Col
     "stream-json",
     "--verbose",
     "--no-session-persistence",
-    "--add-dir",
-    resolve(corpusRoot),
     "--tools",
     "",
     "--allowedTools",
     ALLOWED_TOOLS.join(","),
     "--permission-mode",
-    "dontAsk",
+    "bypassPermissions",
     "--max-budget-usd",
     maxBudgetUsd,
     "--debug-file",
@@ -311,10 +349,11 @@ async function runCase(testCase: EvalCase, options: RunCaseOptions): Promise<Col
     referenceAnswer: testCase.answer,
     exitCode,
     timedOut,
-    chainUsable: exitCode === 0 && !timedOut && trace.mcpConnected && trace.calls.length > 0,
+    chainUsable: usableTrace(trace, exitCode, timedOut),
   };
   writeFileSync(join(caseDir, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`, "utf8");
   writeFileSync(join(caseDir, "prompt.txt"), prompt, "utf8");
+  rmSync(workDir, { recursive: true, force: true });
   return summary;
 }
 

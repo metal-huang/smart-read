@@ -15,7 +15,7 @@ import {
   type EvalCase,
   type EvalResult,
 } from "../../bench/eval/core.js";
-import { evaluateCases } from "../../bench/eval/run.js";
+import { evaluateCases, outlineSourceText } from "../../bench/eval/run.js";
 import {
   assertColdStartPrompt,
   assertUsableTrace,
@@ -166,6 +166,32 @@ describe("answer eval MCP strategies", () => {
   }, 30_000);
 });
 
+describe("outline delivered text", () => {
+  it("counts frontmatter raw text in addition to the outline", () => {
+    expect(
+      outlineSourceText({
+        frontmatter: { raw: "title: test" },
+        structure: {
+          outline: "## A {1-2 0 10}",
+          truncated: false,
+          next_outline_from_line: null,
+          presentation: { encoding: "markdown" },
+        },
+      }),
+    ).toBe("title: test\n## A {1-2 0 10}");
+    expect(
+      outlineSourceText({
+        structure: {
+          outline: "## A {1-2 0 10}",
+          truncated: false,
+          next_outline_from_line: null,
+          presentation: { encoding: "markdown" },
+        },
+      }),
+    ).toBe("## A {1-2 0 10}");
+  });
+});
+
 describe("cold-start trace validation", () => {
   it("builds an unbiased prompt containing only the document and question", () => {
     const test = testCase();
@@ -178,6 +204,7 @@ describe("cold-start trace validation", () => {
   });
 
   it("parses real-shaped MCP events and scores evidence without judging the final answer", () => {
+    const outlineEnvelope = { doc_version: "v1", structure_level: "full", size_bytes: 50, payload: { structure: {} } };
     const sectionEnvelope = {
       doc_version: "v1",
       structure_level: "full",
@@ -196,7 +223,9 @@ describe("cold-start trace validation", () => {
       },
       {
         type: "user",
-        message: { content: [{ type: "tool_result", tool_use_id: "a", content: "{}" }] },
+        message: {
+          content: [{ type: "tool_result", tool_use_id: "a", content: JSON.stringify(outlineEnvelope) }],
+        },
       },
       {
         type: "assistant",
@@ -217,16 +246,84 @@ describe("cold-start trace validation", () => {
           content: [{ type: "tool_result", tool_use_id: "b", content: JSON.stringify(sectionEnvelope) }],
         },
       },
-      { type: "result", result: "a semantic answer requiring human review" },
+      { type: "result", subtype: "success", is_error: false, result: "a semantic answer requiring human review" },
     ];
     const summary = parseColdStartTrace(records.map((record) => JSON.stringify(record)).join("\n"), testCase());
     expect(summary.mcpConnected).toBe(true);
+    expect(summary.resultSuccess).toBe(true);
     expect(summary.firstCallLegal).toBe(true);
     expect(summary.firstSectionHit).toBe(true);
     expect(summary.firstEvidenceCall).toBe(2);
     expect(summary.finalAnswer).toBe("a semantic answer requiring human review");
     expect(() => assertUsableTrace(summary, 0, false)).not.toThrow();
     expect(() => assertUsableTrace(summary, 1, false)).toThrow(/did not complete/);
+  });
+});
+
+describe("cold-start failure classification", () => {
+  it("rejects budget failure, missing results, and malformed tool payloads", () => {
+    const init = { type: "system", subtype: "init", mcp_servers: [{ name: "smart-read", status: "connected" }] };
+    const call = {
+      type: "assistant",
+      message: {
+        content: [
+          { type: "tool_use", id: "a", name: "mcp__smart-read__smart_read_outline", input: { path: "doc.md" } },
+        ],
+      },
+    };
+    const budgetFailure = parseColdStartTrace(
+      [
+        JSON.stringify(init),
+        JSON.stringify(call),
+        JSON.stringify({ type: "result", subtype: "error_max_budget_usd", is_error: true, result: "budget exceeded" }),
+      ].join("\n"),
+      testCase(),
+    );
+    expect(budgetFailure.firstCallLegal).toBe(false);
+    expect(budgetFailure.resultSuccess).toBe(false);
+    expect(budgetFailure.calls[0].protocolError).toBe(true);
+    expect(() => assertUsableTrace(budgetFailure, 0, false)).toThrow(/did not complete/);
+
+    const malformed = parseColdStartTrace(
+      [
+        JSON.stringify(init),
+        JSON.stringify(call),
+        JSON.stringify({
+          type: "user",
+          message: { content: [{ type: "tool_result", tool_use_id: "a", content: "not json" }] },
+        }),
+        JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "done" }),
+      ].join("\n"),
+      testCase(),
+    );
+    expect(malformed.firstCallLegal).toBe(false);
+    expect(malformed.calls[0].protocolError).toBe(true);
+    expect(() => assertUsableTrace(malformed, 0, false)).toThrow(/did not complete/);
+  });
+
+  it("keeps business failure separate from protocol failure", () => {
+    const businessEnvelope = { structure_level: "none", size_bytes: 50, payload: null, error: "file not found" };
+    const records = [
+      { type: "system", subtype: "init", mcp_servers: [{ name: "smart-read", status: "connected" }] },
+      {
+        type: "assistant",
+        message: {
+          content: [
+            { type: "tool_use", id: "a", name: "mcp__smart-read__smart_read_outline", input: { path: "missing.md" } },
+          ],
+        },
+      },
+      {
+        type: "user",
+        message: { content: [{ type: "tool_result", tool_use_id: "a", content: JSON.stringify(businessEnvelope) }] },
+      },
+      { type: "result", subtype: "success", is_error: false, result: "not found" },
+    ];
+    const summary = parseColdStartTrace(records.map((record) => JSON.stringify(record)).join("\n"), testCase());
+    expect(summary.calls[0].protocolError).toBe(false);
+    expect(summary.calls[0].businessError).toBe(true);
+    expect(summary.firstCallLegal).toBe(false);
+    expect(() => assertUsableTrace(summary, 0, false)).not.toThrow();
   });
 
   it("rejects missing, malformed, disconnected, or call-free traces", () => {

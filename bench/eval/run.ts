@@ -29,12 +29,19 @@ import {
 } from "./core.js";
 
 interface OutlinePayload {
+  frontmatter?: { raw?: string };
   structure: {
     outline: string;
     truncated: boolean;
     next_outline_from_line: number | null;
     presentation: { encoding: string };
   };
+}
+
+export function outlineSourceText(payload: OutlinePayload): string {
+  return [payload.frontmatter?.raw, payload.structure.outline]
+    .filter((part) => part !== undefined && part !== "")
+    .join("\n");
 }
 
 interface SectionPayload {
@@ -101,7 +108,7 @@ async function outlineWindows(
     };
     const { request, response, envelope } = await callTool(client, "smart_read_outline", args);
     const payload = envelope.payload as OutlinePayload;
-    exchanges.push(makeExchange("smart_read_outline", request, response, payload.structure.outline));
+    exchanges.push(makeExchange("smart_read_outline", request, response, outlineSourceText(payload)));
     entries.push(...outlineEntries(payload.structure));
     docVersion = envelope.doc_version;
     if (!payload.structure.truncated) {
