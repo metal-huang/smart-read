@@ -3,6 +3,7 @@ dist/
 *.log
 tests/.tmp/
 bench/corpus/
+bench/out/
 .idea/
 /docs/tech/20260923_TECH_业界读文件工具取数上限对照.md
 

@@ -34,6 +34,8 @@
     "bench:gen": "tsx bench/gen-corpus.ts",
     "bench:perf": "tsx bench/measure-perf.ts",
     "bench:hot": "tsx bench/measure-hot.ts",
+    "bench:eval": "tsx bench/eval/run.ts",
+    "bench:cold-start": "tsx bench/eval/cold-start.ts",
     "check:perf": "tsx bench/verify-perf.ts",
     "check:guard": "tsx bench/verify-perf.ts --deterministic",
     "fixtures:rehash": "node gate/fixture-hashes.mjs --write",

@@ -1,0 +1,116 @@
+[
+  {
+    "id": "memory-dual-consolidation",
+    "path": "wiki/concepts/记忆原理与间隔重复.md",
+    "question": "双系统巩固中的突触巩固与系统巩固分别是什么？它们的时间尺度和发生位置有何不同？",
+    "query_terms": ["双系统", "巩固"],
+    "answer": "突触巩固在学习后几小时内完成，是海马体内的快速突触变化；系统巩固持续数星期甚至数年，记忆从海马转移到新皮层，形成持久存储。",
+    "target_section": { "line": 51, "heading": "### 双系统巩固：记忆从海马拉到新皮层（#253）" },
+    "evidence": [
+      { "line": 55, "snippet": "突触巩固" },
+      { "line": 56, "snippet": "系统巩固" }
+    ]
+  },
+  {
+    "id": "memory-silent-synapses",
+    "path": "wiki/concepts/记忆原理与间隔重复.md",
+    "question": "什么是沉默突触？成年小鼠大脑中它有多少，什么样的活动可以解除它的沉默？",
+    "query_terms": ["沉默突触"],
+    "answer": "沉默突触是有突触结构但不传递信息的突触，典型模式是只有 NMDA 受体、缺 AMPA 受体；成年小鼠大脑皮层中约占全部突触的 30%。突触前谷氨酸释放与突触后电流同步可解除沉默、积累 AMPA 受体并形成强连接。",
+    "target_section": { "line": 89, "heading": "### 沉默突触：成年大脑「又灵活又稳健」的结构基础（#8654）" },
+    "evidence": [
+      { "line": 93, "snippet": "沉默突触" },
+      { "line": 94, "snippet": "30%" },
+      { "line": 95, "snippet": "突触前谷氨酸释放" }
+    ]
+  },
+  {
+    "id": "memory-zeigarnik",
+    "path": "wiki/concepts/记忆原理与间隔重复.md",
+    "question": "蔡格尼克效应如何解释高考结束后知识被遗忘？把高考看成结果或过程的人有何不同？",
+    "query_terms": ["蔡格尼克"],
+    "answer": "大脑判断一件事已经完成后，会把相关记忆埋藏以腾出带宽。把高考当结果的人，在任务结束且结果符合预期后判定任务完成，相关知识被主动清除；把高考当过程的人仍把它视为未完成态，知识不被清除，后续仍能调用。",
+    "target_section": { "line": 145, "heading": "### 蔡格尼克效应与「完成态遗忘」（#032）" },
+    "evidence": [
+      { "line": 147, "snippet": "蔡格尼克效应" },
+      { "line": 149, "snippet": "完成态" },
+      { "line": 151, "snippet": "把高考当**结果**的人" },
+      { "line": 152, "snippet": "把高考当**过程**的人" }
+    ]
+  },
+  {
+    "id": "go-context-methods",
+    "path": "wiki/concepts/Go 语言机制与并发.md",
+    "question": "Go 的 Context 接口由哪四个方法组成？请列出方法名和返回类型。",
+    "query_terms": ["四个方法"],
+    "answer": "四个方法是 Deadline() (deadline time.Time, ok bool)、Done() <-chan struct{}、Err() error、Value(key interface{}) interface{}。",
+    "target_section": { "line": 64, "heading": "### 2.2 接口：四个方法" },
+    "evidence": [
+      { "line": 70, "snippet": "Deadline()" },
+      { "line": 71, "snippet": "Done()" },
+      { "line": 72, "snippet": "Err()" },
+      { "line": 73, "snippet": "Value(key" }
+    ]
+  },
+  {
+    "id": "go-cancel-propagation",
+    "path": "wiki/concepts/Go 语言机制与并发.md",
+    "question": "调用 Go context 的 cancel() 会发生什么？两级和三级派生上下文中的取消分别如何传播？",
+    "query_terms": ["取消", "传播"],
+    "answer": "cancel() 依次锁定 cancelCtx、关闭 done 通道、取消所有子级并解锁。两级示例中取消 ctx2 会连同 ctx3 一起取消，但 ctx1 不受影响；三级示例中取消 ctx2 会级联取消 ctx3 和 ctx4。",
+    "target_section": { "line": 112, "heading": "### 2.6 取消传播机制（两级 / 三级）" },
+    "evidence": [
+      { "line": 114, "snippet": "调用 `cancel()`" },
+      { "line": 116, "snippet": "两级" },
+      { "line": 117, "snippet": "三级" },
+      { "line": 119, "snippet": "取消操作从父级传播到子级" }
+    ]
+  },
+  {
+    "id": "go-goroutine-leak",
+    "path": "wiki/concepts/Go 语言机制与并发.md",
+    "question": "丢弃 context.WithCancel 返回的 cancel 为什么会造成 goroutine 泄露？如何修复？",
+    "query_terms": ["goroutine", "泄露"],
+    "answer": "反例丢弃 cancel，且没有 defer cancel()，外部无法取消 launch 内创建的 context，done 通道永不关闭，两个 goroutine 永远阻塞在 ctx.Done() 上。修复是接住 cancel 并 defer cancel()，launch 返回时关闭 done，使两个 goroutine 返回。",
+    "target_section": { "line": 132, "heading": "### 2.8 goroutine 泄露" },
+    "evidence": [
+      { "line": 134, "snippet": "丢弃了 cancel 函数" },
+      { "line": 136, "snippet": "修复只需接住 cancel" },
+      { "line": 142, "snippet": "defer cancel()" },
+      { "line": 148, "snippet": "NumGoroutine" }
+    ]
+  },
+  {
+    "id": "complexity-four-difficulties",
+    "path": "wiki/concepts/软件复杂性与人月神话.md",
+    "question": "Brooks 列出的四个软件本质困难是什么？请分别解释。",
+    "query_terms": ["本质困难"],
+    "answer": "四个本质困难是复杂性、一致性、可变性和不可见性：没有两个部分相同；必须适配外部约束；永远面临修改压力；无法直观审视软件。",
+    "target_section": { "line": 46, "heading": "## 核心框架：本质复杂性 vs 偶然复杂性" },
+    "evidence": [{ "line": 52, "snippet": "四个本质困难" }]
+  },
+  {
+    "id": "complexity-vercel-tools",
+    "path": "wiki/concepts/软件复杂性与人月神话.md",
+    "question": "Vercel 的工具精简实验把 Agent 可用工具从多少减到多少，准确率发生了什么变化？",
+    "query_terms": ["Vercel", "工具精简"],
+    "answer": "Agent 可用工具从 15 个减到 2 个，准确率从 80% 提升到 100%。",
+    "target_section": { "line": 80, "heading": "### AI 在偶然复杂性上势如破竹" },
+    "evidence": [{ "line": 84, "snippet": "Vercel 工具精简实验" }]
+  },
+  {
+    "id": "complexity-man-month-case",
+    "path": "wiki/concepts/软件复杂性与人月神话.md",
+    "question": "人月公式失效的实战案例中，传统估算与 AI 方案分别投入多少人和时间？原系统与结果是什么？",
+    "query_terms": ["人月公式失效"],
+    "answer": "传统估算是 20 名资深后端半年全封闭，即 120 人月；AI 方案是 3 名架构师配合本地私有化微调代码大模型，25 天完成。原系统是运行 8 年的 C++ 与旧版 Java 混合推荐系统，有几百万行代码且核心链路无文档；人类 90% 时间用于代码审查、调参数和纠正逻辑偏离。",
+    "target_section": { "line": 128, "heading": "### 人月公式失效的实战案例（来源 我的收藏/323）" },
+    "evidence": [
+      { "line": 130, "snippet": "3 人 + AI" },
+      { "line": 133, "snippet": "8 年的 C++" },
+      { "line": 134, "snippet": "20 名资深后端" },
+      { "line": 135, "snippet": "3 名架构师" },
+      { "line": 139, "snippet": "25 天完成" }
+    ]
+  }
+]
