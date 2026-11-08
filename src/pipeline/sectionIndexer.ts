@@ -234,9 +234,8 @@ export function indexSections(parse: ParseResult): IndexResult {
       },
     );
     node.children = draft.children.map(build);
-    // 子树规模 = 直接内容 + 各子树（自底向上）。字节可加，求和精确（含拼接换行——
-    // 直接内容 sliceLines 自带换行边界，此处按原口径不另补）。
-    node.sizeBytes += node.children.reduce((sum, c) => sum + c.sizeBytes, 0);
+    // 子树规模 = 直接内容 + 各子树 + 每个子树前的拼接换行，与 sectionReader 的 texts.join("\n") 同口径。
+    node.sizeBytes += node.children.reduce((sum, c) => sum + c.sizeBytes + 1, 0);
     index.set(meta.id, node);
     return node;
   };

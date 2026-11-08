@@ -71,6 +71,32 @@ describe("稳定 id 与树装配", () => {
     expect(after.index.has("s-新增章节")).toBe(true);
   });
 
+  it("文档末尾删除章节 → 原有各节行号范围与 id 均不变（AC-1 稳定性）", () => {
+    const source = read("structured-3-levels.md");
+    const before = indexSections(parseStructure(source));
+    const removed = before.roots.at(-1)!;
+    const truncated = source
+      .split("\n")
+      .slice(0, removed.lineRange[0] - 1)
+      .join("\n");
+    const after = indexSections(parseStructure(truncated));
+    for (const node of before.index.values()) {
+      if (node.lineRange[0] >= removed.lineRange[0]) continue;
+      expect(after.index.get(node.id)?.lineRange).toEqual(node.lineRange);
+    }
+    expect(after.index.has(removed.id)).toBe(false);
+  });
+
+  it("子树 size_bytes 含片段间换行，与完整实读原文的 UTF-8 字节精确相等", () => {
+    const source = "# 父\n\n## 子\n\n正文。";
+    const { roots } = indexSections(parseStructure(source));
+    const root = roots[0];
+    const child = root.children[0];
+    expect(child.sizeBytes).toBe(Buffer.byteLength("## 子\n\n正文。", "utf8"));
+    expect(root.sizeBytes).toBe(Buffer.byteLength(source, "utf8"));
+    expect(root.sizeBytes).toBe(root.meta.directBytes + child.sizeBytes + 1);
+  });
+
   it("astral 标题 id 合法（不含孤立代理项）且可索引", () => {
     const { index, structureLevel } = indexSections(parseStructure(read("astral-titles.md")));
     expect(structureLevel).toBe("full");

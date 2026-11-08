@@ -348,22 +348,17 @@ describe("AC-1 结构文档全流程", () => {
     expect(p.content).not.toContain("### 采集方案1\n\n");
     expect(p.children.every((c) => !c.omitted)).toBe(true);
 
-    // 叶节点：大纲规模与实读 content_bytes 完全一致（误差 <15% 的特例=相等）。
-    // 注意大纲给的是缩写规模（`1.2k`），故此处只容缩写误差，不再要求逐字相等
+    // 叶节点的大纲规模与实读 content_bytes 必须逐字节相等，不再保留缩写时代的容差。
     const leaf = byTitle(entries, "采集方案1");
     const rsLeaf = await section(client, BIG_DOC, leaf, { doc_version: docVersion });
     const leafRead = (rsLeaf.payload as { content_bytes: number }).content_bytes;
-    expect(Math.abs(leafRead - leaf.size_bytes) / leafRead).toBeLessThan(0.05);
-
-    // 字节口径下该节 ≥1000 B，大纲印缩写尾注（`1.6k` 还原 1600，精确 1588）：
-    // 完全相等断言只在未触发缩写（<1000）时成立，此处断言落在缩写舍入上界内（1 位小数 ⇒ ≤50）
-    expect(Math.abs(leafRead - leaf.size_bytes)).toBeLessThanOrEqual(50);
+    expect(leaf.size_bytes).toBe(leafRead);
   });
 
-  it("大纲子树估算与 depth 实读内容误差 <15%（AC-1 第 3 项，自底向上求和的精度守卫）", async () => {
+  it("大纲子树规模与 depth 实读内容精确相等（AC-1，自底向上聚合守卫）", async () => {
     const { client } = await setup();
     const { entries, docVersion } = await collectOutline(client, BIG_DOC);
-    // 选一个"子节点全为叶子"的节：depth=1 即覆盖其整棵子树，实读量可与子树估算直接对账
+    // 选一个"子节点全为叶子"的节：depth=1 即覆盖其整棵子树，实读量可与子树规模直接对账
     const node = byTitle(entries, "## 采集");
     // 同名节在两份章节下各有一份，用行号范围把子节点限定在这一节的区间内（行号即天然坐标）
     const childIds = entries.filter(
@@ -375,7 +370,7 @@ describe("AC-1 结构文档全流程", () => {
     expect(childIds.length).toBe(node.children_count);
     const rs = await section(client, BIG_DOC, node, { depth: 1, doc_version: docVersion });
     const read = (rs.payload as { content_bytes: number }).content_bytes;
-    expect(Math.abs(read - node.size_bytes) / node.size_bytes).toBeLessThan(0.15);
+    expect(read).toBe(node.size_bytes);
   });
 
   it("巨型节 >6000 字节 → 截断到段落边界，content_offset 循环续读拼接与原文全等（AC-1 第 4 项）", async () => {
@@ -674,6 +669,27 @@ describe("AC-2 版本戳与缓存失效（2026-10-02 裁定 31：会话层退役
     expect(stats.misses).toBe(1); // 全进程只解析过一次
     expect(stats.hits).toBeGreaterThanOrEqual(1); // 后续调用直接复用产物
   });
+
+  it("LRU 淘汰后再次访问透明回源：同戳同目录且重新计入 miss（AC-2）", async () => {
+    const rt = new Runtime({ configPath: join(TMP, "absent-config.json") });
+    const { client } = await setup(rt);
+    const gates = CONFIG as unknown as { parseCacheByteBudget: number };
+    const originalBudget = gates.parseCacheByteBudget;
+    try {
+      const first = await outline(client, BIG_DOC);
+      gates.parseCacheByteBudget = rt.parseCache.weightBytes;
+      await outline(client, HOSTILE_DOC);
+      expect(rt.parseCache.snapshot().evictions).toBeGreaterThan(0);
+
+      const reloaded = await outline(client, BIG_DOC);
+      expect(reloaded.error).toBeUndefined();
+      expect(reloaded.doc_version).toBe(first.doc_version);
+      expect(structureOf(reloaded).outline).toBe(structureOf(first).outline);
+      expect(rt.parseCache.snapshot().misses).toBe(3);
+    } finally {
+      gates.parseCacheByteBudget = originalBudget;
+    }
+  });
 });
 
 describe("AC-3 降级路径（M2 已覆盖部分）", () => {
@@ -754,6 +770,21 @@ describe("AC-3 降级路径（M2 已覆盖部分）", () => {
     // 成功响应恒不带 error（裁定 32 §2.2：error 的有无是判定失败的唯一依据）
     expect(envelope.error).toBeUndefined();
     expect((envelope.payload as OutlinePayload).doc_meta!.title).toBeTruthy();
+  });
+
+  it("50 行小文件首次调用返回 overview 目录，而不是全文（AC-3）", async () => {
+    const { client } = await setup();
+    const path = `${FIXTURES}small-50-lines.md`;
+    const source = readFileSync(path, "utf8");
+    expect(source.length).toBeGreaterThan(0);
+    const envelope = await outline(client, path);
+    const payload = envelope.payload as OutlinePayload;
+    expect(envelope.error).toBeUndefined();
+    expect(envelope.structure_level).toBe("full");
+    expect(outlineEntries(payload.structure).length).toBeGreaterThan(0);
+    expect(payload.structure.outline).toContain("# 小型文档 fixture");
+    expect(payload.structure.outline).not.toContain("这是一个约 50 行的标准 Markdown 文档");
+    expect(payload).not.toHaveProperty("content");
   });
 
   it("section 行号不在任何节内 → in-band 失败响应包装给出可抄出口，不抛异常（档位照实 full）", async () => {

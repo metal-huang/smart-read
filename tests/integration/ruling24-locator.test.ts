@@ -445,6 +445,23 @@ describe("裁定 24：无结构文档走同一套", () => {
     });
     expect(textOf(beyond)).toMatch(/section_line=\d+/);
   });
+
+  it("降级文档段组缝隙：行号不属于任何组时查无并给可抄坐标", async () => {
+    const { client } = await setup();
+    const { env, entries } = await toc(client, CHUNKS_DOC);
+    expect(entries.length).toBeGreaterThan(1);
+    const gap = entries[0].line_range[1] + 1;
+    expect(gap).toBeLessThan(entries[1].line_range[0]);
+    const rs = await call(client, "smart_read_section", {
+      section_line: gap,
+      path: CHUNKS_DOC,
+      doc_version: env.doc_version!,
+    });
+    expect(rs.structure_level).toBe("paragraphs");
+    expect(contentOf(rs)).toBe("");
+    expect(rs.error).toContain("outside every section range");
+    expect(textOf(rs)).toMatch(/section_line=\d+/);
+  });
 });
 
 describe("裁定 24/28/30：hint 用目录那一行抄得到的值 + 写实的 path + 版本戳", () => {
