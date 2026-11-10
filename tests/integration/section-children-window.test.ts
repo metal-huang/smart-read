@@ -9,9 +9,11 @@ import { createSmartReadServer } from "../../src/server.js";
 import { Runtime } from "../../src/runtime.js";
 import { CONFIG } from "../../src/config.js";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
-import { indexSections, type IndexedNode } from "../../src/pipeline/sectionIndexer.js";
+import { buildLineStarts, indexSections, type IndexedNode } from "../../src/pipeline/sectionIndexer.js";
+import { readSection } from "../../src/pipeline/sectionReader.js";
 import { outlineEntries } from "../../tools/csv.js";
 import type { Envelope, Presentation, ToolName } from "../../src/types.js";
+import type { RequestMetric } from "../../src/metrics.js";
 
 const TMP = fileURLToPath(new URL("../.tmp/section-children-window/", import.meta.url));
 const DOCS = {
@@ -19,6 +21,8 @@ const DOCS = {
   long: join(TMP, "long.md"),
   dual: join(TMP, "dual.md"),
   deep: join(TMP, "deep.md"),
+  jump: join(TMP, "jump.md"),
+  escaped: join(TMP, "escaped.md"),
   count50: join(TMP, "count-50.md"),
   plain: join(TMP, "plain.md"),
 };
@@ -27,6 +31,7 @@ interface SectionPayload {
   line_range: [number, number];
   content: string;
   content_bytes: number;
+  remaining_bytes: number;
   truncated: boolean;
   next_content_offset: number | null;
   children: Array<{ section_id: string; line: number; title: string; size_bytes: number; omitted: boolean }>;
@@ -46,6 +51,7 @@ interface OutlinePayload {
 
 let client: Client;
 const versions = new Map<string, string>();
+const metrics: RequestMetric[] = [];
 
 async function callTool(name: ToolName, args: Record<string, unknown>): Promise<{ envelope: Envelope; bytes: number }> {
   const result = await client.callTool({ name, arguments: args });
@@ -64,6 +70,7 @@ function indexedNode(path: string, predicate: (node: IndexedNode) => boolean): I
 /** 严格按 hint 入口逐页走真实 outline，再取父节行号范围内的直接子节。 */
 async function collectDirectChildren(path: string, parent: IndexedNode): Promise<number[]> {
   const lines: number[] = [];
+  const expectedLines = new Set(parent.children.map((child) => child.lineRange[0]));
   let fromLine = parent.lineRange[0];
   let hops = 0;
   for (;;) {
@@ -83,7 +90,7 @@ async function collectDirectChildren(path: string, parent: IndexedNode): Promise
           (entry) =>
             entry.line_range[0] >= parent.lineRange[0] &&
             entry.line_range[0] <= parent.lineRange[1] &&
-            entry.level === parent.level + 1,
+            expectedLines.has(entry.line_range[0]),
         )
         .map((entry) => entry.line_range[0]),
     );
@@ -121,9 +128,31 @@ beforeAll(async () => {
     ].join("\n"),
     "utf8",
   );
+  const jumpChildren = Array.from({ length: 51 }, (_, i) => `###### jump-child-${i}\n\nbody\n`);
+  writeFileSync(
+    DOCS.jump,
+    [
+      "# root\n\nbody\n",
+      "## middle\n\nbody\n",
+      "### branch\n\nbody\n",
+      "#### jump-parent\n\nbody\n",
+      ...jumpChildren,
+      ...fillers,
+    ].join("\n"),
+    "utf8",
+  );
+  const escapedChildren = Array.from({ length: 50 }, (_, i) => `## ${'"'.repeat(300)}-${i}\n\nchild body ${i}\n`).join(
+    "\n",
+  );
+  writeFileSync(DOCS.escaped, `# escaped\n${'"'.repeat(20000)}\n\n${escapedChildren}`, "utf8");
   writeFileSync(DOCS.plain, "preamble\n\n# plain\n\nbody\n\n## one\n\n1\n\n## two\n\n2\n", "utf8");
 
-  const server = createSmartReadServer(new Runtime({ configPath: join(TMP, "absent-config.json") }));
+  const server = createSmartReadServer(
+    new Runtime({
+      configPath: join(TMP, "absent-config.json"),
+      metricsSink: { record: (metric) => metrics.push(metric) },
+    }),
+  );
   client = new Client({ name: "section-children-window", version: "0.0.1" });
   const [ct, st] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(st), client.connect(ct)]);
@@ -250,7 +279,93 @@ describe("深层恢复与正文/子节双截断", () => {
     expect(exceptionNoticed).toBe(true);
     expect(allPresented).not.toContain(narrow.children[0].lineRange[0]);
   });
+});
 
+describe("最终序列化回校与跳级恢复", () => {
+  it("h4 父节的 h6 直接子节不因标题跳级而在恢复核对中丢失", async () => {
+    const parent = indexedNode(DOCS.jump, (node) => node.id === "s-root--middle--branch--jump-parent");
+    expect(parent.children).toHaveLength(51);
+    expect(parent.children.every((child) => child.level === 6)).toBe(true);
+    const { envelope } = await section(DOCS.jump, { section_line: parent.lineRange[0] });
+    const payload = envelope.payload as SectionPayload;
+    expect(payload.children_truncated).toBe(true);
+    expect(payload.children_outline_from_line).toBe(parent.lineRange[0]);
+    expect(await collectDirectChildren(DOCS.jump, parent)).toEqual(parent.children.map((child) => child.lineRange[0]));
+  });
+
+  it("JSON 转义放大时逐页受最终字节闸，续读拼接全等且候选响应不重复记遥测", async () => {
+    const source = readFileSync(DOCS.escaped, "utf8");
+    const parsed = parseStructure(source);
+    const { roots, index } = indexSections(parsed);
+    const expected = readSection(
+      roots[0],
+      index,
+      source,
+      buildLineStarts(source),
+      1,
+      undefined,
+      Number.MAX_SAFE_INTEGER,
+    ).payload.content;
+
+    let offset = 0;
+    let assembled = "";
+    let finished = false;
+    let firstPayload: SectionPayload | undefined;
+    let firstVersion = "";
+    let childIds: string[] = [];
+    for (let hop = 0; hop < 100; hop++) {
+      const sectionMetricsBefore = metrics.filter((metric) => metric.tool === "smart_read_section").length;
+      // eslint-disable-next-line no-await-in-loop -- 下一页 offset 必须取上一页回带，逐页验证最终真实响应
+      const { envelope, bytes } = await section(DOCS.escaped, {
+        section_line: 1,
+        depth: 1,
+        ...(offset === 0 ? {} : { content_offset: offset }),
+      });
+      expect(envelope.error).toBeUndefined();
+      expect(bytes).toBeLessThanOrEqual(CONFIG.outlineWindowMaxBytes);
+      expect(metrics.filter((metric) => metric.tool === "smart_read_section")).toHaveLength(sectionMetricsBefore + 1);
+      const payload = envelope.payload as SectionPayload;
+      expect(payload.content_bytes).toBe(Buffer.byteLength(payload.content, "utf8"));
+      expect(payload.remaining_bytes).toBe(Buffer.byteLength(expected.slice(offset), "utf8") - payload.content_bytes);
+      expect(payload.children.map((child) => child.section_id)).toEqual(
+        childIds.length > 0 ? childIds : payload.children.map((child) => child.section_id),
+      );
+      if (firstPayload === undefined) {
+        firstPayload = payload;
+        firstVersion = envelope.doc_version!;
+        childIds = payload.children.map((child) => child.section_id);
+        expect(payload.truncated).toBe(true);
+        expect(payload.children_truncated).toBe(true);
+        expect(payload.children.every((child) => child.omitted)).toBe(true);
+        const hints = envelope.next_actions_hint ?? [];
+        expect(hints[0]).toContain(`content_offset=${payload.next_content_offset}`);
+        expect(hints.some((hint) => hint.includes("outline_from_line=1"))).toBe(true);
+      }
+      expect(payload.children_total).toBe(firstPayload.children_total);
+      expect(payload.children_truncated).toBe(true);
+      expect(payload.children_outline_from_line).toBe(1);
+      assembled += payload.content;
+      if (!payload.truncated) {
+        expect(payload.next_content_offset).toBeNull();
+        finished = true;
+        break;
+      }
+      expect(payload.next_content_offset).toBeGreaterThan(offset);
+      offset = payload.next_content_offset!;
+    }
+    expect(finished).toBe(true);
+    expect(assembled).toBe(expected);
+
+    const outline = await callTool("smart_read_outline", {
+      path: DOCS.escaped,
+      outline_from_line: firstPayload!.children_outline_from_line!,
+      doc_version: firstVersion,
+    });
+    expect(outline.envelope.error).toBeUndefined();
+  });
+});
+
+describe("正文与子节双截断", () => {
   it("depth=0/depth=1/content_offset 清单一致；两类截断 hint 都真实回放成功", async () => {
     const first = await section(DOCS.dual, { section_line: 1, depth: 0 });
     const payload = first.envelope.payload as SectionPayload;

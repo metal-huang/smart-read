@@ -242,8 +242,10 @@ export function readSection(
   lineStarts: number[],
   depth: number,
   contentOffset: number | undefined,
+  contentBudgetBytes?: number,
 ): { payload: ReadSectionPayload; notices: string[] } {
-  const budget = depth > 0 ? CONFIG.depthByteBudget : CONFIG.sectionByteBudget;
+  // 默认预算不变；router 在最终 JSON 超闸时用更小预算重建整份 payload（含 omitted 与续读游标）。
+  const budget = contentBudgetBytes ?? (depth > 0 ? CONFIG.depthByteBudget : CONFIG.sectionByteBudget);
   const { full, pieces } = assemblePieces(node, depth, source, lineStarts);
 
   const notices: string[] = [];

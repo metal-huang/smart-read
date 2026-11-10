@@ -45,7 +45,7 @@ import {
   type OutlineWindow,
 } from "./pipeline/outlineRender.js";
 import { scoreStructure } from "./pipeline/structureScorer.js";
-import { readPreamble, readSection } from "./pipeline/sectionReader.js";
+import { readPreamble, readSection, type ReadSectionPayload } from "./pipeline/sectionReader.js";
 import { buildSearchIndex, runSearch } from "./search/searchIndex.js";
 import { fuzzyExpandable } from "./search/bm25.js";
 import { formatHits, type FormattedHits } from "./search/hitFormat.js";
@@ -972,39 +972,114 @@ function locateSection(p: ParsedDoc, args: SectionArgs): Located {
   return { node, notices };
 }
 
+interface SectionEnvelopeOptions {
+  docVersion: string;
+  payload: unknown;
+  hints: string[];
+  notices: string[];
+  truncated: boolean;
+  cacheHit: boolean;
+  continueCursor?: number;
+  parseMs?: number;
+}
+
+/** section 两个出口共用的纯输入构造；最终序列化回校的候选响应不得提前写遥测。 */
+function sectionEnvelopeInput(p: ParsedDoc, opts: SectionEnvelopeOptions): EnvelopeInput {
+  return {
+    tool: "smart_read_section",
+    docVersion: opts.docVersion,
+    structureLevel: p.structureLevel,
+    structureLevelReason: p.structureLevelReason,
+    payload: opts.payload,
+    nextActionsHint: opts.hints,
+    notices: opts.notices.length > 0 ? opts.notices : undefined,
+    truncated: opts.truncated,
+    cacheHit: opts.cacheHit,
+    path: p.absPath,
+    sizeBytes: p.sizeBytes,
+    continueCursor: opts.continueCursor,
+    parseMs: opts.parseMs,
+  };
+}
+
 /** section 两个出口（文头零散行 / 正常节）共用的响应包装骨架：两路的差异只在 payload/hints/notices/continueCursor */
-function sectionEnvelope(
-  p: ParsedDoc,
-  opts: {
-    docVersion: string;
-    payload: unknown;
-    hints: string[];
-    notices: string[];
-    truncated: boolean;
-    cacheHit: boolean;
-    continueCursor?: number;
-    parseMs?: number;
-  },
-  sink: MetricsSink,
-): Envelope {
-  return makeEnvelope(
-    {
-      tool: "smart_read_section",
-      docVersion: opts.docVersion,
-      structureLevel: p.structureLevel,
-      structureLevelReason: p.structureLevelReason,
-      payload: opts.payload,
-      nextActionsHint: opts.hints,
-      notices: opts.notices.length > 0 ? opts.notices : undefined,
-      truncated: opts.truncated,
-      cacheHit: opts.cacheHit,
-      path: p.absPath,
-      sizeBytes: p.sizeBytes,
-      continueCursor: opts.continueCursor,
-      parseMs: opts.parseMs,
-    },
-    sink,
+function sectionEnvelope(p: ParsedDoc, opts: SectionEnvelopeOptions, sink: MetricsSink): Envelope {
+  return makeEnvelope(sectionEnvelopeInput(p, opts), sink);
+}
+
+interface SectionCandidateContext {
+  p: ParsedDoc;
+  node: IndexedNode;
+  docVersion: string;
+  depth: number;
+  effectiveOffset: number | undefined;
+  startHints: string[];
+  locateNotices: string[];
+  startNotices: string[];
+  cacheHit: boolean;
+  parseMs?: number;
+  anchorNotice?: string;
+}
+
+function sectionBaseHints(context: SectionCandidateContext, payload: ReadSectionPayload): string[] {
+  const { p, node, docVersion, startHints } = context;
+  let hints: string[];
+  if (payload.truncated && payload.next_content_offset !== null) {
+    hints = [
+      sectionOffsetHint(p.absPath, node.lineRange, payload.next_content_offset, docVersion),
+      // sfl 落进子节且本节同时被截断时，子节定位凭据不能因续读 hint 优先而指空。
+      ...startHints,
+      searchHint(p.absPath),
+    ];
+  } else if (startHints.length > 0) {
+    hints = [...startHints, searchHint(p.absPath)];
+  } else if (node.children.length > 0) {
+    const nxt = nextAfterSubtree(p.roots, node);
+    hints = [
+      sectionHint(p.absPath, node.children[0].lineRange, 0, docVersion),
+      ...(nxt ? [sectionHint(p.absPath, nxt.lineRange, 0, docVersion)] : []),
+      searchHint(p.absPath),
+    ];
+  } else {
+    const nxt = nextInDocOrder(p.roots, node);
+    hints = nxt ? [sectionHint(p.absPath, nxt.lineRange, 0, docVersion)] : [searchHint(p.absPath)];
+  }
+
+  return hints;
+}
+
+function sectionResponseHints(context: SectionCandidateContext, payload: ReadSectionPayload): string[] {
+  const hints = sectionBaseHints(context, payload);
+  if (!payload.children_truncated || payload.children_outline_from_line === null) return hints;
+  // 找回被省略子节的唯一导航路径不能被尾随 search 淹没；正文续读与 start_from_line 提示仍保持原优先级。
+  const recovery = outlineFromLineHint(context.p.absPath, payload.children_outline_from_line, context.docVersion);
+  const trailingSearch = hints.at(-1)?.startsWith("smart_read_search(") ?? false;
+  hints.splice(trailingSearch ? hints.length - 1 : hints.length, 0, recovery);
+  return hints;
+}
+
+function buildSectionCandidate(contentBudgetBytes: number, context: SectionCandidateContext) {
+  const { p, node, docVersion, depth, effectiveOffset, cacheHit, parseMs } = context;
+  const { payload, notices } = readSection(
+    node,
+    p.index,
+    p.source,
+    p.lineStarts,
+    depth,
+    effectiveOffset,
+    contentBudgetBytes,
   );
+  const input = sectionEnvelopeInput(p, {
+    docVersion,
+    payload,
+    hints: sectionResponseHints(context, payload),
+    notices: [...context.locateNotices, ...context.startNotices, ...notices],
+    truncated: payload.truncated,
+    cacheHit,
+    continueCursor: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
+    parseMs,
+  });
+  return { payload, input, envelope: finalizeEnvelope(buildEnvelope(input), context.anchorNotice) };
 }
 
 /**
@@ -1186,60 +1261,54 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
   }
 
   const depth = args.depth ?? 0;
-  const { payload, notices } = readSection(node, p.index, p.source, p.lineStarts, depth, effectiveOffset);
+  const candidateContext: SectionCandidateContext = {
+    p,
+    node,
+    docVersion,
+    depth,
+    effectiveOffset,
+    startHints,
+    locateNotices,
+    startNotices,
+    cacheHit,
+    parseMs,
+    anchorNotice: opened.notice,
+  };
 
-  let hints: string[];
-  if (payload.truncated && payload.next_content_offset !== null) {
-    hints = [
-      sectionOffsetHint(p.absPath, node.lineRange, payload.next_content_offset, docVersion),
-      // 台账 P2-10（2026-10-06）：sfl 落进子节且本节同时被截断时，notice 说「要直读那一节用 hint」，
-      // 子节定位凭据不能因续读 hint 优先而指空
-      ...startHints,
-      searchHint(p.absPath),
-    ];
-  } else if (startHints.length > 0) {
-    hints = [...startHints, searchHint(p.absPath)];
-  } else if (node.children.length > 0) {
-    // 容器节的两种合法走法并列给全（台账 20261009「容器节hint双轨」）：①第一个子节=往下展开
-    // （严格先根后继）；②nextAfterSubtree=跳过子树顺序读（兄弟后继）。两条行号都由服务端算好，
-    // 调用方抄即用、不必自己遍历标题树；语义区别在 section 工具描述里说明。已是全文最后一节时只有①。
-    const nxt = nextAfterSubtree(p.roots, node);
-    hints = [
-      sectionHint(p.absPath, node.children[0].lineRange, 0, docVersion),
-      ...(nxt ? [sectionHint(p.absPath, nxt.lineRange, 0, docVersion)] : []),
-      searchHint(p.absPath),
-    ];
-  } else {
-    // 裁定 25：读完叶子节的下一步是文档顺序上的下一节（前序扁平序列的下一个节点）；
-    // 已是全文最后一节时回退 search——原来一律指 status，而 status 给不出"接下来读哪"
-    const nxt = nextInDocOrder(p.roots, node);
-    hints = nxt ? [sectionHint(p.absPath, nxt.lineRange, 0, docVersion)] : [searchHint(p.absPath)];
+  // 原始 UTF-8 预算不包含 JSON 转义与响应包装。只有最终序列化超闸时才收紧正文并重建整份 payload；
+  // children 前缀不再裁，避免与 outline 的共享截短判定分叉。候选一律纯构造，最终响应只记一次遥测。
+  let contentBudget: number = depth > 0 ? CONFIG.depthByteBudget : CONFIG.sectionByteBudget;
+  let candidate = buildSectionCandidate(contentBudget, candidateContext);
+  const responseBytes = (): number => Buffer.byteLength(JSON.stringify(candidate.envelope), "utf8");
+  for (let round = 0; round < 8 && responseBytes() > CONFIG.outlineWindowMaxBytes; round++) {
+    if (candidate.payload.content_bytes <= 1 || contentBudget <= 1) break;
+    const serializedContent = Buffer.byteLength(JSON.stringify(candidate.payload.content), "utf8");
+    const excess = responseBytes() - CONFIG.outlineWindowMaxBytes;
+    const allowedSerialized = Math.max(1, serializedContent - excess);
+    const scaled = Math.max(1, Math.floor(candidate.payload.content_bytes * (allowedSerialized / serializedContent)));
+    const nextBudget = Math.max(1, Math.min(contentBudget - 1, candidate.payload.content_bytes - 1, scaled));
+    contentBudget = nextBudget;
+    candidate = buildSectionCandidate(contentBudget, candidateContext);
   }
-
-  if (payload.children_truncated && payload.children_outline_from_line !== null) {
-    // 找回被省略子节的唯一导航路径不能被尾随 search 淹没；正文续读与 start_from_line 提示仍保持原优先级。
-    const recovery = outlineFromLineHint(p.absPath, payload.children_outline_from_line, docVersion);
-    const trailingSearch = hints.at(-1)?.startsWith("smart_read_search(") ?? false;
-    hints.splice(trailingSearch ? hints.length - 1 : hints.length, 0, recovery);
+  if (responseBytes() > CONFIG.outlineWindowMaxBytes && contentBudget > 1) {
+    contentBudget = 1;
+    candidate = buildSectionCandidate(contentBudget, candidateContext);
   }
-
-  return finalizeEnvelope(
-    sectionEnvelope(
-      p,
-      {
-        docVersion,
-        payload,
-        hints,
-        notices: [...locateNotices, ...startNotices, ...notices],
-        truncated: payload.truncated,
-        cacheHit,
-        continueCursor: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
-        parseMs,
-      },
-      rt.metricsSink,
-    ),
-    opened.notice,
-  );
+  if (responseBytes() > CONFIG.outlineWindowMaxBytes) {
+    // 固定包装自身已耗尽其余额度时不能静默越闸，也不能丢正文后给不前进的游标；退回可诊断的业务失败。
+    return finalizeEnvelope(
+      businessFailure(
+        "smart_read_section",
+        `Fixed response overhead exhausted the ${CONFIG.outlineWindowMaxBytes}-byte response budget; no partial content was returned. Use smart_read_outline to navigate smaller units`,
+        [outlineHint(p.absPath)],
+        rt.metricsSink,
+        { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
+      ),
+      opened.notice,
+    );
+  }
+  recordEnvelopeMetric(candidate.input, candidate.envelope, rt.metricsSink);
+  return candidate.envelope;
 }
 
 export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAnchor = cwdAnchor): Promise<Envelope> {
