@@ -640,7 +640,7 @@ function outlineEnvelope({
   if (rendered.presentation.form !== "tree" || rendered.presentation.folded_below_level !== null) {
     const folded = rendered.presentation.folded_below_level;
     notices.push(
-      `Presentation is ${rendered.presentation.form}.${folded !== null ? ` folded_below_level=${folded}: deeper subsections are omitted by default; children_count reports direct children on the parent row. Exception: when section would truncate a parent's direct-child list, all of those direct children remain in the outline at any depth; descendants are reconsidered per parent` : ""}`,
+      `Presentation is ${rendered.presentation.form}.${folded !== null ? ` folded_below_level=${folded}: deeper subsections are omitted by default; children_count reports direct children on the parent row. Exception: when smart_read_section would truncate a parent's direct-child list, all of those direct children remain in the outline at any depth; descendants are reconsidered per parent` : ""}`,
     );
   }
   if (fromLine !== undefined && rendered.entries.length > 0 && window.entries.length === 0) {
@@ -1217,7 +1217,10 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
   }
 
   if (payload.children_truncated && payload.children_outline_from_line !== null) {
-    hints.push(outlineFromLineHint(p.absPath, payload.children_outline_from_line, docVersion));
+    // 找回被省略子节的唯一导航路径不能被尾随 search 淹没；正文续读与 start_from_line 提示仍保持原优先级。
+    const recovery = outlineFromLineHint(p.absPath, payload.children_outline_from_line, docVersion);
+    const trailingSearch = hints.at(-1)?.startsWith("smart_read_search(") ?? false;
+    hints.splice(trailingSearch ? hints.length - 1 : hints.length, 0, recovery);
   }
 
   return finalizeEnvelope(

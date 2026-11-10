@@ -81,3 +81,14 @@ npx vitest run tests/integration/section-children-window.test.ts tests/unit/outl
 - 本 IMPL
 
 未新增工具、入参、children 专用游标或运行时依赖；未处理 heading 入参限长及其他方案外方向。
+
+## 五、OCR 预审复核修复（2026-11-10）
+
+OCR 状态为 `partial`：`outlineRender.ts` 与 `sectionReader.ts` 超时，本轮不是完整独立审查；第二棒仍须重新覆盖这些文件。原实现代理恢复通道不可用，由继承主会话上下文的同棒代理复核。四条发现全部认同并修复，无扩大范围：
+
+1. **model-visible 阈值与 CONFIG 同源**：`5f2b328` 的 initialize instructions 实际没有 50/12000；硬编码位于 outline 工具描述、section 工具描述和 depth 参数描述。三处分别改取 `CONFIG.outlineFoldKeepLevels`、`sectionChildrenMaxCount`、`sectionChildrenMaxBytes`，handshake 以 CONFIG 现值断言真实 tools/list 输出，既有 description 双闸测试继续通过。
+2. **recovery hint 提前**：由原末尾 append 改为插入尾随 `smart_read_search` 前；正文 content continuation 与 start_from_line 提示优先级不变。普通超宽与双截断用例都断言 recovery 位于 search 前，双截断另断言 content offset 仍排第一，原有真实回放保持通过。
+3. **notice 主语明确**：`when section would truncate` 改为 `when smart_read_section would truncate`，深层折叠例外测试钉住工具名。
+4. **常量取值依据**：`src/config.ts` 补记 50 是产品导航扫描宽度，12000 与 16000 正文预算并存时为 40960 整响应闸内其他字段留余量。
+
+验证：定向 `npx vitest run tests/smoke/handshake.test.ts tests/integration/section-children-window.test.ts` 两文件全部通过，包含 tools/list description 双闸、CONFIG 插值、hint 顺序与回放断言；`npm run check` 全部检查项通过；`npm run check:perf` 的确定性、冷启动与稳态检查全部通过。

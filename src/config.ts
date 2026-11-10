@@ -62,11 +62,15 @@ export const CONFIG = {
    * 封顶、嵌套深度又受标题级别（≤6）封顶，本闸是双保险：将来组件限长上调时整链仍不外溢。
    */
   sectionPathMaxChars: 2_000,
-  /** section 直接子节导航清单的条数闸：按文档序交付确定性前缀，超出转 outline 恢复 */
+  /**
+   * section 直接子节导航清单的条数闸：按文档序交付确定性前缀，超出转 outline 恢复。
+   * 50 是产品导航扫描宽度上限（2026-11-10 DESIGN），不是性能推算值；普通宽度清单一律完整交付。
+   */
   sectionChildrenMaxCount: 50,
   /**
    * section 直接子节导航清单的字节闸：量 JSON.stringify(children) 的 UTF-8 字节。
    * 与条数闸先到先停；试算统一 omitted=false，使 outline 的折叠例外与正文交付状态无关。
+   * 12000 与 depth 正文预算 16000 并存时，仍给 40960 整响应闸内的包装、路径、面包屑与提示留余量。
    */
   sectionChildrenMaxBytes: 12_000,
   /**

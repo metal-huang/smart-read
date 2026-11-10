@@ -16,6 +16,7 @@ import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { Envelope, ToolName } from "../../src/types.js";
 import { createSmartReadServer, SERVER_INFO } from "../../src/server.js";
 import { Runtime } from "../../src/runtime.js";
+import { CONFIG } from "../../src/config.js";
 import { outlineEntries } from "../../tools/csv.js";
 import { forwardSlash } from "../helpers/paths.js";
 
@@ -272,6 +273,20 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
       }
     }
     expect(checked).toBe(14);
+  });
+
+  it("model-visible 的 children 与折叠预算值随 CONFIG 同步", async () => {
+    const { client } = await setup();
+    const { tools } = await client.listTools();
+    const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool])) as Record<string, Tool>;
+    expect(byName.smart_read_outline.description).toContain(`fold below ${CONFIG.outlineFoldKeepLevels} levels`);
+    expect(byName.smart_read_section.description).toContain(
+      `capped at ${CONFIG.sectionChildrenMaxCount} entries or ${CONFIG.sectionChildrenMaxBytes} UTF-8 bytes`,
+    );
+    const depth = (byName.smart_read_section.inputSchema.properties as Record<string, { description: string }>).depth;
+    expect(depth.description).toContain(
+      `${CONFIG.sectionChildrenMaxCount}-entry and ${CONFIG.sectionChildrenMaxBytes}-byte caps`,
+    );
   });
 
   it("工具级 description 双闸：≤ 1500 码元 且 ≤ 2048 UTF-8 字节（2026-10-07 拍板）：客户端存在 2048 静默截断帽，预算 1500 留缓冲——涨破须先瘦身或裁定", async () => {

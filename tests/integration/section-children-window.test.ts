@@ -153,6 +153,11 @@ describe("1000 个短直接子节", () => {
       (h) => h.startsWith("smart_read_outline(") && h.includes("outline_from_line=1"),
     );
     expect(hint).toContain(`doc_version=${JSON.stringify(envelope.doc_version)}`);
+    const hints = envelope.next_actions_hint ?? [];
+    const recoveryIndex = hints.indexOf(hint!);
+    const searchIndex = hints.findIndex((h) => h.startsWith("smart_read_search("));
+    expect(recoveryIndex).toBeGreaterThanOrEqual(0);
+    expect(searchIndex).toBeGreaterThan(recoveryIndex);
 
     const replay = await callTool("smart_read_outline", {
       path: DOCS.wide,
@@ -231,7 +236,10 @@ describe("深层恢复与正文/子节双截断", () => {
       });
       if (fromLine === undefined) {
         exceptionNoticed =
-          outline.notices?.some((notice) => notice.includes("Exception:") && notice.includes("at any depth")) ?? false;
+          outline.notices?.some(
+            (notice) =>
+              notice.includes("Exception: when smart_read_section would truncate") && notice.includes("at any depth"),
+          ) ?? false;
       }
       const structure = (outline.payload as OutlinePayload).structure;
       allPresented.push(...outlineEntries(structure).map((entry) => entry.line_range[0]));
@@ -249,10 +257,12 @@ describe("深层恢复与正文/子节双截断", () => {
     expect(payload.truncated).toBe(true);
     expect(payload.children_truncated).toBe(true);
     expect(payload.next_content_offset).not.toBeNull();
-    expect(
-      first.envelope.next_actions_hint?.some((h) => h.includes(`content_offset=${payload.next_content_offset}`)),
-    ).toBe(true);
-    expect(first.envelope.next_actions_hint?.some((h) => h.includes("outline_from_line=1"))).toBe(true);
+    const hints = first.envelope.next_actions_hint ?? [];
+    expect(hints[0]).toContain(`content_offset=${payload.next_content_offset}`);
+    const recoveryIndex = hints.findIndex((h) => h.includes("outline_from_line=1"));
+    const searchIndex = hints.findIndex((h) => h.startsWith("smart_read_search("));
+    expect(recoveryIndex).toBeGreaterThan(0);
+    expect(searchIndex).toBeGreaterThan(recoveryIndex);
 
     const depth1 = await section(DOCS.dual, { section_line: 1, depth: 1 });
     const continued = await section(DOCS.dual, {
