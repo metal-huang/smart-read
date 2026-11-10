@@ -10,6 +10,7 @@ import { parseStructure } from "../../src/pipeline/structureParser.js";
 import { indexSections } from "../../src/pipeline/sectionIndexer.js";
 import {
   LINE_TRUNC_MARK,
+  capSectionChildren,
   outlineLine,
   paginateOutline,
   renderOutline,
@@ -126,6 +127,29 @@ describe("render：折叠的第二个触发面——大目录先给骨架（2026
     expect(rendered.presentation.folded_below_level).toBeNull();
   });
 
+  it("第三层超宽父节的全部直接子节例外保留，普通深层父节仍折叠", () => {
+    const wideChildren = Array.from({ length: 51 }, (_, i) => `#### wide-child-${i}\n\nbody\n`);
+    const fillers = Array.from({ length: 30 }, (_, i) => `# filler-${i}\n\nbody\n`);
+    const src = [
+      "# root\n\nbody\n",
+      "## middle\n\nbody\n",
+      "### narrow\n\nbody\n",
+      "#### hidden-narrow-child\n\nbody\n",
+      "### wide\n\nbody\n",
+      ...wideChildren,
+      ...fillers,
+    ].join("\n");
+    const roots = rootsOf(src);
+    const wide = roots[0].children[0].children.find((node) => node.id.endsWith("--wide"))!;
+    const rendered = renderOutline(roots, GOOD, Buffer.byteLength(src, "utf8"), OFF);
+    const presented = new Set(rendered.entries.map((entry) => entry.section_id));
+
+    expect(rendered.totalEntries).toBeGreaterThan(CONFIG.outlineSkeletonEntryThreshold);
+    expect(rendered.presentation.folded_below_level).toBe(CONFIG.outlineFoldKeepLevels);
+    expect(wide.children.every((child) => presented.has(child.id))).toBe(true);
+    expect(presented.has("s-root--middle--narrow--hidden-narrow-child")).toBe(false);
+  });
+
   it("降级模式永不按规模折叠（段落组本就是平铺，折无可折）", () => {
     const src = chapters(27);
     const rendered = renderOutline(rootsOf(src), GOOD, Buffer.byteLength(src, "utf8"), {
@@ -191,7 +215,7 @@ describe("render：正文首行开关（裁定 21 两态）", () => {
       expect(headingAt).toBeGreaterThanOrEqual(0);
       const bodyAt = srcLines.findIndex((l, i) => i > headingAt && l.trim().length > 0);
       expect(bodyAt).toBeGreaterThan(headingAt);
-      expect(wire).toContain(`- ${clip(srcLines[bodyAt]!.trim())} {${bodyAt + 1}}`);
+      expect(wire).toContain(`- ${clip(srcLines[bodyAt].trim())} {${bodyAt + 1}}`);
     }
   });
 
@@ -316,6 +340,63 @@ describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判�
       "## 配置 {5-24 4 2629}",
       "## 更狠 {1-1 0 1000} {2-2 0 2000}",
     ]);
+  });
+});
+
+describe("section children 共享双闸纯函数", () => {
+  const child = (title: string, line = 1) => ({
+    section_id: `s-${line}`,
+    line,
+    title,
+    size_bytes: 1,
+    omitted: false,
+  });
+
+  it("字节恰等于 12000 可交付，再超 1B 即截短", () => {
+    const baseBytes = Buffer.byteLength(JSON.stringify([child("")]), "utf8");
+    const exact = child("x".repeat(CONFIG.sectionChildrenMaxBytes - baseBytes));
+    expect(Buffer.byteLength(JSON.stringify([exact]), "utf8")).toBe(CONFIG.sectionChildrenMaxBytes);
+    expect(capSectionChildren([exact])).toMatchObject({
+      children: [exact],
+      total: 1,
+      truncated: false,
+      limitedBy: null,
+    });
+
+    const over = { ...exact, title: `${exact.title}x` };
+    expect(Buffer.byteLength(JSON.stringify([over]), "utf8")).toBe(CONFIG.sectionChildrenMaxBytes + 1);
+    expect(capSectionChildren([over])).toMatchObject({ children: [], total: 1, truncated: true, limitedBy: "bytes" });
+  });
+
+  it("试算统一 omitted=false，实际响应保留 true，且真实数组不越试算闸", () => {
+    const source = Array.from({ length: 51 }, (_, i) => ({ ...child(`c${i}`, i + 1), omitted: i % 2 === 0 }));
+    const window = capSectionChildren(source);
+    expect(window.children).toHaveLength(50);
+    expect(window.total).toBe(51);
+    expect(window.truncated).toBe(true);
+    expect(window.limitedBy).toBe("count");
+    expect(window.children[0].omitted).toBe(true);
+    const trial = window.children.map((entry) => ({ ...entry, omitted: false }));
+    expect(Buffer.byteLength(JSON.stringify(window.children), "utf8")).toBeLessThanOrEqual(
+      Buffer.byteLength(JSON.stringify(trial), "utf8"),
+    );
+  });
+
+  it("已接收前缀也按 omitted=false 试算：1B 差不得让 section/outline 判定分叉", () => {
+    const next = child("next", 2);
+    const emptyFirst = { ...child("", 1), omitted: true };
+    const conservativeBytes = Buffer.byteLength(JSON.stringify([{ ...emptyFirst, omitted: false }, next]), "utf8");
+    const first = { ...emptyFirst, title: "x".repeat(CONFIG.sectionChildrenMaxBytes + 1 - conservativeBytes) };
+    expect(Buffer.byteLength(JSON.stringify([{ ...first, omitted: false }, next]), "utf8")).toBe(
+      CONFIG.sectionChildrenMaxBytes + 1,
+    );
+    expect(Buffer.byteLength(JSON.stringify([first, next]), "utf8")).toBe(CONFIG.sectionChildrenMaxBytes);
+    expect(capSectionChildren([first, next])).toMatchObject({
+      children: [first],
+      total: 2,
+      truncated: true,
+      limitedBy: "bytes",
+    });
   });
 });
 

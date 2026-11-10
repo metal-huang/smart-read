@@ -640,7 +640,7 @@ function outlineEnvelope({
   if (rendered.presentation.form !== "tree" || rendered.presentation.folded_below_level !== null) {
     const folded = rendered.presentation.folded_below_level;
     notices.push(
-      `Presentation is ${rendered.presentation.form}.${folded !== null ? ` folded_below_level=${folded}: deeper subsections are omitted; children_count reports direct children on the parent row` : ""}`,
+      `Presentation is ${rendered.presentation.form}.${folded !== null ? ` folded_below_level=${folded}: deeper subsections are omitted by default; children_count reports direct children on the parent row. Exception: when section would truncate a parent's direct-child list, all of those direct children remain in the outline at any depth; descendants are reconsidered per parent` : ""}`,
     );
   }
   if (fromLine !== undefined && rendered.entries.length > 0 && window.entries.length === 0) {
@@ -1214,6 +1214,10 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     // 已是全文最后一节时回退 search——原来一律指 status，而 status 给不出"接下来读哪"
     const nxt = nextInDocOrder(p.roots, node);
     hints = nxt ? [sectionHint(p.absPath, nxt.lineRange, 0, docVersion)] : [searchHint(p.absPath)];
+  }
+
+  if (payload.children_truncated && payload.children_outline_from_line !== null) {
+    hints.push(outlineFromLineHint(p.absPath, payload.children_outline_from_line, docVersion));
   }
 
   return finalizeEnvelope(

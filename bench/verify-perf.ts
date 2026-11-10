@@ -219,8 +219,8 @@ const CHECKS: Check[] = [
   // 扁平超宽：E 组收敛的面包屑
   {
     id: "wide.single_section_body_bytes",
-    max: 480,
-    why: "E 前 2461 折算 token（299 条兄弟全枚举），E 后 91；2026-09-27 裁定 25 定位凭据从 id 串换成 {line, upto, title} 对象后实测水位 140 折算 token；2026-10-08 E1 字节口径重标：direct_bytes/subtree_bytes 双字段下实测水位 437 B，钉 480（+10% 余量；确定性指标无抖动）",
+    max: 570,
+    why: "E 前 2461 折算 token（299 条兄弟全枚举），E 后 91；2026-09-27 裁定 25 定位凭据从 id 串换成 {line, upto, title} 对象后实测水位 140 折算 token；2026-10-08 E1 字节口径重标：direct_bytes/subtree_bytes 双字段下实测水位 437 B，钉 480（+10% 余量；确定性指标无抖动）；2026-11-10 section 恒定新增 children_total/children_truncated/children_outline_from_line 三字段后实测 517 B，契约变化对应调为 570",
   },
   { id: "wide.breadcrumb_fields", max: 4, why: "面包屑字段数恒定，不随同级数增长" },
   { id: "wide.outline_entries", exact: 301, why: "同级节数" },

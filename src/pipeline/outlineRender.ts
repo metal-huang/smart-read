@@ -40,6 +40,52 @@ export interface OutlineLimits {
   maxLines: number;
 }
 
+/** section 响应 children 数组的唯一条目形状；outline 用同一形状试算折叠例外。 */
+export interface SectionChildWire {
+  section_id: string;
+  line: number;
+  title: string;
+  size_bytes: number;
+  omitted: boolean;
+}
+
+export interface SectionChildrenWindow<T extends SectionChildWire = SectionChildWire> {
+  children: T[];
+  total: number;
+  truncated: boolean;
+  limitedBy: "count" | "bytes" | null;
+}
+
+/**
+ * section 与 outline 共用的直接子节双闸：按文档序逐条试加，条数或实际出网数组的 UTF-8 字节先超即停。
+ * 试算恒把 omitted 置 false（不短于 true 的 JSON 形态），实际交付仍保留调用方传入的真值。
+ */
+export function capSectionChildren<T extends SectionChildWire>(children: readonly T[]): SectionChildrenWindow<T> {
+  const delivered: T[] = [];
+  const measured: SectionChildWire[] = [];
+  let limitedBy: SectionChildrenWindow<T>["limitedBy"] = null;
+  for (const child of children) {
+    if (delivered.length >= CONFIG.sectionChildrenMaxCount) {
+      limitedBy = "count";
+      break;
+    }
+    const conservative = { ...child, omitted: false };
+    const trial = [...measured, conservative];
+    if (Buffer.byteLength(JSON.stringify(trial), "utf8") > CONFIG.sectionChildrenMaxBytes) {
+      limitedBy = "bytes";
+      break;
+    }
+    delivered.push(child);
+    measured.push(conservative);
+  }
+  return {
+    children: delivered,
+    total: children.length,
+    truncated: delivered.length < children.length,
+    limitedBy,
+  };
+}
+
 function toEntry(node: IndexedNode, tags: readonly string[]): OutlineEntry {
   return {
     section_id: node.id,
@@ -66,17 +112,32 @@ function foldLine(_score: StructureScore | undefined, totalEntries: number, degr
   return huge ? CONFIG.outlineFoldKeepLevels : null;
 }
 
-/** 文档序前序遍历的扁平序列；超过折叠线的子树整棵不呈现，由父节点 `children_count` 表意 */
+/** 与 section 出网条目完全同形的保守试算（omitted=false），供折叠例外复用同一双闸。 */
+function childrenWouldTruncate(node: IndexedNode): boolean {
+  const children = node.children.map((child) => ({
+    section_id: child.id,
+    line: child.lineRange[0],
+    title: truncateHeading(child.title, CONFIG.sectionMetaTitleChars),
+    size_bytes: child.sizeBytes,
+    omitted: false,
+  }));
+  return capSectionChildren(children).truncated;
+}
+
+/**
+ * 文档序前序遍历的扁平序列。超过折叠线的子树默认不呈现，但任一会在 section 截短直接子节的父节，
+ * 其全部直接子节例外进入序列；每个后代父节独立再判，不整棵展开。不可见父节也继续遍历，避免更深层超宽节失联。
+ */
 function flatten(roots: IndexedNode[], keepLevels: number | null, tags: ReadonlyMap<string, string[]>): OutlineEntry[] {
   const out: OutlineEntry[] = [];
-  const walk = (nodes: IndexedNode[], depth: number): void => {
+  const walk = (nodes: IndexedNode[], depth: number, forcedByParent: boolean): void => {
     for (const node of nodes) {
-      if (keepLevels !== null && depth > keepLevels) return;
-      out.push(toEntry(node, tags.get(node.id) ?? []));
-      walk(node.children, depth + 1);
+      const visible = keepLevels === null || depth <= keepLevels || forcedByParent;
+      if (visible) out.push(toEntry(node, tags.get(node.id) ?? []));
+      walk(node.children, depth + 1, keepLevels !== null && childrenWouldTruncate(node));
     }
   };
-  walk(roots, 1);
+  walk(roots, 1, false);
   return out;
 }
 

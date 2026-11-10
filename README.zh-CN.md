@@ -98,7 +98,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 
 **2）取那一节的正文：**`smart_read_section({ path: "docs/prd/....md", section_line: 11, doc_version: "<第 1 步回带的戳>" })`——或者只把标题抄回来 `smart_read_section({ path: "docs/prd/....md", heading: "### 1.1 要解决的问题", doc_version: "..." })`，标题与行号至少给一个，两个都给时以标题定位、行号当核对。**要从这里学两句**：目录那一行里不含文档坐标，所以 **`path` 必填**——它就是这次读哪份文档的锚；**`doc_version` 同必填**——它就是"你手里坐标取自哪个版本"的戳，outline/search 响应回带，照抄即可。戳对不上时本次调用直接失败，请重取目录拿当前版本的戳重试。
 
-返回 `content`（含标题行原文）、`section_id`、`line_range`、`section_path`、`breadcrumb`、`children` 与字节统计。正文超过单节预算（`sectionByteBudget`，默认 6000 字节）就切在段落边界并给 `next_content_offset`，回传即续读——**绝不会截了就算**。
+返回 `content`（含标题行原文）、`section_id`、`line_range`、`section_path`、`breadcrumb`、受双闸约束的 `children` 前缀与字节统计。正文超过单节预算（`sectionByteBudget`，默认 6000 字节）就切在段落边界并给 `next_content_offset`，回传即续读；子节导航清单若被截短，则由 `children_outline_from_line` 转 outline 恢复，两类截断信号各管各的。
 
 **版本戳与坐标是两件事，不能混为一谈：**
 
@@ -168,7 +168,7 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 | `doc_version` | 带 `outline_from_line` 时必填，原样回传上一窗的戳 |
 
 - 目录一行一节：`title {start-end children_count size_bytes}`，可再跟 `[tags]`。`start/end` 是源文件真实行号，`children_count` 是直接子节数，`size_bytes` 是该节整棵子树的 UTF-8 字节数直印；tags 是正文超出标题的补充线索词。
-- `presentation.form`：`tree` = 未折叠、未瘦身的完整树呈现；`compact` = 导航成本过高时收掉正文首行追加；`flattened` = 有折叠或按段落组降级平铺。`folded_below_level` 给出折叠线，`children_count` 继续表达被折掉的直接子节数；用 `smart_read_section(section_line=..., depth=1)` 展开。
+- `presentation.form`：`tree` = 未折叠、未瘦身的完整树呈现；`compact` = 导航成本过高时收掉正文首行追加；`flattened` = 有折叠或按段落组降级平铺。`folded_below_level` 给出默认折叠线，`children_count` 表达普通折叠省略的直接子节数；这些子节可用 `smart_read_section(section_line=..., depth=1)` 展开。例外是：只要某父节的直接子节清单会在 section 触顶截短，其全部直接子节无论多深都保留在 outline；后代仍逐父节判断，不整棵展开。实际折叠 notice 会说明这一例外。
 - 首窗 notices 解释目录行格式；续读窗不重复。目录超过整次响应 40 KB 或 2000 物理行任一预算时，`truncated=true` 并回 `next_outline_from_line` 与 `remaining_entries`，把游标和戳原样回传续读。
 - `file_meta` 给路径、格式与文件字节数；`frontmatter` 单独给文档头字段与原文截断信息。`structure_quality` 是**实验性特性，默认关闭**（2026-10-16）：需在配置文件里 `"structureQuality": { "enabled": true }` 显式开启，开启后给评分（`score`）、策略提示（`strategy_hint`）与四项文本指标。无标题文档回 `structure_level: "paragraphs"`，以 `(Paragraph group N)` 作为伪目录标题，不把它冒充真实章节。
 - `reading_guide`（裁定 34）是这份文档的用法判定，不是规模复述：首窗按文档规模印出**盈亏节数** `k* = floor(N×D / (D + N×E))`（`N` 节数、`D` 取 `file_meta.size_bytes`、`E` 单次调用除正文外的固定开销 2000 字节；结果下界为 1），并写明超过该节数后整读比逐节读更省。判定顺序：无结构（`structure_level=none`）只说直读是唯一选项 → 无标题（`paragraphs`）以 chunk 为单位给同一判据 → `k* < 8` 建议用内置读取器（目录已分页时改说「各节很小」，不再说「别翻页」）→ 其余给定位型指引（search 先行、目录行下钻）。成本判据只在首窗发；续读窗只留续读提示，到末窗为空串。
@@ -188,6 +188,7 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 - `content_offset` 与 `start_from_line` 同给时前者优先。`start_from_line` 落进子节时 notices 给子节凭据，落出本节时业务失败；从节中开始时 notices 明确节首之前未交付。
 - `truncated=true` 时必有 `next_content_offset`；到末尾后游标为 null，继续从末尾请求不会伪造剩余内容。
 - 主要 payload：`content`、`content_bytes`（本次实际交付）、`direct_bytes`（本节自身直接内容全量，depth=0 的读取对象）、`subtree_bytes`（含全部后代的全量子树）、`line_range`、`section_path`、`children`、`breadcrumb`。`children[].omitted=true` 表示该子节内容本次未交付或未完整交付，不表示子节不存在。
+- `children` 是按文档序排列的确定性前缀，`JSON.stringify(children)` 的条数与 UTF-8 字节分别封顶 50 和 12000，先到先停。`children_total` 与 `children_truncated` 恒定回带；截短时 `children_outline_from_line` 等于父节起始行，并给可照抄的 `smart_read_outline` hint，经既有分页找全直接子节，否则该行为 null。文头零散行依次回 `[]`、0、false、null。正文 `truncated` / `remaining_bytes` / `next_content_offset` 仍只描述 content；两类截断同时发生时，两类续读 hint 都保留。
 - `breadcrumb.parent/prev/next` 都是 `{line, upto, title}`：`line` 可抄给 `section_line`，`upto` 只供导航、不是入参，`title` 是不带 ATX 井号的纯标题；`siblings_total` 是同级总数。
 - 标题截断分两把尺：outline/search 锚点标题为 2000 码位；section 的 `children[].title`、breadcrumb 标题和 `section_path` 各组件为 200 码位，`section_path` 整链另有 2000 码位上限。截断带英文可见后缀，实际发生时 notices 说明；`section_id` 只供交叉引用，不作调用入口。
 
@@ -226,7 +227,8 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 | 行为 | 受什么管 |
 | :--- | :--- |
 | 一窗目录给多少 | 双闸先到先停：**整次响应 ≤ 40 KB** + **目录 ≤ 2000 物理行** |
-| 多大的目录开始只给骨架 | 条目数越过 80 → 默认只铺开前 2 层（深层以"子节数"表意，用 `depth=1` 展开） |
+| 多大的目录开始只给骨架 | 条目数越过 80 → 默认只铺开前 2 层；会在 section 截短子节清单的父节，其全部直接子节例外保留，逐父节判断 |
+| 一次 section 列多少直接子节 | 文档序前缀，**≤50 条**且 **≤12000 UTF-8 字节**，先到先停；截短后经 outline 恢复 |
 | 一节正文多少字节后截断续读 | 6000；`depth` 展开总预算 16000 |
 | 一次搜索给多少命中 | **≤ 100 条**（`limit` 只往下调）与**整次响应 ≤ 40 KB** 双闸先到先停；前后文 `context` 上限 50 |
 | 缓存活多久 | 解析缓存 5 分钟 TTL + 64 MiB 字节闸；无会话概念，缓存是进程里唯一的共享态 |

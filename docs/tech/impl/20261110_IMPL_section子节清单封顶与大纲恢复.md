@@ -1,0 +1,83 @@
+# IMPL：section 子节清单封顶与大纲恢复
+
+> 日期：2026-11-10
+> 方案：[DESIGN section 子节清单封顶与大纲恢复](../../design/20261110_DESIGN_section子节清单封顶与大纲恢复.md)
+> 状态：实现与自动化验证已交付；独立审查尚未完成，本方案不标记完结。
+
+## 一、落地行为
+
+1. `section` 的正常节响应恒定新增 `children_total`、`children_truncated`、`children_outline_from_line`；文头零散行分别回 `0 / false / null`。`children` 仍是原有条目形状，只按文档序交付前缀。
+2. `src/config.ts` 登记 `sectionChildrenMaxCount=50` 与 `sectionChildrenMaxBytes=12000`。共享纯函数 `capSectionChildren` 逐条试加：条数先到 50 或 `Buffer.byteLength(JSON.stringify(children), "utf8")` 先超 12000 即停。试算的整份前缀（不只当前候选条）统一 `omitted=false`，实际交付保留正文状态产生的真值；另有 1B 边界回归防止前一条为 true 时 section/outline 判定分叉。
+3. 截短时 `children_outline_from_line` 等于目标节起始行。英文 notice 报告实际 shown/total 与 count/bytes 中先撞的闸；router 追加同路径、同 `doc_version` 的 `smart_read_outline(outline_from_line=...)` hint。正文续读 hint 不因这条新增 hint 被替换。
+4. `payload.truncated`、`remaining_bytes`、`next_content_offset` 仍只描述 content；`children[].omitted` 仍只描述已交付条目对应的正文是否完整交付。
+5. 大目录仍先形成呈现序列再截窗。规模折叠时逐父节调用同一个 `capSectionChildren`：会截短直接子节的父节，其全部直接子节进入呈现序列；不可见父节也继续遍历，以便发现更深超宽父节。每个后代独立判定，不整棵展开。
+6. outline 的折叠 notice、三工具描述与双档 README 说明上述例外；`total_sections`、`form`、`folded_below_level`、行号游标和各窗拼接规则未改。
+
+## 二、旧实现红灯证据
+
+2026-11-10 先在旧产品实现（主仓 HEAD `693bc6d`，仅加入回归测试、尚未改产品代码）运行：
+
+```text
+npx vitest run tests/integration/section-children-window.test.ts tests/unit/outlineRender.test.ts -t "1000 个短直接子节|第三层超宽父节"
+```
+
+结果为两条预期失败：
+
+- 1000 个短直接子节的真实 MCP 文本响应为 **106215B**，断言 `<=40960B` 失败。
+- 第三层超宽父节的 51 个直接子节没有全部进入 outline，`every(child => presented.has(child.id))` 得到 false。
+
+未修改断言来迁就旧实现；完成产品实现后原命令两项转绿。
+
+## 三、现测与回放证据
+
+2026-11-10 在当前实现工作区实测：
+
+- 同一 1000 短子节真实 MCP 调用为 **6297B**，交付 50 条，`children_total=1000`、`children_truncated=true`、outline 入口为父节第 1 行。一次性计量脚本在本地忽略的 `tests/.tmp/` 执行后已删除，不进交付文件清单。
+- 50 个长标题在条数未到 50 时由字节闸截短；恰好 50 个短子节不截短，1000 条用例覆盖超过 50 后的条数闸；共享纯函数验证字节恰等于 12000 可交付、超 1B 截短。
+- 普通少子节无 children 截短 notice/hint；文头零散行零值字段齐全。
+- 根层 1000 子节与第三层 51 子节均从 `children_outline_from_line` 逐页调用真实 outline，收集行号后与索引中的全部直接子节逐一相等；非超宽深层父节的子节仍不呈现。
+- 双截断文档同时保留 content offset 与 outline 两类 hint，并分别真实回放成功；depth=0、depth=1 与 content_offset 续读页的清单前缀及窗口字段一致。
+
+验证命令：
+
+| 命令 | 结果 |
+| --- | --- |
+| `npx vitest run tests/integration/section-children-window.test.ts tests/unit/outlineRender.test.ts tests/unit/sectionReader.test.ts tests/smoke/handshake.test.ts` | 通过 |
+| `npx prettier --check`（全部改动产品/测试/度量文件） | 初跑指出两份新改测试需格式化；格式化后通过 |
+| `npm run typecheck` | 通过 |
+| `npm run check` | 最终通过全部检查项 |
+| `npm run check:perf` | 最终通过全部确定性、冷启动与稳态检查项 |
+| `npm run check:full` | 最终通过构建、knip、全量测试及完整性能守卫 |
+
+门禁过程记录：section 工具描述首次增至 1640 码元，触发既有 1500 码元上限；精简描述后复验通过，未提高阈值。顺序分页测试的 lint 警告通过带理由的局部规则说明处理，并移除所触测试的一处冗余断言，警告总数未放宽基线。`wide.single_section_body_bytes` 因三个恒定窗口字段从旧标定 437B 来到本次实测 517B，超过 480B 上限；这是已批准 wire 契约的直接结果，故在 `bench/verify-perf.ts` 将上限调为 570B 并记录日期与原因，最终性能守卫通过。
+
+## 四、文件清单
+
+产品代码：
+
+- `src/config.ts`
+- `src/pipeline/sectionReader.ts`
+- `src/pipeline/outlineRender.ts`
+- `src/router.ts`
+- `src/server.ts`
+
+性能基线：
+
+- `bench/verify-perf.ts`（仅按上述契约新增字段的实测水位校准）
+
+测试：
+
+- `tests/unit/outlineRender.test.ts`
+- `tests/integration/section-children-window.test.ts`（新增）
+
+文档：
+
+- `docs/prd/20260914_PRD_结构感知渐进式文档阅读.md`
+- `docs/prd/20260914_PRD_修订历史.md`
+- `docs/design/20260921_DESIGN_token经济与结构保真修订.md`
+- `docs/design/20261110_DESIGN_section子节清单封顶与大纲恢复.md`
+- `README.md`
+- `README.zh-CN.md`
+- 本 IMPL
+
+未新增工具、入参、children 专用游标或运行时依赖；未处理 heading 入参限长及其他方案外方向。

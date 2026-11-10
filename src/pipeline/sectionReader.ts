@@ -3,7 +3,7 @@
  * content_offset = 节完整原文 content 字符串上的 UTF-16 code unit 偏移（String.slice 语义）。
  */
 import { CONFIG } from "../config.js";
-import { truncateHeading } from "./outlineRender.js";
+import { capSectionChildren, truncateHeading, type SectionChildWire } from "./outlineRender.js";
 import { sliceLines } from "./sectionIndexer.js";
 import type { IndexedNode, SectionHandle } from "../types.js";
 
@@ -30,7 +30,12 @@ export interface ReadSectionPayload {
   /** 截断后剩余内容的字节数 = 整窗 − 交付（E1：原 remaining_tokens） */
   remaining_bytes: number;
   next_content_offset: number | null;
-  children: Array<{ section_id: string; line: number; title: string; size_bytes: number; omitted: boolean }>;
+  children: SectionChildWire[];
+  /** 直接子节总数与本次清单窗口；文头零散行恒为零值 */
+  children_total: number;
+  children_truncated: boolean;
+  /** 清单截短时 = 目标节起始行，供现有 outline 恢复；否则 null */
+  children_outline_from_line: number | null;
   /**
    * 同级只给邻位与总数（设计 §7.1 E 裁定）：字段数恒定，不随兄弟节数增长。
    * 裁定 25（2026-09-27）：parent/prev/next 从 section_id 换成可抄定位凭据——拿着 id 调不了 section，
@@ -269,7 +274,7 @@ export function readSection(
   // 头侧截断（start_from_line 中点入场，2026-10-04 P4）→ 起点在片段之后的子节同样 omitted（它的头部未交付）
   const startGlobal = contentOffset ?? 0;
   const pieceByNode = new Map(pieces.map((p) => [p.node, p]));
-  const childrenWire = node.children.map((child) => {
+  const allChildrenWire = node.children.map((child) => {
     const piece = pieceByNode.get(child);
     const included = piece !== undefined && depth >= 1;
     const omitted =
@@ -285,6 +290,17 @@ export function readSection(
       omitted,
     };
   });
+  const childrenWindow = capSectionChildren(allChildrenWire);
+  const childrenWire = childrenWindow.children;
+  if (childrenWindow.truncated) {
+    const gate =
+      childrenWindow.limitedBy === "count"
+        ? `the ${CONFIG.sectionChildrenMaxCount}-child count limit`
+        : `the ${CONFIG.sectionChildrenMaxBytes}-byte UTF-8 JSON budget`;
+    notices.push(
+      `Section children list truncated: delivered ${childrenWire.length} of ${childrenWindow.total} direct children in document order; ${gate} stopped the prefix. Use the smart_read_outline hint from this section's start line to recover every direct child`,
+    );
+  }
 
   // 裁定 25：邻位 id → 可抄定位凭据。无此方向（或索引缺失，属不可能但别炸）时键缺席，与 wire 现风格一致
   const handleOf = (id: string | undefined): SectionHandle | undefined => {
@@ -326,6 +342,9 @@ export function readSection(
       remaining_bytes: remainingBytes,
       next_content_offset: nextContentOffset,
       children: childrenWire,
+      children_total: childrenWindow.total,
+      children_truncated: childrenWindow.truncated,
+      children_outline_from_line: childrenWindow.truncated ? node.lineRange[0] : null,
       breadcrumb: {
         ...(parent ? { parent } : {}),
         ...(prev ? { prev } : {}),
@@ -383,6 +402,9 @@ export function readPreamble(
       remaining_bytes: remainingBytes,
       next_content_offset: nextContentOffset,
       children: [],
+      children_total: 0,
+      children_truncated: false,
+      children_outline_from_line: null,
       breadcrumb: { siblings_total: 0 },
     },
     notices,

@@ -62,6 +62,13 @@ export const CONFIG = {
    * 封顶、嵌套深度又受标题级别（≤6）封顶，本闸是双保险：将来组件限长上调时整链仍不外溢。
    */
   sectionPathMaxChars: 2_000,
+  /** section 直接子节导航清单的条数闸：按文档序交付确定性前缀，超出转 outline 恢复 */
+  sectionChildrenMaxCount: 50,
+  /**
+   * section 直接子节导航清单的字节闸：量 JSON.stringify(children) 的 UTF-8 字节。
+   * 与条数闸先到先停；试算统一 omitted=false，使 outline 的折叠例外与正文交付状态无关。
+   */
+  sectionChildrenMaxBytes: 12_000,
   /**
    * section_id 单个 slug 段的码位限长（2026-10-09 台账 P1-11）：id 由标题派生，不限长则
    * 6000 码位标题带出 18 KB 的 id（payload.section_id 与 children[].section_id 双双回带）。

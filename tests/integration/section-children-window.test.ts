@@ -1,0 +1,279 @@
+/** section 直接子节清单双闸与 outline 恢复路径的真实 MCP 回归。 */
+import { beforeAll, describe, expect, it } from "vitest";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createSmartReadServer } from "../../src/server.js";
+import { Runtime } from "../../src/runtime.js";
+import { CONFIG } from "../../src/config.js";
+import { parseStructure } from "../../src/pipeline/structureParser.js";
+import { indexSections, type IndexedNode } from "../../src/pipeline/sectionIndexer.js";
+import { outlineEntries } from "../../tools/csv.js";
+import type { Envelope, Presentation, ToolName } from "../../src/types.js";
+
+const TMP = fileURLToPath(new URL("../.tmp/section-children-window/", import.meta.url));
+const DOCS = {
+  wide: join(TMP, "wide.md"),
+  long: join(TMP, "long.md"),
+  dual: join(TMP, "dual.md"),
+  deep: join(TMP, "deep.md"),
+  count50: join(TMP, "count-50.md"),
+  plain: join(TMP, "plain.md"),
+};
+
+interface SectionPayload {
+  line_range: [number, number];
+  content: string;
+  content_bytes: number;
+  truncated: boolean;
+  next_content_offset: number | null;
+  children: Array<{ section_id: string; line: number; title: string; size_bytes: number; omitted: boolean }>;
+  children_total: number;
+  children_truncated: boolean;
+  children_outline_from_line: number | null;
+}
+
+interface OutlinePayload {
+  structure: {
+    outline: string;
+    truncated: boolean;
+    next_outline_from_line: number | null;
+    presentation: Presentation;
+  };
+}
+
+let client: Client;
+const versions = new Map<string, string>();
+
+async function callTool(name: ToolName, args: Record<string, unknown>): Promise<{ envelope: Envelope; bytes: number }> {
+  const result = await client.callTool({ name, arguments: args });
+  const text = (result.content as Array<{ type: string; text: string }>).find((c) => c.type === "text")!.text;
+  return { envelope: JSON.parse(text) as Envelope, bytes: Buffer.byteLength(text, "utf8") };
+}
+
+const section = (path: string, args: Record<string, unknown>) =>
+  callTool("smart_read_section", { path, doc_version: versions.get(path)!, ...args });
+
+function indexedNode(path: string, predicate: (node: IndexedNode) => boolean): IndexedNode {
+  const { index } = indexSections(parseStructure(readFileSync(path, "utf8")));
+  return Array.from(index.values()).find(predicate)!;
+}
+
+/** 严格按 hint 入口逐页走真实 outline，再取父节行号范围内的直接子节。 */
+async function collectDirectChildren(path: string, parent: IndexedNode): Promise<number[]> {
+  const lines: number[] = [];
+  let fromLine = parent.lineRange[0];
+  let hops = 0;
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop -- 下一窗行号来自上一窗，恢复路径必须串行回放
+    const { envelope, bytes } = await callTool("smart_read_outline", {
+      path,
+      outline_from_line: fromLine,
+      doc_version: versions.get(path)!,
+    });
+    expect(envelope.error).toBeUndefined();
+    expect(bytes).toBeLessThanOrEqual(CONFIG.outlineWindowMaxBytes);
+    const structure = (envelope.payload as OutlinePayload).structure;
+    const entries = outlineEntries(structure);
+    lines.push(
+      ...entries
+        .filter(
+          (entry) =>
+            entry.line_range[0] >= parent.lineRange[0] &&
+            entry.line_range[0] <= parent.lineRange[1] &&
+            entry.level === parent.level + 1,
+        )
+        .map((entry) => entry.line_range[0]),
+    );
+    if (!structure.truncated) break;
+    fromLine = structure.next_outline_from_line!;
+    if (++hops > 100) throw new Error("outline recovery did not converge");
+  }
+  return lines;
+}
+
+beforeAll(async () => {
+  mkdirSync(TMP, { recursive: true });
+  const shortChildren = (count: number) =>
+    Array.from({ length: count }, (_, i) => `## child-${i}\n\nshort body ${i}\n`).join("\n");
+  writeFileSync(DOCS.wide, `# wide root\n\n${shortChildren(1000)}`, "utf8");
+  writeFileSync(DOCS.count50, `# fifty\n\n${shortChildren(50)}`, "utf8");
+  writeFileSync(
+    DOCS.long,
+    `# long titles\n\n${Array.from({ length: 50 }, (_, i) => `## ${"长".repeat(600)}-${i}\n\nbody\n`).join("\n")}`,
+    "utf8",
+  );
+  writeFileSync(DOCS.dual, `# dual\n\n${"甲".repeat(8000)}\n\n${shortChildren(70)}`, "utf8");
+  const deepChildren = Array.from({ length: 51 }, (_, i) => `#### deep-child-${i}\n\nbody\n`);
+  const fillers = Array.from({ length: 30 }, (_, i) => `# filler-${i}\n\nbody\n`);
+  writeFileSync(
+    DOCS.deep,
+    [
+      "# root\n\nbody\n",
+      "## middle\n\nbody\n",
+      "### narrow\n\nbody\n",
+      "#### hidden-narrow-child\n\nbody\n",
+      "### deep-wide\n\nbody\n",
+      ...deepChildren,
+      ...fillers,
+    ].join("\n"),
+    "utf8",
+  );
+  writeFileSync(DOCS.plain, "preamble\n\n# plain\n\nbody\n\n## one\n\n1\n\n## two\n\n2\n", "utf8");
+
+  const server = createSmartReadServer(new Runtime({ configPath: join(TMP, "absent-config.json") }));
+  client = new Client({ name: "section-children-window", version: "0.0.1" });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(st), client.connect(ct)]);
+  for (const path of Object.values(DOCS)) {
+    // eslint-disable-next-line no-await-in-loop -- 逐份初始化并立即登记对应版本，避免异步填表顺序掩盖路径归属
+    versions.set(path, (await callTool("smart_read_outline", { path })).envelope.doc_version!);
+  }
+});
+
+describe("1000 个短直接子节", () => {
+  it("真实 MCP 整次响应受 40 KB 闸约束，并给出条数闸 notice 与可回放 outline 入口", async () => {
+    const { envelope, bytes } = await section(DOCS.wide, { section_line: 1, depth: 0 });
+    expect(bytes).toBeLessThanOrEqual(CONFIG.outlineWindowMaxBytes);
+    const payload = envelope.payload as SectionPayload;
+    expect(payload.children).toHaveLength(CONFIG.sectionChildrenMaxCount);
+    expect(payload.children_total).toBe(1000);
+    expect(payload.children_truncated).toBe(true);
+    expect(payload.children_outline_from_line).toBe(1);
+    expect(payload.children.map((child) => child.section_id)).toEqual(
+      Array.from({ length: CONFIG.sectionChildrenMaxCount }, (_, i) => `s-wide-root--child-${i}`),
+    );
+    expect(Buffer.byteLength(JSON.stringify(payload.children), "utf8")).toBeLessThanOrEqual(
+      CONFIG.sectionChildrenMaxBytes,
+    );
+    expect(envelope.notices?.some((n) => n.includes("delivered 50 of 1000") && n.includes("count limit"))).toBe(true);
+    const hint = envelope.next_actions_hint?.find(
+      (h) => h.startsWith("smart_read_outline(") && h.includes("outline_from_line=1"),
+    );
+    expect(hint).toContain(`doc_version=${JSON.stringify(envelope.doc_version)}`);
+
+    const replay = await callTool("smart_read_outline", {
+      path: DOCS.wide,
+      outline_from_line: payload.children_outline_from_line!,
+      doc_version: envelope.doc_version!,
+    });
+    expect(replay.envelope.error).toBeUndefined();
+  });
+
+  it("根层超宽节逐页恢复全部 1000 个直接子节，行号不重不漏", async () => {
+    const root = indexedNode(DOCS.wide, (node) => node.id === "s-wide-root");
+    expect(await collectDirectChildren(DOCS.wide, root)).toEqual(root.children.map((child) => child.lineRange[0]));
+  });
+});
+
+describe("双闸边界与普通行为", () => {
+  it("50 个长标题在条数未到 50 时由字节闸截短", async () => {
+    const { envelope, bytes } = await section(DOCS.long, { section_line: 1 });
+    const payload = envelope.payload as SectionPayload;
+    expect(bytes).toBeLessThanOrEqual(CONFIG.outlineWindowMaxBytes);
+    expect(payload.children.length).toBeLessThan(50);
+    expect(payload.children_total).toBe(50);
+    expect(payload.children_truncated).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(payload.children), "utf8")).toBeLessThanOrEqual(
+      CONFIG.sectionChildrenMaxBytes,
+    );
+    expect(envelope.notices?.some((n) => n.includes(`${CONFIG.sectionChildrenMaxBytes}-byte`))).toBe(true);
+  });
+
+  it("恰好 50 个短子节不截短；普通少子节无截短 notice/hint", async () => {
+    const fifty = await section(DOCS.count50, { section_line: 1 });
+    const fiftyPayload = fifty.envelope.payload as SectionPayload;
+    expect(fiftyPayload.children).toHaveLength(50);
+    expect(fiftyPayload.children_total).toBe(50);
+    expect(fiftyPayload.children_truncated).toBe(false);
+    expect(fiftyPayload.children_outline_from_line).toBeNull();
+
+    const plain = await section(DOCS.plain, { section_line: 3, depth: 1 });
+    const plainPayload = plain.envelope.payload as SectionPayload;
+    expect(plainPayload.children.map((child) => child.title)).toEqual(["## one", "## two"]);
+    expect(plainPayload.children_total).toBe(2);
+    expect(plainPayload.children_truncated).toBe(false);
+    expect(plain.envelope.notices?.some((n) => n.includes("Section children list truncated")) ?? false).toBe(false);
+    expect(plain.envelope.next_actions_hint?.some((h) => h.includes("outline_from_line=")) ?? false).toBe(false);
+  });
+
+  it("文头零散行恒定回带 children 零值字段", async () => {
+    const { envelope } = await section(DOCS.plain, { section_line: 1 });
+    const payload = envelope.payload as SectionPayload;
+    expect(payload.children).toEqual([]);
+    expect(payload.children_total).toBe(0);
+    expect(payload.children_truncated).toBe(false);
+    expect(payload.children_outline_from_line).toBeNull();
+  });
+});
+
+describe("深层恢复与正文/子节双截断", () => {
+  it("第三层超宽父节的 51 个直接子节逐页找全，非超宽深层父节仍折叠", async () => {
+    const wide = indexedNode(DOCS.deep, (node) => node.id === "s-root--middle--deep-wide");
+    const { envelope } = await section(DOCS.deep, { section_line: wide.lineRange[0] });
+    const payload = envelope.payload as SectionPayload;
+    expect(payload.children_total).toBe(51);
+    expect(payload.children).toHaveLength(50);
+    expect(payload.children_outline_from_line).toBe(wide.lineRange[0]);
+    expect(await collectDirectChildren(DOCS.deep, wide)).toEqual(wide.children.map((child) => child.lineRange[0]));
+
+    const allPresented: number[] = [];
+    let fromLine: number | undefined;
+    let exceptionNoticed = false;
+    for (;;) {
+      // eslint-disable-next-line no-await-in-loop -- 逐页验证呈现序列，续读游标依赖上一窗
+      const { envelope: outline } = await callTool("smart_read_outline", {
+        path: DOCS.deep,
+        ...(fromLine === undefined ? {} : { outline_from_line: fromLine }),
+        doc_version: versions.get(DOCS.deep)!,
+      });
+      if (fromLine === undefined) {
+        exceptionNoticed =
+          outline.notices?.some((notice) => notice.includes("Exception:") && notice.includes("at any depth")) ?? false;
+      }
+      const structure = (outline.payload as OutlinePayload).structure;
+      allPresented.push(...outlineEntries(structure).map((entry) => entry.line_range[0]));
+      if (!structure.truncated) break;
+      fromLine = structure.next_outline_from_line!;
+    }
+    const narrow = indexedNode(DOCS.deep, (node) => node.id === "s-root--middle--narrow");
+    expect(exceptionNoticed).toBe(true);
+    expect(allPresented).not.toContain(narrow.children[0].lineRange[0]);
+  });
+
+  it("depth=0/depth=1/content_offset 清单一致；两类截断 hint 都真实回放成功", async () => {
+    const first = await section(DOCS.dual, { section_line: 1, depth: 0 });
+    const payload = first.envelope.payload as SectionPayload;
+    expect(payload.truncated).toBe(true);
+    expect(payload.children_truncated).toBe(true);
+    expect(payload.next_content_offset).not.toBeNull();
+    expect(
+      first.envelope.next_actions_hint?.some((h) => h.includes(`content_offset=${payload.next_content_offset}`)),
+    ).toBe(true);
+    expect(first.envelope.next_actions_hint?.some((h) => h.includes("outline_from_line=1"))).toBe(true);
+
+    const depth1 = await section(DOCS.dual, { section_line: 1, depth: 1 });
+    const continued = await section(DOCS.dual, {
+      section_line: 1,
+      content_offset: payload.next_content_offset!,
+    });
+    expect(continued.envelope.error).toBeUndefined();
+    expect(continued.envelope.payload && typeof continued.envelope.payload === "object").toBe(true);
+    for (const other of [depth1, continued]) {
+      const current = other.envelope.payload as SectionPayload;
+      expect(current.children).toEqual(payload.children);
+      expect(current.children_total).toBe(payload.children_total);
+      expect(current.children_truncated).toBe(true);
+      expect(current.children_outline_from_line).toBe(1);
+    }
+
+    const outline = await callTool("smart_read_outline", {
+      path: DOCS.dual,
+      outline_from_line: payload.children_outline_from_line!,
+      doc_version: first.envelope.doc_version!,
+    });
+    expect(outline.envelope.error).toBeUndefined();
+  });
+});
