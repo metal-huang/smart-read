@@ -72,8 +72,8 @@ const TOOLS: Array<{
     properties: {
       heading: {
         type: "string",
-        description:
-          "Heading text copied from an outline line, with or without its ATX # prefix. Exact text wins before looser matching. A shorter prefix may locate a truncated display title; if only trailer-stripped forms match, retry the same matching levels. Ambiguous matches return candidates instead of guessing. Outline titles truncate at 2000 codepoints and section title metadata at 200; these visible forms remain valid anchors. Provide heading and/or section_line; with both, heading locates and section_line cross-checks.",
+        maxLength: CONFIG.headingMaxChars,
+        description: `Heading text copied from an outline line, with or without its ATX # prefix. Exact text wins before looser matching. A shorter prefix may locate a truncated display title; if only trailer-stripped forms match, retry the same matching levels. Ambiguous matches return candidates instead of guessing. Outline titles truncate at 2000 codepoints and section title metadata at 200; these visible forms remain valid anchors. heading accepts at most ${CONFIG.headingMaxChars} Unicode codepoints; for a longer source title, use the outline's truncated display form or section_line. Provide heading and/or section_line; with both, heading locates and section_line cross-checks.`,
       },
       section_line: {
         type: "integer",
@@ -112,6 +112,20 @@ const TOOLS: Array<{
         heading: z
           .string()
           .min(1, "heading must not be empty (copy the heading text from the outline line, or use section_line)")
+          // 与 search query 同尺：for-of 按 Unicode 码位计数并在超限即停；.max 会数 UTF-16 码元。
+          .refine(
+            (s) => {
+              let count = 0;
+              for (const c of s) {
+                void c;
+                if (++count > CONFIG.headingMaxChars) return false;
+              }
+              return true;
+            },
+            {
+              message: `heading must contain at most ${CONFIG.headingMaxChars} Unicode codepoints; use the outline's truncated display form or section_line for a longer source title`,
+            },
+          )
           .optional(),
         section_line: z.number().int().min(1, "section_line must be a line number of at least 1").optional(),
         doc_version: z

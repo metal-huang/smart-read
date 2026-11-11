@@ -74,6 +74,8 @@ const PARAMETER_CONTRACTS: Record<string, Record<string, readonly RegExp[]>> = {
       /ambiguous matches return candidates instead of guessing/i,
       /outline titles truncate at 2000 codepoints/i,
       /section title metadata at 200/i,
+      /at most 2500 unicode codepoints/i,
+      /truncated display form or section_line/i,
       /heading and\/or section_line/i,
       /heading locates and section_line cross-checks/i,
     ],

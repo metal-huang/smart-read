@@ -75,4 +75,6 @@
 - 相关 smoke/integration/unit 测试：边界、astral、最大目录行与真实回放。
 - PRD 与修订历史、README 双档补入参上限；新建 IMPL 记录实现与实测，并回写本篇实现指针。
 
+实现落地、旧红/新绿证据与验证命令见 [IMPL heading 入参码位上限](../tech/impl/20261111_IMPL_heading入参码位上限.md)。
+
 无新增依赖；v1 发布前直接采用新契约，不留旧模式开关。

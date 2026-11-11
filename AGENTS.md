@@ -53,7 +53,7 @@ SmartRead MCP 是面向 Agent 的结构感知渐进式文档阅读 MCP Server。
    **4.2 入参清单**
 
    - `path`：**必填**（2026-09-28 裁定 28。焦点机制退役，同名节静默串台从根上消除。裁定 24 的「path 可省」条款作废）。目录那一行不含文档坐标，这个事实必须写进 section 的工具描述，否则 Agent 会白烧一轮。
-   - `heading` 与 `section_line`：至少给一个即可定位。入参 `line` 于 2026-10-06 裁定 32 §6.1 改名为 `section_line`。
+   - `heading` 与 `section_line`：至少给一个即可定位。`heading` 可省；提供时须非空且最多 2500 Unicode 码位，超限走 zod → -32602，更长的源标题使用目录截断显示形态或 `section_line`（2026-11-11 DESIGN）。入参 `line` 于 2026-10-06 裁定 32 §6.1 改名为 `section_line`。
    - `doc_version`：必填，见 4.3。
    - `depth`、`content_offset`、`start_from_line`：均可省。
    - `upto`：**已删**。裁定 32 §6.2 判定它是结果上无影响的纯核对发报器。目录尾注与 breadcrumb 照常印结束行供导航，但照抄即用的 hint 一律不得印 `upto=`。

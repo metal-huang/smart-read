@@ -15,6 +15,12 @@ export const CONFIG = {
    */
   headingCandidateMax: 5,
   /**
+   * section `heading` 入参的 Unicode 码位上限（2026-11-11 DESIGN）。2500 覆盖现行目录整行
+   * 最大构成 2182（2000 标题 + 37 截断后缀 + 34 尾注 + 111 tags）并留小幅格式演进余量；
+   * 更长的源标题使用目录截断显示形态或 section_line。zod 与 JSON Schema 必须同取此值。
+   */
+  headingMaxChars: 2_500,
+  /**
    * 单文件大小上限（G2）：超限走 Level 2 响应包装且**不把文件读进内存**（大小来自 stat）。
    * 2 MiB 是 2026-09-22 复核期从 20 MiB 收紧来的：这个上限的真实职责是拦住"误把数据转储当文档"，
    * 不是给正常使用留空间——2 MiB 中文约 70 万 token，早已超出任何 Agent 上下文。

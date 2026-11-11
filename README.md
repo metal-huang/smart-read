@@ -183,11 +183,12 @@ Retrieval starts with a BM25 main layer (bigrams for Chinese, plus a CJK unigram
 | Parameter | Rule |
 | :--- | :--- |
 | `path`, `doc_version` | Both required |
-| `heading` / `section_line` | At least one; when both are given the title locates and the line verifies |
+| `heading` / `section_line` | At least one; when provided, `heading` is 1–2500 Unicode code points. For a longer source title, copy the outline's truncated display form or use `section_line`; when both are given the title locates and the line verifies |
 | `depth` | Optional, 0–6, default 0; 1/2/… expands that many levels of child sections, bounded by the total budget |
 | `content_offset` | Optional, default 0; resume with the previous response's `next_content_offset`, in UTF-16 code units of the `content` string |
 | `start_from_line` | Optional; start delivery from the beginning of the paragraph containing that source line, without delivering anything before the section start |
 
+- When provided, `heading` must be non-empty and at most 2500 Unicode code points; 2501 or more is a usage error (`-32602`), not an in-band lookup failure. The error points to the outline's truncated display form or `section_line` for longer source titles.
 - `heading` is tried in order: copy the whole row, copy just the title text, truncated-title prefix; only after all three fail are the outline's own `[tags]` and `{start-end children size}` tails stripped and the first three levels re-run. When a real title collides with tail syntax the verbatim match wins first; multiple matches are disambiguated by strictly-nearest `section_line`, and if that fails the candidates are returned rather than guessed.
 - Same stamp but disagreeing coordinates: read at the current location and report the new range in `notices`; nothing found: in-band `error` with copyable coordinates. When `section_line` lands in the stray-lines region before the first heading, that whole region is returned verbatim with `section_id` and `section_path` null.
 - When both `content_offset` and `start_from_line` are given, the former wins. If `start_from_line` lands inside a child section, `notices` gives the child's locator; if it lands outside this section, the call fails as a business failure; starting mid-section is stated explicitly in `notices` as "content before the section start was not delivered".

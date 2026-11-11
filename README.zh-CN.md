@@ -183,11 +183,12 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 | 参数 | 规则 |
 | :--- | :--- |
 | `path`、`doc_version` | 均必填 |
-| `heading` / `section_line` | 至少给一个；同时给时标题用于定位、行号用于校验 |
+| `heading` / `section_line` | 至少给一个；提供 `heading` 时须为 1–2500 Unicode 码位。更长的源标题请抄目录截断显示形态或改用 `section_line`；同时给时标题用于定位、行号用于校验 |
 | `depth` | 可省，0–6，默认 0；1/2/… 展开对应层数的子节，受总预算约束 |
 | `content_offset` | 可省，默认 0；使用上次响应的 `next_content_offset` 续读，单位是 content 字符串的 UTF-16 码元偏移 |
 | `start_from_line` | 可省；从该源行所在段落起点开始交付，节首之前的内容不交付 |
 
+- 提供 `heading` 时须非空且最多 2500 Unicode 码位；2501 起是用法错误（`-32602`），不是 in-band 查无。错误会指引更长的源标题改用目录截断显示形态或 `section_line`。
 - `heading` 依次尝试：整行照抄、只抄标题文字、截断标题前缀；前三级全落空后才剥 outline 自印的 `[tags]` 与 `{起-止 子节数 规模}` 尾注再重跑前三级。真标题与尾注格式相撞时先原样匹配；多解用 `section_line` 严格就近消歧，消不了就回候选，不猜。
 - 同戳而坐标不一致时照读当前定位并 notices 报新范围；查无回 in-band `error` 和可抄坐标。`section_line` 落在首标题前散行区时直读该区域整体原文，`section_id` 与 `section_path` 为 null。
 - `content_offset` 与 `start_from_line` 同给时前者优先。`start_from_line` 落进子节时 notices 给子节凭据，落出本节时业务失败；从节中开始时 notices 明确节首之前未交付。
