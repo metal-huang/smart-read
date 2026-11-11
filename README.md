@@ -50,6 +50,11 @@ Replace `<repo>` with the absolute path of your clone (Windows example: `C:/path
 
 **The default reading order is outline first**: to browse or read a Markdown document, fetch the outline, then drill down as needed; when you already know exactly what to look for, you can go straight to search. **The exception is a task that genuinely needs the verbatim full text** — full translation, line-by-line proofreading, byte-level auditing. In that case use the client's own file reader rather than stitching a substitute out of windowed calls. Server instructions and tool descriptions express a default preference; they do not override explicit user instructions.
 
+**Recommended usage — choose who does the reading:**
+
+- **Digesting a large document in one pass:** delegate progressive reading to a separate sub-session or subagent. Explicitly name `smart_read_outline`, `smart_read_section`, and `smart_read_search` in its task brief, and require the final report to include verbatim source quotations with real source line numbers. The main session receives only the final report, not the intermediate reading output.
+- **Interactive discussion:** read progressively in the main session with the same three tools, letting each follow-up question steer the next outline, section, or search call.
+
 ---
 
 ## 2. What a call and a response look like
