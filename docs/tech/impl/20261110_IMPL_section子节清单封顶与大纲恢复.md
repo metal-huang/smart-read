@@ -109,7 +109,7 @@ npx vitest run tests/integration/section-children-window.test.ts -t "JSON 转义
 
 **修法**：`readSection` 增加仅供回校使用的正文预算形参；正常 section 出口以包含锚定 notice 的最终 JSON 为准回校。超闸时按正文原始字节、序列化字节与实际超额量迭代收紧正文，重新生成整份 payload、字节账、游标、omitted 与 hints；children 前缀不再裁。候选用 `buildEnvelope` 纯构造，最终响应才调 `recordEnvelopeMetric` 一次。至多八轮比例收紧后仍未入闸则试最小预算；固定包装仍超闸时回 in-band 业务失败，不交付越闸响应或零推进游标。设计口径已回写 DESIGN §3.4。
 
-**修复后实测**：同一真实首屏 **40958B**，`envelope.size_bytes=39831`；正文原始字节从 16000 收紧到 **13800**，`remaining_bytes=22341`、`next_content_offset=13800`；children 保持 **23 条 / 11880B**，未二次截短。逐页真实 MCP 续读均不超过 40960B，`content_bytes` 与 `remaining_bytes` 逐页精确相等，游标严格前进，最终拼接与完整 depth=1 原文全等；每次调用只增加一条 section 遥测，outline 恢复 hint 回放成功。
+**修复后实测**：同一真实首屏 **40958B**，当时顶层 `envelope.size_bytes=39831`（2026-11-12 该字段改名 `payload_bytes`，数值仍是 payload JSON 字节）；正文原始字节从 16000 收紧到 **13800**，`remaining_bytes=22341`、`next_content_offset=13800`；children 保持 **23 条 / 11880B**，未二次截短。逐页真实 MCP 续读均不超过 40960B，`content_bytes` 与 `remaining_bytes` 逐页精确相等，游标严格前进，最终拼接与完整 depth=1 原文全等；每次调用只增加一条 section 遥测，outline 恢复 hint 回放成功。
 
 ### P2：恢复测试误把直接子节等同相邻标题级
 

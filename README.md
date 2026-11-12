@@ -59,7 +59,7 @@ Replace `<repo>` with the absolute path of your clone (Windows example: `C:/path
 
 ## 2. What a call and a response look like
 
-Below are excerpts shaped by the current response contract. `doc_version`, `size_bytes`, line numbers and hit counts vary per document; do not copy their literal values.
+Below are excerpts shaped by the current response contract. `doc_version`, `payload_bytes`, line numbers and hit counts vary per document; do not copy their literal values.
 
 **1) Outline first:** `smart_read_outline({ path: "docs/prd/....md" })`
 
@@ -67,7 +67,7 @@ Below are excerpts shaped by the current response contract. `doc_version`, `size
 {
   "doc_version": "0cf1b7351f09",           // version stamp; echoed back by every response, required when drilling down
   "structure_level": "full",   // how much structure was extracted: full=usable section tree / paragraphs=no headings, grouped by paragraph / none=no structure at all
-  "size_bytes": 1820,                       // UTF-8 bytes of this serialized response
+  "payload_bytes": 1820,                    // UTF-8 bytes of JSON.stringify(payload) only, not the whole envelope and not the file
   "payload": {
     "file_meta": { "path": "D:/repo/docs/prd.md", "format": "markdown", "size_bytes": 62345 },
     "structure": {
@@ -123,7 +123,7 @@ When several sections share a name and line numbers cannot disambiguate them, it
 ```jsonc
 {
   "structure_level": "full",   // how much structure was extracted: full / paragraphs / none
-  "size_bytes": 612,
+  "payload_bytes": 612,                    // UTF-8 bytes of JSON.stringify(payload) only
   "payload": {
     "query": "reverse RAG",
     "total_hits": 8, "shown_hits": 3, "truncated": true,
@@ -162,7 +162,7 @@ Retrieval starts with a BM25 main layer (bigrams for Chinese, plus a CJK unigram
 - `path` is required on all three tools. Prefer absolute paths; a relative path resolves against the client's roots: exactly one root hit reads that file, multiple hits return candidate absolute paths, zero hits return file-not-found plus the roots. When the client has no roots support or the root list is empty it falls back to the server's cwd and states the resolved path in `notices`. Roots are a convenience anchor only; the allowlist still applies to the final path.
 - `doc_version` is a CAS version stamp, not a locator. Required for section; required for outline only when continuing with `outline_from_line`; not an input for search, but always returned so a later section call can use it. Any call relying on a stale stamp fails as a business failure.
 - A successful response has no `error`; a business failure has `error` and never throws at the protocol layer. Only zod strict validation failures and missing action-specific required parameters go out as `-32602`.
-- `size_bytes` is the UTF-8 byte length of the serialized response; document, section and subtree sizes are also UTF-8 bytes. `next_actions_hint` offers only the next calls that can be copied verbatim from this response; `notices` explains what actually happened in this response — folding, truncation, degradation, path resolution, presentation — and is not a static field dictionary.
+- Top-level `payload_bytes` (renamed from top-level `size_bytes` on 2026-11-12, no alias) is the UTF-8 byte length of `JSON.stringify(payload)` only. It is not the whole envelope and not the file size. `file_meta.size_bytes` is the on-disk file size; outline rows, `children[].size_bytes`, and section `content_bytes` / `direct_bytes` / `subtree_bytes` / `remaining_bytes` keep their names and are also exact UTF-8 bytes. `next_actions_hint` offers only the next calls that can be copied verbatim from this response; `notices` explains what actually happened in this response — folding, truncation, degradation, path resolution, presentation — and is not a static field dictionary.
 
 ### 3.2 `smart_read_outline`
 

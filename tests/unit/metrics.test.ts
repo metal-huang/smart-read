@@ -39,7 +39,7 @@ describe("metrics 钩子", () => {
 
     expect(rows.map((r) => r.tool)).toEqual(["smart_read_outline", "smart_read_section"]);
     expect(rows[0].doc_version).toBe(opened.doc_version);
-    expect(rows[0].response_bytes).toBe(opened.size_bytes);
+    expect(rows[0].response_bytes).toBe(opened.payload_bytes);
     expect(rows[0].truncated).toBe(false);
     expect(rs.doc_version).toBe(opened.doc_version);
     expect(rows[1].doc_version).toBe(rs.doc_version);

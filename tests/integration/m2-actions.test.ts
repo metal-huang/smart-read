@@ -308,7 +308,7 @@ describe("AC-1 结构文档全流程", () => {
     // E1 起全仓一把字节尺：结构部分远小于全文，两侧同尺子
     const responseCost = Buffer.byteLength(JSON.stringify(payload.structure), "utf8");
     expect(responseCost).toBeLessThan(payload.file_meta.size_bytes * 0.1);
-    expect(envelope.size_bytes).toBeGreaterThan(0);
+    expect(envelope.payload_bytes).toBeGreaterThan(0);
   });
 
   it("配置文件显式开启 structureQuality ⇒ structure_quality 回带评分与 hint（实验特性开态）", async () => {

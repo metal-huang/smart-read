@@ -509,7 +509,7 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
     const searchRecords = records.filter((r) => r.tool === "smart_read_search");
     expect(searchRecords).toHaveLength(1); // 修复前回校路径记两条，第一条还带被丢弃响应包装的值
     expect(searchRecords[0].truncated).toBe(true);
-    expect(searchRecords[0].response_bytes).toBe(env.size_bytes);
+    expect(searchRecords[0].response_bytes).toBe(env.payload_bytes);
 
     records.length = 0;
     const ov = await outline(client, OUTLINE_BIG);

@@ -32,9 +32,9 @@ export function buildEnvelope(input: EnvelopeInput): Envelope {
   const text = JSON.stringify(input.payload ?? null);
   const envelope: Envelope = {
     structure_level: input.structureLevel,
-    // 响应体计量走精确字节（E1 2026-10-08，原折算 token 估算退役）：与 40KB 窗闸同一把尺，
-    // 调用方拿 size_bytes 对 outlineWindowMaxBytes 直接可比，不再依赖随分词器漂移的估算值。
-    size_bytes: Buffer.byteLength(text, "utf8"),
+    // 只量 payload JSON 的 UTF-8 字节（E1 2026-10-08 起精确字节；2026-11-12 顶层字段改名 payload_bytes）。
+    // 不含 structure_level、doc_version、hint、notice 等响应包装其余部分；40 KB 闸仍量整份响应。
+    payload_bytes: Buffer.byteLength(text, "utf8"),
     payload: input.payload,
   };
   if (input.docVersion !== undefined) envelope.doc_version = input.docVersion;
@@ -54,7 +54,7 @@ export function recordEnvelopeMetric(input: EnvelopeInput, envelope: Envelope, s
     // 裁定 32：键mode → structure_level。失败响应按实况值记录，不再恒为降级档。
     structure_level: envelope.structure_level,
     // E1 2026-10-08：响应体计量换精确字节，原 response_tokens（折算估算）退役
-    response_bytes: envelope.size_bytes,
+    response_bytes: envelope.payload_bytes,
     truncated: input.truncated ?? false,
     cache_hit: input.cacheHit ?? false,
     path: input.path,

@@ -59,7 +59,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 
 ## 二、调用与响应长什么样
 
-以下是按当前响应契约整理的节选示例；`doc_version`、`size_bytes`、行号与命中数均随文档变化，不能照抄其中的动态值。
+以下是按当前响应契约整理的节选示例；`doc_version`、`payload_bytes`、行号与命中数均随文档变化，不能照抄其中的动态值。
 
 **1）通用阅读先取目录：**`smart_read_outline({ path: "docs/prd/....md" })`
 
@@ -67,7 +67,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 {
   "doc_version": "0cf1b7351f09",           // 版本戳，响应回带；下钻时必带（照抄回传即是并发校验）
   "structure_level": "full",   // 结构提取程度：full=章节树可用 / paragraphs=无标题结构按段落分组 / none=没有任何结构
-  "size_bytes": 1820,                       // 本响应序列化后的 UTF-8 字节数
+  "payload_bytes": 1820,                    // 只量 JSON.stringify(payload) 的 UTF-8 字节，不是整份响应，也不是文件大小
   "payload": {
     "file_meta": { "path": "D:/repo/docs/prd.md", "format": "markdown", "size_bytes": 62345 },
     "structure": {
@@ -123,7 +123,7 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 ```jsonc
 {
   "structure_level": "full",   // 结构提取程度：full=章节树可用 / paragraphs=无标题结构按段落分组 / none=没有任何结构
-  "size_bytes": 612,
+  "payload_bytes": 612,                    // 只量 JSON.stringify(payload) 的 UTF-8 字节
   "payload": {
     "query": "反向 RAG",
     "total_hits": 8, "shown_hits": 3, "truncated": true,
@@ -162,7 +162,7 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 - `path` 对三个工具都必填。优先用绝对路径；相对路径按客户端 roots 解析：恰好一个根命中就读那份，多根命中回候选绝对路径，零命中回文件不存在并列 roots。客户端不支持 roots 或根列表为空时退回服务端 cwd，并在 notices 声明最终路径。roots 只是便利锚点，白名单仍作用于最终路径。
 - `doc_version` 是 CAS 版本戳，不是定位凭据。section 必填；outline 只有带 `outline_from_line` 续读时必填；search 不需要入参，但响应照常回带供后续 section 使用。戳不符时所有依赖旧戳的调用都业务失败。
 - 成功响应没有 `error`；业务失败有 `error`，不向协议层抛异常。只有 zod strict 校验失败、缺按动作必填参数等用法错误走 `-32602`。`structure_level` 在成功与失败响应中都只表达结构提取程度。
-- `size_bytes` 是本响应序列化后的 UTF-8 字节数；文档、章节和子树规模也都用 UTF-8 字节。`next_actions_hint` 只给本次可直接照抄的下一步调用；`notices` 解释本次实际发生的折叠、截断、降级、路径解析或呈现，不是静态字段字典。
+- 顶层 `payload_bytes`（2026-11-12 由顶层 `size_bytes` 改名，不留别名）只是 `JSON.stringify(payload)` 的 UTF-8 字节数，不是整份响应，也不是文件大小。`file_meta.size_bytes` 才是磁盘文件字节；目录行、`children[].size_bytes`，以及 section 的 `content_bytes` / `direct_bytes` / `subtree_bytes` / `remaining_bytes` 保持原名，同样是精确 UTF-8 字节。`next_actions_hint` 只给本次可直接照抄的下一步调用；`notices` 解释本次实际发生的折叠、截断、降级、路径解析或呈现，不是静态字段字典。
 
 ### 3.2 `smart_read_outline`
 

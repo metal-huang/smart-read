@@ -78,7 +78,7 @@ Agent 读到 `mode: "plain_text"` 的合理推断是"这文件不是 Markdown / 
 ### 2.6 明确不做
 
 - **不改 .txt 等非 .md 拒读策略**：那是安全闸门 G1 的既有裁定，不在本次范围；非 .md 拒读响应包装按新契约照常是"没读到文件 ⇒ `structure_level: "none"` + `error`"。
-- **不改 `error` 之外的响应包装结构**：`payload`、`notices`、`next_actions_hint`、`doc_version`、`token_estimate` 的形状与出现条件一律不动。
+- **不改 `error` 之外的响应包装结构**：`payload`、`notices`、`next_actions_hint`、`doc_version`、`token_estimate` 的形状与出现条件一律不动。（2026-11-12 注：该顶层字段后经 E1 改名 `size_bytes`，再改名 `payload_bytes`。本裁定当时不改它的形状与出现条件；现行字段名以 PRD §3.2 为准。）
 - **不动协议层 -32602 的边界**：用法错误（zod strict、缺必填）仍走协议层；业务失败仍走 in-band 错误响应。本裁定只改 in-band 错误响应内部的字段形状。
 - 不改降级触发条件、不改段落分组行为、不改评分器——档位**判定逻辑**不变，变的只是档位与成败的**表达方式**。
 

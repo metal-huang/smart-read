@@ -204,11 +204,16 @@ describe("cold-start trace validation", () => {
   });
 
   it("parses real-shaped MCP events and scores evidence without judging the final answer", () => {
-    const outlineEnvelope = { doc_version: "v1", structure_level: "full", size_bytes: 50, payload: { structure: {} } };
+    const outlineEnvelope = {
+      doc_version: "v1",
+      structure_level: "full",
+      payload_bytes: 50,
+      payload: { structure: {} },
+    };
     const sectionEnvelope = {
       doc_version: "v1",
       structure_level: "full",
-      size_bytes: 100,
+      payload_bytes: 100,
       payload: { line_range: [2, 3], content: "## Right\nneedle evidence" },
     };
     const records = [
@@ -302,7 +307,7 @@ describe("cold-start failure classification", () => {
   });
 
   it("keeps business failure separate from protocol failure", () => {
-    const businessEnvelope = { structure_level: "none", size_bytes: 50, payload: null, error: "file not found" };
+    const businessEnvelope = { structure_level: "none", payload_bytes: 50, payload: null, error: "file not found" };
     const records = [
       { type: "system", subtype: "init", mcp_servers: [{ name: "smart-read", status: "connected" }] },
       {

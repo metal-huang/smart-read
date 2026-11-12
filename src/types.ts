@@ -82,8 +82,12 @@ export interface Envelope {
    * 判定失败的唯一依据是它的有无，不再看档位值。
    */
   error?: string;
-  /** 响应体序列化后的 UTF-8 字节数（E1：全仓规模一把尺——字节精确可数，token 估算已退役） */
-  size_bytes: number;
+  /**
+   * payload JSON 的 UTF-8 字节数（2026-11-12 由顶层 size_bytes 改名）。
+   * 算法是 Buffer.byteLength(JSON.stringify(payload ?? null), "utf8")，不计整个信封。
+   * 与 file_meta、children、大纲条目的 size_bytes 不是同一个数。
+   */
+  payload_bytes: number;
   payload: unknown;
   next_actions_hint?: string[];
   notices?: string[];
