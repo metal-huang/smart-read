@@ -1,5 +1,6 @@
 # DESIGN：heading 入参码位上限
 
+> 交付状态：**已完结（2026-11-12 定稿）**。查证：`git log 8bee962..8026469`；独立审查在临时 worktree 运行 `tests/integration/heading-limit.test.ts`、`tests/smoke/handshake.test.ts` 与 `npm run check:fast`。
 > 日期：2026-11-11 · 状态：**方向已拍板，设计待用户确认**
 > 范围：`smart_read_section.heading` 的输入长度校验；不改变定位匹配、响应包装或其他工具。
 

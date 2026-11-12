@@ -71,3 +71,11 @@ npm test -- tests/integration/heading-limit.test.ts tests/integration/ruling24-l
 - 测试：`tests/integration/heading-limit.test.ts`、`tests/smoke/handshake.test.ts`。
 - 契约与说明：`AGENTS.md`、PRD 主文及修订历史、`README.md`、`README.zh-CN.md`。
 - 文档闭环：本篇 IMPL；DESIGN 已回指本篇，未加完结状态。
+
+## 六、独立审查收口（2026-11-12）
+
+独立对抗审查放行，无 P0、P1、P2。
+
+审查在临时 worktree 运行 `tests/integration/heading-limit.test.ts` 与 `tests/smoke/handshake.test.ts`，2 个文件、31 条测试通过；`npm run check:fast` 8/8 通过。审查另在旧基线 `8bee962` 用真实 MCP 复现 2501 码位进入业务查无，确认 §二 的旧红成立。
+
+§二 旧探针摘录多写了 `has_content`。旧响应没有这个字段。该多余字段不影响旧红结论。
