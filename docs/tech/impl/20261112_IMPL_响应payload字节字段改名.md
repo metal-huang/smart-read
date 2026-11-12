@@ -3,7 +3,7 @@
 > 日期：2026-11-12
 > 方案：[DESIGN 响应 payload 字节字段改名](../../design/20261111_DESIGN_响应payload字节字段改名.md)
 > 基线：主仓 `d38f457`。实现开始时产品代码已有未提交的顶层改名，本篇在该现场上补测试、文档与旧红证据，不回退那些改动。
-> 状态：实现与自动化测试已落地；独立对抗审查尚未进行，本方案不标完结。
+> 状态：实现与自动化测试已落地。独立对抗审查只提出旧红数字这一处文档问题；2026-11-12 隔离复跑后已更正记录，不改产品行为。DESIGN 不标完结。
 
 ## 一、落地契约
 
@@ -29,11 +29,11 @@ npm test -- tests/integration/payload-bytes.test.ts --reporter=verbose
 
 恢复后的 HEAD 构造仍是顶层 `size_bytes: Buffer.byteLength(text, "utf8")`，遥测 `response_bytes: envelope.size_bytes`。
 
-结果：1 个文件失败，4 条里 3 条失败、1 条通过。开始时间 20:27:11（Asia/Shanghai），耗时 679ms。
+结果：1 个文件失败，4 条里 3 条失败、1 条通过。开始时间 20:27:11（Asia/Shanghai），耗时 679ms。成功用例的断言停在大纲那一条，vitest 只打印这一条的顶层 `size_bytes`。当时把这个数写成 726，并写成三个工具都是 726。这处不成立，见 §六。
 
-- 三个工具的成功响应：`expected { structure_level: 'full', …(5) } to not have property "size_bytes"`，实际顶层 `size_bytes` 为 726。
-- 业务失败：同样仍有顶层 `size_bytes`，缺文件那条的值是 4（`JSON.stringify(null)` 的 UTF-8 字节数）。
-- 遥测：`expected 726 to be undefined`。旧实现没有 `payload_bytes`，`response_bytes` 仍读旧顶层字段。
+- 三个工具的成功响应都仍带顶层 `size_bytes`，不带 `payload_bytes`。失败形状是 `expected { structure_level: 'full', …(5) } to not have property "size_bytes"`。大纲、section、search 的 payload 字节数不是同一个数。
+- 业务失败：同样仍有顶层 `size_bytes`。缺文件那条的值是 4，即 `JSON.stringify(null)` 的 UTF-8 字节数。2026-11-12 隔离复跑仍是 4。
+- 遥测：失败输出是 `expected <大纲 payload 字节数> to be undefined`。旧实现没有 `payload_bytes`，`response_bytes` 仍读旧顶层字段，所以这个数与大纲成功响应相同。当时写的 726 不是这次隔离复跑的值。
 - 「children 与目录尾注保持 size_bytes」通过。这条锁的是不许改名的字段，旧实现本来就满足，所以它不是改名红灯。
 
 ## 三、新绿（2026-11-12）
@@ -61,3 +61,27 @@ npm test -- tests/integration/payload-bytes.test.ts tests/integration/search-act
 - `npm run check:full`：13/13 通过，含构建、knip、类型检查、全量测试、文档引用守卫与完整性能守卫。
 
 另有审查 worktree `<worktree>/smart-read-heading-review`（detached `8026469`）。检查期间未见它正在跑 heading 测试，没有结束任何外部进程。
+
+## 六、审查回写（2026-11-12）
+
+独立审查指出 §二把旧实现成功响应与遥测的顶层 `size_bytes` 写成 726，并在自己的隔离目录复跑得到 721。失败形状同为 3 失败 / 1 通过，缺文件失败值 4 与 `JSON.stringify(null)` 一致。721 不能直接抄进本篇：这个整数是 `Buffer.byteLength(JSON.stringify(payload), "utf8")`，大纲 payload 含 `file_meta.path`，随检出目录变化。
+
+本提交在指定隔离目录重跑旧实现，没有改 `d38f457` 的产品代码，也没有把测试文件提交到那个提交：
+
+1. `git worktree add --detach <worktree>/smart-read-payload-oldred d38f457`。
+2. 用 Junction 接主仓 `node_modules`，不在旧树上安装依赖。
+3. 只复制当时主仓的 `tests/integration/payload-bytes.test.ts`。
+4. 在该目录运行 `npm test -- tests/integration/payload-bytes.test.ts --reporter=verbose`。
+5. 先卸 Junction，再 `git worktree remove --force`。主仓 `node_modules` 仍在。
+
+未改测试的那次：墙钟 20:47:48.992–20:47:50.720（+08:00），vitest Start at 20:47:49，Duration 777ms。1 个文件失败，3 失败 / 1 通过。
+
+- 大纲成功响应的顶层 `size_bytes` 为 728，与同一次 payload 的 UTF-8 字节数相等。fixture 在该 worktree 的 `tests/.tmp/payload-bytes/doc.md`，绝对路径 72 个字符。
+- 遥测失败输出是 `expected 728 to be undefined`。`response_bytes` 为 728，仍读旧顶层字段。
+- 缺文件失败值是 4。2026-11-12 这次隔离复跑把 728 与 4 都标在这里。
+
+同一旧树上另一次只把断言前的值打印出来。测试文件有过临时打印，未提交；失败形状以上一次为准。section 为 561，search 为 221。两条 payload 都没有 `file_meta.path`，也都等于各自的 payload UTF-8 字节数。§二把三个工具都写成 726，是把大纲这一条的失败输出套到了另外两个工具上。
+
+726 与这次的 728 差 2。主仓目录名 `smart-read-markdown-mcp` 比该 worktree 名短 2 个 ASCII 字符，JSON 里的路径也差 2 字节。审查的 721 与 728 差 7，同样落在绝对路径长度上，不是另一套算法。本提交没有在主仓再 checkout 旧实现，所以不把 726 或 721 改写成这次的实测。
+
+本提交只更正这篇记录，不改产品行为。DESIGN 不加完结状态。
