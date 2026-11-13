@@ -1135,13 +1135,17 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
   // 旧口径让 Agent 拿着过期目录读新文件还只收一条 notice，白烧一轮且内容可能错。
   // 不归因措辞保留："文件改了"与"戳来自别份文档"服务端分不出来，两种可能都摆给调用方。
   if (versionNotice === undefined && args.doc_version !== docVersion) {
-    return businessFailure(
-      "smart_read_section",
-      `doc_version does not match the current version (the file may have changed after you obtained the stamp, or the stamp may belong to another document); this call was rejected. Using old coordinates or continuation cursors on the current version could return mismatched content. Fetch the outline again to obtain the current doc_version, then retry`,
-      [outlineHint(p.absPath)],
-      rt.metricsSink,
-      // 裁定 32 §3.1：当前版本已解析在手，档位照实填（不归因于失败这件事本身）
-      { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
+    // 第三参数省略：不符戳不是哨兵，不得加 unverified notice。只保留 cwd 锚定说明。
+    return finalizeEnvelope(
+      businessFailure(
+        "smart_read_section",
+        `doc_version does not match the current version (the file may have changed after you obtained the stamp, or the stamp may belong to another document); this call was rejected. Using old coordinates or continuation cursors on the current version could return mismatched content. Fetch the outline again to obtain the current doc_version, then retry`,
+        [outlineHint(p.absPath)],
+        rt.metricsSink,
+        // 裁定 32 §3.1：当前版本已解析在手，档位照实填（不归因于失败这件事本身）
+        { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
+      ),
+      opened.notice,
     );
   }
 

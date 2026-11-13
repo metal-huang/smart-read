@@ -75,7 +75,13 @@ doc_version was the explicit unverified sentinel, so this call did not compare v
 
 同机对照：临时把哨兵判断改成常量 `undefined`，00:53:52–00:54:05 再跑 `npm run check:perf`。处理器负载当时约 9%。`section_chunk_hot` 仍失败，0.234ms，上限 0.22ms。判断随后改回，基线未改。改回后再跑，00:54:28–00:54:41 通过：heading 0.363ms，chunk 0.216ms。越线是同机计时噪声，不是哨兵判断引入的回归。
 
-## 七、不做
+## 七、版本不符仍保留路径说明（2026-11-14）
+
+section 的戳不符分支改为 `finalizeEnvelope(businessFailure(...), opened.notice)`。第三参数省略，不符戳不加哨兵 notice。outline 续读的同类出口仍直接返回：发现但本次不扩。DESIGN 头部不标完结。
+
+定向测试：墙钟 2026-11-14 01:13:59–01:14:02（+08:00）。`section-unverified-stamp.test.ts` 11 条通过，含相对路径旧戳同时保留 cwd notice、不带哨兵 notice。`npm run check` 于 01:14:06–01:14:23 通过，11/11。`npm run check:perf` 于 01:14:23–01:14:36 通过。未跑 `check:full`，性能阈值未改。
+
+## 八、不做
 
 - 不把字段改成可省。
 - 不接受大小写变体、首尾空白、`latest` 或其他同义词。

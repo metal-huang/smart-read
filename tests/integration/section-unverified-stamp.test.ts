@@ -216,6 +216,25 @@ describe("哨兵失败出口仍说明未比对，且不覆盖路径锚定", () =
     expectSentinelFailure(rs);
     expect((rs.notices ?? []).some((notice) => notice.includes(`${CWD_NOTICE} ${forwardSlash(DOC)}`))).toBe(true);
   });
+
+  it("相对路径退回 cwd 且戳不符时保留 cwd notice，不加哨兵 notice", async () => {
+    const client = await setup();
+    const before = await outline(client);
+    writeDoc("# Alpha\n\n正文甲已改。\n\n# Beta\n\n正文乙。\n");
+    const rel = relative(process.cwd(), DOC);
+    expect(resolve(rel)).toBe(DOC);
+    const rs = await call(client, "smart_read_section", {
+      path: rel,
+      heading: "Alpha",
+      doc_version: before.doc_version,
+    });
+    expect(rs.error).toContain("doc_version does not match the current version");
+    expect(rs.payload).toBeNull();
+    expect(JSON.stringify(rs)).not.toContain("正文甲已改");
+    expect((rs.notices ?? []).some((notice) => notice.includes(`${CWD_NOTICE} ${forwardSlash(DOC)}`))).toBe(true);
+    expect(rs.notices ?? []).not.toContain(UNVERIFIED_NOTICE);
+    writeDoc();
+  });
 });
 
 describe("哨兵不改变查无，也不进入 outline 与 search", () => {
