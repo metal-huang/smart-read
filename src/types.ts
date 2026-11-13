@@ -9,6 +9,12 @@ export type StructureLevel = "full" | "paragraphs" | "none";
 /** 三个语义化工具名（PRD §3.1；AGENTS.md §2.1 禁止增删；status 于 2026-09-27 裁定 26 删除） */
 export type ToolName = "smart_read_outline" | "smart_read_section" | "smart_read_search";
 
+/**
+ * section 唯一的跳过版本比对哨兵。必须整串相等，不接受大小写、空白或同义词。
+ * 放在类型模块，让 server 的文案与 router 的运行时判断共用同一份，不产生循环依赖。
+ */
+export const UNVERIFIED_DOC_VERSION = "unverified";
+
 /** smart_read_outline 入参（PRD §3.1.1） */
 export interface OutlineArgs {
   path: string;

@@ -3,22 +3,29 @@
  * 旧实现把该串当成普通戳，走版本不符的业务失败、不读内容。先把这条钉死，再改产品。
  * 哨兵只对 section 生效：outline 续读仍要上一窗真实戳，search 多传该字段仍是 strict -32602。
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Envelope, ToolName } from "../../src/types.js";
+import { UNVERIFIED_DOC_VERSION } from "../../src/types.js";
 import { createSmartReadServer } from "../../src/server.js";
 import { Runtime } from "../../src/runtime.js";
+import { CONFIG } from "../../src/config.js";
+import { forwardSlash } from "../helpers/paths.js";
 
 const TMP = fileURLToPath(new URL("../.tmp/unverified-stamp/", import.meta.url));
 const DOC = join(TMP, "doc.md");
+const NESTED = "# Alpha\n\n正文甲。\n\n## Child\n\n子节正文。\n\n# Beta\n\n正文乙。\n";
 const BODY = "# Alpha\n\n正文甲。\n\n# Beta\n\n正文乙。\n";
-const SENTINEL = "unverified";
+const SENTINEL = UNVERIFIED_DOC_VERSION;
 const UNVERIFIED_NOTICE =
-  "doc_version was the explicit unverified sentinel, so this call did not compare versions and returned the file now on disk. Pass this response's doc_version back verbatim next time";
+  "doc_version was the explicit unverified sentinel, so this call did not compare versions and used the file now on disk. Pass this response's doc_version back verbatim next time";
+const CWD_NOTICE = "Relative path resolved against the server working directory:";
+const gates = CONFIG as unknown as { outlineWindowMaxBytes: number };
+const ORIGINAL_WINDOW = gates.outlineWindowMaxBytes;
 
 function writeDoc(text = BODY): void {
   mkdirSync(TMP, { recursive: true });
@@ -56,7 +63,18 @@ function contentOf(env: Envelope): string {
 }
 
 beforeAll(() => writeDoc());
+afterEach(() => {
+  gates.outlineWindowMaxBytes = ORIGINAL_WINDOW;
+});
 afterAll(() => rmSync(TMP, { recursive: true, force: true }));
+
+function expectSentinelFailure(env: Envelope): void {
+  expect(env.error).toBeTruthy();
+  expect(JSON.stringify(env.payload)).not.toContain("content");
+  expect(env.notices ?? []).toContain(UNVERIFIED_NOTICE);
+  expect((env.notices ?? []).join("\n")).not.toContain("returned the file now on disk");
+  expect(env.doc_version).toMatch(/^[0-9a-f]{12}$/);
+}
 
 describe("section doc_version 哨兵", () => {
   it("完整字符串 unverified 读当前内容，响应回带 12 位真实戳并声明未比对", async () => {
@@ -149,6 +167,54 @@ describe("section doc_version 哨兵", () => {
       expect(rs.error, variant).toContain("doc_version does not match the current version");
       expect(rs.notices ?? [], variant).not.toContain(UNVERIFIED_NOTICE);
     }
+  });
+});
+
+describe("哨兵失败出口仍说明未比对，且不覆盖路径锚定", () => {
+  it("文头越界、节范围越界和查无都带哨兵 notice，但不声称已返回文件", async () => {
+    const client = await setup();
+    writeDoc("前言甲。\n\n# Alpha\n\n正文甲。\n");
+    const preamble = await call(client, "smart_read_section", {
+      path: DOC,
+      section_line: 1,
+      start_from_line: 3,
+      doc_version: SENTINEL,
+    });
+    expect(preamble.error).toContain("outside the preamble");
+    expectSentinelFailure(preamble);
+
+    writeDoc(NESTED);
+    const outside = await section(client, { heading: "Alpha", start_from_line: 9, doc_version: SENTINEL });
+    expect(outside.error).toContain("outside");
+    expectSentinelFailure(outside);
+
+    const missing = await section(client, { heading: "不存在的标题", doc_version: SENTINEL });
+    expect(missing.error).toContain("No section");
+    expectSentinelFailure(missing);
+    writeDoc();
+  });
+
+  it("固定开销耗尽预算时带哨兵 notice，且不交付正文", async () => {
+    const client = await setup();
+    gates.outlineWindowMaxBytes = 600;
+    const rs = await section(client, { doc_version: SENTINEL });
+    expect(rs.error).toContain("Fixed response overhead exhausted");
+    expectSentinelFailure(rs);
+    expect(JSON.stringify(rs)).not.toContain("正文甲");
+  });
+
+  it("相对路径退回 cwd 的查无响应同时保留 cwd notice 与哨兵 notice", async () => {
+    const client = await setup();
+    const rel = relative(process.cwd(), DOC);
+    expect(resolve(rel)).toBe(DOC);
+    const rs = await call(client, "smart_read_section", {
+      path: rel,
+      heading: "不存在的标题",
+      doc_version: SENTINEL,
+    });
+    expect(rs.error).toContain("No section");
+    expectSentinelFailure(rs);
+    expect((rs.notices ?? []).some((notice) => notice.includes(`${CWD_NOTICE} ${forwardSlash(DOC)}`))).toBe(true);
   });
 });
 

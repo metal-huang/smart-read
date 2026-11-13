@@ -30,11 +30,13 @@ doc_version does not match the current version (the file may have changed after 
 - `src/types.ts`：只补哨兵注释。类型仍是必填字符串。
 - 没有新工具、依赖、布尔参数或兼容开关。outline 续读与 search 的校验不动。
 
-notice 原文：
+notice 原文（2026-11-14 修正：失败且未交付正文时不得说 returned the file now on disk）：
 
 ```text
-doc_version was the explicit unverified sentinel, so this call did not compare versions and returned the file now on disk. Pass this response's doc_version back verbatim next time
+doc_version was the explicit unverified sentinel, so this call did not compare versions and used the file now on disk. Pass this response's doc_version back verbatim next time
 ```
+
+同一常量 `UNVERIFIED_DOC_VERSION` 放在 `src/types.ts`。`src/server.ts` 的参数 description 与缺失教学消息引用它，不再手写第二份字符串。`finalizeEnvelope` 的锚定 notice 与哨兵 notice 分两个槽位，版本比对之后的文头越界、节范围越界、查无、预算耗尽和成功路径都同时保留。文件不存在、白名单或打开失败发生在判断前，不加哨兵 notice。
 
 ## 三、描述长度
 
@@ -63,7 +65,17 @@ doc_version was the explicit unverified sentinel, so this call did not compare v
 
 性能对照：临时把哨兵判断改成常量 `undefined`，其余代码不动，00:20:29–00:20:44 再跑 `npm run check:perf`。同样三项失败：0.136ms、1.607ms、0.442ms。当时处理器负载约 34%。随后已把判断改回。基线不改。这不是哨兵字符串比较引入的回归。
 
-## 六、不做
+## 六、失败出口补齐（2026-11-14）
+
+机械预审 5 条中，第 4 条驳回：`locateSection` 原注释仍在原位，未做整理。其余 4 条按上面的常量、双槽 notice 与文案修正处理。
+
+定向复测：墙钟 2026-11-14 00:50:51–00:50:54（+08:00）。`section-unverified-stamp.test.ts` 10 条与 `handshake.test.ts` 25 条通过。新增锁定文头越界、节范围越界、查无、预算耗尽都带哨兵 notice；相对路径退回 cwd 的查无响应同时有两类 notice；失败文案不再包含 `returned the file now on disk`。
+
+门禁：`npm run check` 于 00:51:51–00:52:37 通过，11/11。`npm run check:perf` 于 00:52:37–00:52:50 失败：`section_heading_hot` 0.933ms（上限 0.65）、`section_chunk_hot` 0.489ms（上限 0.22）。`npm run check:full` 于 00:52:50–00:53:31 只有性能守卫失败，同两项为 1.022ms 与 0.772ms。
+
+同机对照：临时把哨兵判断改成常量 `undefined`，00:53:52–00:54:05 再跑 `npm run check:perf`。处理器负载当时约 9%。`section_chunk_hot` 仍失败，0.234ms，上限 0.22ms。判断随后改回，基线未改。改回后再跑，00:54:28–00:54:41 通过：heading 0.363ms，chunk 0.216ms。越线是同机计时噪声，不是哨兵判断引入的回归。
+
+## 七、不做
 
 - 不把字段改成可省。
 - 不接受大小写变体、首尾空白、`latest` 或其他同义词。

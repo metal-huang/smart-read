@@ -52,21 +52,21 @@ import { formatHits, type FormattedHits } from "./search/hitFormat.js";
 import { buildAllTags } from "./search/outlineTags.js";
 import { wordStarts } from "./search/wordTokenizer.js";
 import { tokenize } from "./search/tokenizer.js";
-import type {
-  Envelope,
-  IndexedNode,
-  OutlineArgs,
-  ParsedDoc,
-  SearchArgs,
-  SectionArgs,
-  StructureLevel,
-  ToolName,
+import {
+  UNVERIFIED_DOC_VERSION,
+  type Envelope,
+  type IndexedNode,
+  type OutlineArgs,
+  type ParsedDoc,
+  type SearchArgs,
+  type SectionArgs,
+  type StructureLevel,
+  type ToolName,
 } from "./types.js";
 
-/** section 唯一的跳过版本比对哨兵。必须整串相等，不接受大小写、空白或同义词。 */
-const UNVERIFIED_DOC_VERSION = "unverified";
+/** 只说明本次未比对、使用的是当前磁盘文件。正文是否交付由 error 或 payload 表达，这里不得声称已返回文件。 */
 const UNVERIFIED_VERSION_NOTICE =
-  "doc_version was the explicit unverified sentinel, so this call did not compare versions and returned the file now on disk. Pass this response's doc_version back verbatim next time";
+  "doc_version was the explicit unverified sentinel, so this call did not compare versions and used the file now on disk. Pass this response's doc_version back verbatim next time";
 
 /** 嵌套深度（根为 1），wire 的 structure.max_depth。与条目的 `level`（标题井号级）不同源 */
 function maxTreeDepth(nodes: IndexedNode[]): number {
@@ -284,9 +284,9 @@ async function openTarget(
   return { ok: true, absPath: target.absPath, notice: target.notice };
 }
 
-/** 出口统一收尾：锚定 notice（裁定 29 的 cwd 回退声明）旁路追加 */
-function finalizeEnvelope(envelope: Envelope, anchorNotice: string | undefined): Envelope {
-  return withNotice(envelope, anchorNotice);
+/** 出口统一收尾：锚定 notice（裁定 29 的 cwd 回退声明）与哨兵 notice 各走各的槽，不能互相覆盖。 */
+function finalizeEnvelope(envelope: Envelope, anchorNotice: string | undefined, versionNotice?: string): Envelope {
+  return withNotice(withNotice(envelope, versionNotice), anchorNotice);
 }
 
 /**
@@ -1085,18 +1085,17 @@ function buildSectionCandidate(contentBudgetBytes: number, context: SectionCandi
     docVersion,
     payload,
     hints: sectionResponseHints(context, payload),
-    notices: [
-      ...(context.versionNotice === undefined ? [] : [context.versionNotice]),
-      ...context.locateNotices,
-      ...context.startNotices,
-      ...notices,
-    ],
+    notices: [...context.locateNotices, ...context.startNotices, ...notices],
     truncated: payload.truncated,
     cacheHit,
     continueCursor: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
     parseMs,
   });
-  return { payload, input, envelope: finalizeEnvelope(buildEnvelope(input), context.anchorNotice) };
+  return {
+    payload,
+    input,
+    envelope: finalizeEnvelope(buildEnvelope(input), context.anchorNotice, context.versionNotice),
+  };
 }
 
 /**
@@ -1165,13 +1164,17 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
           `start_from_line=${args.start_from_line} and content_offset were both provided: content_offset takes precedence; start_from_line was ignored`,
         );
       } else if (args.start_from_line > preambleEnd) {
-        return businessFailure(
-          "smart_read_section",
-          `start_from_line=${args.start_from_line} is outside the preamble (lines 1-${preambleEnd}). It must fall within the area being read. Move start_from_line into that range, or omit it and enter directly with section_line=<line_in_preamble>`,
-          [outlineHint(p.absPath)],
-          rt.metricsSink,
-          // 裁定 32 §3.1 第 5 项：文档已解析在手，档位照实填
-          { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
+        return finalizeEnvelope(
+          businessFailure(
+            "smart_read_section",
+            `start_from_line=${args.start_from_line} is outside the preamble (lines 1-${preambleEnd}). It must fall within the area being read. Move start_from_line into that range, or omit it and enter directly with section_line=<line_in_preamble>`,
+            [outlineHint(p.absPath)],
+            rt.metricsSink,
+            // 裁定 32 §3.1 第 5 项：文档已解析在手，档位照实填
+            { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
+          ),
+          opened.notice,
+          versionNotice,
         );
       } else {
         const { offset, paraLine } = paragraphStartOffset(p.source, p.lineStarts, 1, preambleEnd, args.start_from_line);
@@ -1188,7 +1191,6 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     }
     const { payload, notices } = readPreamble(p.source, p.lineStarts, preambleEnd, preambleOffset);
     notices.unshift(...preambleNotices);
-    if (versionNotice !== undefined) notices.unshift(versionNotice);
     notices.push(
       `Line ${args.section_line} is in the preamble before the first heading (frontmatter and unowned lines), not in any section. The whole preamble (lines 1-${preambleEnd}) was returned`,
     );
@@ -1211,6 +1213,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
         rt.metricsSink,
       ),
       opened.notice,
+      versionNotice,
     );
   }
 
@@ -1225,6 +1228,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
         structureLevel: p.structureLevel,
         structureLevelReason: p.structureLevelReason,
       }),
+      opened.notice,
       versionNotice,
     );
   }
@@ -1242,13 +1246,17 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
         `start_from_line=${sfl} and content_offset were both provided: content_offset takes precedence; start_from_line was ignored`,
       );
     } else if (sfl < node.lineRange[0] || sfl > node.lineRange[1]) {
-      return businessFailure(
-        "smart_read_section",
-        `start_from_line=${sfl} is outside "${echoTitle(node.title)}" (lines ${node.lineRange[0]}-${node.lineRange[1]}). It must fall within this section's direct content`,
-        [sectionHint(p.absPath, node.lineRange, 0, docVersion), outlineHint(p.absPath)],
-        rt.metricsSink,
-        // 裁定 32 §3.1 第 4 项：文档已解析在手，档位照实填
-        { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
+      return finalizeEnvelope(
+        businessFailure(
+          "smart_read_section",
+          `start_from_line=${sfl} is outside "${echoTitle(node.title)}" (lines ${node.lineRange[0]}-${node.lineRange[1]}). It must fall within this section's direct content`,
+          [sectionHint(p.absPath, node.lineRange, 0, docVersion), outlineHint(p.absPath)],
+          rt.metricsSink,
+          // 裁定 32 §3.1 第 4 项：文档已解析在手，档位照实填
+          { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
+        ),
+        opened.notice,
+        versionNotice,
       );
     } else if (sfl > node.meta.directEndLine) {
       // 落进某个子节：递那一节的定位凭据（找包含该行的最深子节）
@@ -1330,6 +1338,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
         { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
       ),
       opened.notice,
+      versionNotice,
     );
   }
   recordEnvelopeMetric(candidate.input, candidate.envelope, rt.metricsSink);

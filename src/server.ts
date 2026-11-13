@@ -13,7 +13,7 @@ import { handleOutline, handleSearch, handleSection } from "./router.js";
 import { CONFIG } from "./config.js";
 import { RootsAnchor } from "./roots.js";
 import { Runtime } from "./runtime.js";
-import type { OutlineArgs, SearchArgs, SectionArgs, ToolName } from "./types.js";
+import { UNVERIFIED_DOC_VERSION, type OutlineArgs, type SearchArgs, type SectionArgs, type ToolName } from "./types.js";
 
 export const SERVER_INFO = { name: "smart-read-mcp", version: "0.1.0" } as const;
 
@@ -82,8 +82,7 @@ const TOOLS: Array<{
       },
       doc_version: {
         type: "string",
-        description:
-          'Required. Pass the previous response\'s real doc_version verbatim, or exactly "unverified" to skip the check and read the file now on disk. The response returns the real stamp, not "unverified"; pass that stamp back next time. Any other string fails the call. Omitting the field is still rejected.',
+        description: `Required. Pass the previous response's real doc_version verbatim, or exactly "${UNVERIFIED_DOC_VERSION}" to skip the check and read the file now on disk. The response returns the real stamp, not "${UNVERIFIED_DOC_VERSION}"; pass that stamp back next time. Any other string fails the call. Omitting the field is still rejected.`,
       },
       depth: {
         type: "integer",
@@ -130,8 +129,7 @@ const TOOLS: Array<{
         section_line: z.number().int().min(1, "section_line must be a line number of at least 1").optional(),
         doc_version: z
           .string({
-            required_error:
-              'Missing doc_version: pass the real stamp from the previous response, or exactly "unverified" to read the file now on disk without a version check. Omitting it is rejected',
+            required_error: `Missing doc_version: pass the real stamp from the previous response, or exactly "${UNVERIFIED_DOC_VERSION}" to read the file now on disk without a version check. Omitting it is rejected`,
           })
           .min(1, "doc_version must not be empty"),
         depth: z.number().int().min(0).max(6).optional(),
