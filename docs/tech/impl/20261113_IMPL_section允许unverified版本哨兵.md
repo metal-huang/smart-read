@@ -3,7 +3,7 @@
 > 日期：2026-11-13
 > 方案：[DESIGN section 允许 unverified 版本哨兵](../../design/20261113_DESIGN_section允许unverified版本哨兵.md)
 > 基线：主仓 `270e13c`，开工时工作区干净。
-> 状态：**已实现，待独立对抗审查**。本篇不把方案标成完结。
+> 状态：**已实现并审查收口（2026-11-14）**。独立审查放行。收口见文末。
 
 ## 一、旧红
 
@@ -54,7 +54,7 @@ doc_version was the explicit unverified sentinel, so this call did not compare v
 - PRD 升到 v1.50，修订历史、§3.1.2、§3.1.5、§4.2、AC-2 同步。
 - `README.md` 与 `README.zh-CN.md` 同步现行口径。
 - `AGENTS.md` §4.3 同步。
-- DESIGN 只补本篇指针，头部不标完结。
+- DESIGN 只补本篇指针。当时头部不标完结，收口见文末。
 
 ## 五、验收
 
@@ -77,7 +77,7 @@ doc_version was the explicit unverified sentinel, so this call did not compare v
 
 ## 七、版本不符仍保留路径说明（2026-11-14）
 
-section 的戳不符分支改为 `finalizeEnvelope(businessFailure(...), opened.notice)`。第三参数省略，不符戳不加哨兵 notice。outline 续读的同类出口仍直接返回：发现但本次不扩。DESIGN 头部不标完结。
+section 的戳不符分支改为 `finalizeEnvelope(businessFailure(...), opened.notice)`。第三参数省略，不符戳不加哨兵 notice。outline 续读的同类出口仍直接返回：发现但本次不扩。当时 DESIGN 头部不标完结，收口见文末。
 
 定向测试：墙钟 2026-11-14 01:13:59–01:14:02（+08:00）。`section-unverified-stamp.test.ts` 11 条通过，含相对路径旧戳同时保留 cwd notice、不带哨兵 notice。`npm run check` 于 01:14:06–01:14:23 通过，11/11。`npm run check:perf` 于 01:14:23–01:14:36 通过。未跑 `check:full`，性能阈值未改。
 
@@ -87,3 +87,12 @@ section 的戳不符分支改为 `finalizeEnvelope(businessFailure(...), opened.
 - 不接受大小写变体、首尾空白、`latest` 或其他同义词。
 - 不改戳算法、outline 续读、search strict 校验、heading、行号、depth、游标和查无规则。
 - 不把哨兵写进 hint。
+
+## 九、审查收口（2026-11-14）
+
+三次审查均放行。性能阈值未改。
+
+- 主路径：`6a5696c` 后独立审查放行。`doc_version` 仍必填；section 只接受完整字符串 `"unverified"`，读当前磁盘文件，响应回真实戳。
+- 失败出口：机械预审发现缺口，原实现方同意并在 `59055d2` 修复。版本比对之后的 section 出口同时保留 cwd notice 与哨兵 notice；失败文案不再声称 returned the file；哨兵常量只有一处。该补丁经独立审查放行。
+- 旧戳路径说明：`82ef1de` 在旧戳版本不符时也保留 cwd notice，不加哨兵 notice。独立审查放行。
+- outline 续读的同类出口本次未扩。

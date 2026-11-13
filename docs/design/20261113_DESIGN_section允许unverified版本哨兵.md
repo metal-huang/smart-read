@@ -1,6 +1,7 @@
 # DESIGN：section 允许 unverified 版本哨兵
 
-> 日期：2026-11-13 · 状态：**方向已拍板，设计待用户确认**
+> 交付状态：**已完结（2026-11-14 定稿）**。查证：`git log 270e13c..82ef1de`；定向测试 `tests/integration/section-unverified-stamp.test.ts` 与 `npm run check:fast`。
+> 日期：2026-11-13 · 状态：**已实现并审查收口（2026-11-14）**。实现、失败出口与旧戳路径说明均已落地，独立审查放行。
 > 范围：`smart_read_section.doc_version` 的值空间。字段仍必填，不新增工具或参数。
 >
 > 落地记录见 [IMPL section 允许 unverified 版本哨兵](../tech/impl/20261113_IMPL_section允许unverified版本哨兵.md)。
