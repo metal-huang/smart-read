@@ -83,7 +83,7 @@ const TOOLS: Array<{
       doc_version: {
         type: "string",
         description:
-          "CAS version stamp returned by smart_read_outline or smart_read_search, passed back verbatim. It is a concurrency check, not a locator. A mismatch fails this call — re-fetch the outline for a current stamp instead of retrying stale coordinates.",
+          'Required. Pass the previous response\'s real doc_version verbatim, or exactly "unverified" to skip the check and read the file now on disk. The response returns the real stamp, not "unverified"; pass that stamp back next time. Any other string fails the call. Omitting the field is still rejected.',
       },
       depth: {
         type: "integer",
@@ -131,7 +131,7 @@ const TOOLS: Array<{
         doc_version: z
           .string({
             required_error:
-              "Missing doc_version: it is the CAS version stamp returned by smart_read_outline or smart_read_search — pass it back verbatim",
+              'Missing doc_version: pass the real stamp from the previous response, or exactly "unverified" to read the file now on disk without a version check. Omitting it is rejected',
           })
           .min(1, "doc_version must not be empty"),
         depth: z.number().int().min(0).max(6).optional(),

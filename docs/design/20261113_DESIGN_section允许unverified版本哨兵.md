@@ -2,6 +2,8 @@
 
 > 日期：2026-11-13 · 状态：**方向已拍板，设计待用户确认**
 > 范围：`smart_read_section.doc_version` 的值空间。字段仍必填，不新增工具或参数。
+>
+> 落地记录见 [IMPL section 允许 unverified 版本哨兵](../tech/impl/20261113_IMPL_section允许unverified版本哨兵.md)。
 
 ## 一、问题
 

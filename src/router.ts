@@ -63,6 +63,11 @@ import type {
   ToolName,
 } from "./types.js";
 
+/** section 唯一的跳过版本比对哨兵。必须整串相等，不接受大小写、空白或同义词。 */
+const UNVERIFIED_DOC_VERSION = "unverified";
+const UNVERIFIED_VERSION_NOTICE =
+  "doc_version was the explicit unverified sentinel, so this call did not compare versions and returned the file now on disk. Pass this response's doc_version back verbatim next time";
+
 /** 嵌套深度（根为 1），wire 的 structure.max_depth。与条目的 `level`（标题井号级）不同源 */
 function maxTreeDepth(nodes: IndexedNode[]): number {
   let max = 0;
@@ -943,10 +948,27 @@ function resolveByLine(p: ParsedDoc, nodes: IndexedNode[], line: number): { node
  * 定位一节（裁定 24）。标题优先、行号当校验：文件改动后标题比行号稳，而漂移恰恰是要报的东西。
  * 三态里的"坐标对不上"不拒读——把新坐标写进 notices，要不要重取整份大纲由调用方判断。
  *
- * 2026-10-06 裁定 32 §7改判裁定 30 的三分叉：**戳不符不再软照读**，由调用方在上游拦掉并回失败响应包装，
- * 走到这里时戳必然一致，故措辞只剩"文件版本没变"这一支（有戳为凭，那句话是真话）。
+ * 2026-10-06 裁定 32 §7改判裁定 30 的三分叉：**戳不符不再软照读**，由调用方在上游拦掉并回失败响应包装。
+ * 真实戳一致才走到这里，才有资格说"文件版本没变"。2026-11-13 的 unverified 哨兵也走到这里，但那是跳过比对，
+ * 不是戳一致，不得再说那句话。
  */
-function locateSection(p: ParsedDoc, args: SectionArgs): Located {
+function mismatchedCoordinate(args: SectionArgs, start: number, end: number): string | undefined {
+  const line = args.section_line;
+  if (line !== undefined && (line < start || line > end)) return `line ${line}`;
+  if (args.heading !== undefined && line !== undefined && line !== start) return `line ${line}`;
+  return undefined;
+}
+
+function coordinateDriftNotice(node: IndexedNode, wrong: string, versionSkipped: boolean): string {
+  // 戳与当前一致才有资格说"文件版本没变"（裁定 32 §7.2）。哨兵路径没有比对，只报当前范围。
+  const versionClause = versionSkipped
+    ? "doc_version was not compared"
+    : "the file version is unchanged because doc_version matches the current version";
+  const [start, end] = node.lineRange;
+  return `The supplied coordinate (${wrong}) does not match this section's current coordinates (${versionClause}): "${echoTitle(nodeHeading(node))}" now spans lines ${start}-${end}; content was read anyway`;
+}
+
+function locateSection(p: ParsedDoc, args: SectionArgs, versionSkipped = false): Located {
   const notices: string[] = [];
   const nodes = Array.from(p.index.values());
 
@@ -956,19 +978,8 @@ function locateSection(p: ParsedDoc, args: SectionArgs): Located {
     args.heading !== undefined ? resolveByHeading(p, nodes, args) : resolveByLine(p, nodes, args.section_line!);
   if (resolved.miss !== undefined) return { miss: resolved.miss };
   const node = resolved.node!;
-
-  const [start, end] = node.lineRange;
-  const wrong: string[] = [];
-  if (args.section_line !== undefined && (args.section_line < start || args.section_line > end))
-    wrong.push(`line ${args.section_line}`);
-  else if (args.heading !== undefined && args.section_line !== undefined && args.section_line !== start)
-    wrong.push(`line ${args.section_line}`);
-  if (wrong.length > 0) {
-    // 戳与当前一致才有资格说"文件版本没变"（裁定 32 §7.2：此刻它是真话）；不许无凭据下版本断言
-    notices.push(
-      `The supplied coordinate (${wrong.join(", ")}) does not match this section's current coordinates (the file version is unchanged because doc_version matches the current version): "${echoTitle(nodeHeading(node))}" now spans lines ${start}-${end}; content was read anyway`,
-    );
-  }
+  const wrong = mismatchedCoordinate(args, node.lineRange[0], node.lineRange[1]);
+  if (wrong !== undefined) notices.push(coordinateDriftNotice(node, wrong, versionSkipped));
   return { node, notices };
 }
 
@@ -1016,6 +1027,7 @@ interface SectionCandidateContext {
   startHints: string[];
   locateNotices: string[];
   startNotices: string[];
+  versionNotice?: string;
   cacheHit: boolean;
   parseMs?: number;
   anchorNotice?: string;
@@ -1073,7 +1085,12 @@ function buildSectionCandidate(contentBudgetBytes: number, context: SectionCandi
     docVersion,
     payload,
     hints: sectionResponseHints(context, payload),
-    notices: [...context.locateNotices, ...context.startNotices, ...notices],
+    notices: [
+      ...(context.versionNotice === undefined ? [] : [context.versionNotice]),
+      ...context.locateNotices,
+      ...context.startNotices,
+      ...notices,
+    ],
     truncated: payload.truncated,
     cacheHit,
     continueCursor: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
@@ -1111,11 +1128,14 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
   if (!loaded.ok) return loaded.envelope;
   const { docVersion, parsed: p, cacheHit, parseMs } = loaded;
 
+  // 2026-11-13：只有完整字符串 "unverified" 跳过比对。大小写、首尾空白与 latest 仍是普通不符戳。
+  // 响应仍回带真实戳，hint 不印哨兵。真实戳一致时不多发这条 notice。
+  const versionNotice = args.doc_version === UNVERIFIED_DOC_VERSION ? UNVERIFIED_VERSION_NOTICE : undefined;
   // 2026-10-06 裁定 32 §7（改判裁定 30 的三分叉）：doc_version 与当前版本不符时**一律回业务失败响应**，
   // 无论带的是定位凭据还是任何游标参数。软照读机制整体删除（§7.2）——
   // 旧口径让 Agent 拿着过期目录读新文件还只收一条 notice，白烧一轮且内容可能错。
   // 不归因措辞保留："文件改了"与"戳来自别份文档"服务端分不出来，两种可能都摆给调用方。
-  if (args.doc_version !== docVersion) {
+  if (versionNotice === undefined && args.doc_version !== docVersion) {
     return businessFailure(
       "smart_read_section",
       `doc_version does not match the current version (the file may have changed after you obtained the stamp, or the stamp may belong to another document); this call was rejected. Using old coordinates or continuation cursors on the current version could return mismatched content. Fetch the outline again to obtain the current doc_version, then retry`,
@@ -1168,6 +1188,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     }
     const { payload, notices } = readPreamble(p.source, p.lineStarts, preambleEnd, preambleOffset);
     notices.unshift(...preambleNotices);
+    if (versionNotice !== undefined) notices.unshift(versionNotice);
     notices.push(
       `Line ${args.section_line} is in the preamble before the first heading (frontmatter and unowned lines), not in any section. The whole preamble (lines 1-${preambleEnd}) was returned`,
     );
@@ -1193,16 +1214,19 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     );
   }
 
-  const located = locateSection(p, args);
+  const located = locateSection(p, args, versionNotice !== undefined);
   if ("miss" in located) {
-    return unresolvedFailure("smart_read_section", located.miss, rt.metricsSink, {
-      requested: args.heading ?? String(args.section_line ?? ""),
-      docVersion,
-      path: p.absPath,
-      // 裁定 32 §3.1 第 1 项：查无时文档往往结构完好，档位照实填（这是冷启动误判的案发场景）
-      structureLevel: p.structureLevel,
-      structureLevelReason: p.structureLevelReason,
-    });
+    return finalizeEnvelope(
+      unresolvedFailure("smart_read_section", located.miss, rt.metricsSink, {
+        requested: args.heading ?? String(args.section_line ?? ""),
+        docVersion,
+        path: p.absPath,
+        // 裁定 32 §3.1 第 1 项：查无时文档往往结构完好，档位照实填（这是冷启动误判的案发场景）
+        structureLevel: p.structureLevel,
+        structureLevelReason: p.structureLevelReason,
+      }),
+      versionNotice,
+    );
   }
   const { node, notices: locateNotices } = located;
 
@@ -1270,6 +1294,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     startHints,
     locateNotices,
     startNotices,
+    versionNotice,
     cacheHit,
     parseMs,
     anchorNotice: opened.notice,

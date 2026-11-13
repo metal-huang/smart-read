@@ -85,7 +85,7 @@ const PARAMETER_CONTRACTS: Record<string, Record<string, readonly RegExp[]>> = {
       /section start and serves as a cross-check/i,
       /before the first heading select the preamble area/i,
     ],
-    doc_version: [/passed back verbatim/i, /concurrency check, not a locator/i, /mismatch fails this call/i],
+    doc_version: [/real doc_version verbatim/i, /exactly "unverified"/i, /still rejected/i],
     depth: [
       /from 0 to 6/i,
       /default is 0/i,
@@ -387,7 +387,7 @@ describe("S4 用法错误 → -32602（各工具按动作必填）", () => {
       -32602,
     );
     expect(noStamp.message).toContain("doc_version");
-    expect(noStamp.message).toContain("CAS version stamp");
+    expect(noStamp.message).toContain('exactly "unverified"');
     // 定位凭据 + 版本戳齐全的两种单定位凭据调用都不该再被拒
     const ov = await outline(client);
     await expect(

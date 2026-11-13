@@ -40,6 +40,7 @@ export interface SectionArgs {
   /**
    * CAS 版本戳（2026-10-02 裁定 30，**必填**）：outline/search 响应回带它，回传它 = 并发校验——
    * 对不上说明文件变了或戳拿错了。它**不是定位凭证**：定位仍是 path + 标题/行号，它是必回的校验戳。
+   * 唯一例外是完整字符串 "unverified"（2026-11-13）：跳过比对并读当前磁盘文件，响应仍回带真实戳。
    */
   doc_version: string;
   depth?: number;

@@ -14,7 +14,7 @@ smart_read_outline ──目录（一行一节）──▶ 你挑一行
                                    smart_read_section ──▶ 只有那一节的正文
 ```
 
-> **下钻只需照抄目录那一行**：`heading`（那一行的标题文本）+ `section_line`（同一行尾注 `{起-止}` 的起始行），**标题与行号至少给一个**；再带上响应回带的 `doc_version` 版本戳，**照抄回传即是并发校验**。`upto` 入参已删——结束行照常印在尾注与面包屑里供导航，但不是入参。同一戳内坐标对不上时不拒读，而是在 `notices` 里告诉你它现在在哪几行；**戳与当前版本不符时本次调用直接失败**，请重取目录拿新戳。
+> **下钻只需照抄目录那一行**：`heading`（那一行的标题文本）+ `section_line`（同一行尾注 `{起-止}` 的起始行），**标题与行号至少给一个**；再带上响应回带的 `doc_version` 版本戳，**照抄回传即是并发校验**。没有戳时，section 只接受完整字符串 `"unverified"`：读当前磁盘文件并回带真实戳。缺字段仍拒绝。`upto` 入参已删——结束行照常印在尾注与面包屑里供导航，但不是入参。同一戳内坐标对不上时不拒读，而是在 `notices` 里告诉你它现在在哪几行；**真实戳与当前版本不符时本次调用直接失败**，请重取目录拿新戳。
 
 ---
 
@@ -101,14 +101,15 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 - 标题**不美化**：闭合井号 `## 标题 ##`、多余空格、行内标记一律原样保留，setext 标题（下面压 `====` 那种）就没有井号——因为"这一行逐字等于源文件那一行"比好看值钱。唯一的例外是**超长标题**：超过 2000 码位只留前 2000，并加 `...(over 2000 code points; truncated)`；实际发生截断时 notices 会说明，截断后的标题仍能抄回 `heading`。
 - 层级看井号，我们**不按深度补写**；`{}` 从**行尾往前**剥，所以标题里自己写成一串 `{5-24 4 2629}` 也能完整还原。
 
-**2）取那一节的正文：**`smart_read_section({ path: "docs/prd/....md", section_line: 11, doc_version: "<第 1 步回带的戳>" })`——或者只把标题抄回来 `smart_read_section({ path: "docs/prd/....md", heading: "### 1.1 要解决的问题", doc_version: "..." })`，标题与行号至少给一个，两个都给时以标题定位、行号当核对。**要从这里学两句**：目录那一行里不含文档坐标，所以 **`path` 必填**——它就是这次读哪份文档的锚；**`doc_version` 同必填**——它就是"你手里坐标取自哪个版本"的戳，outline/search 响应回带，照抄即可。戳对不上时本次调用直接失败，请重取目录拿当前版本的戳重试。
+**2）取那一节的正文：**`smart_read_section({ path: "docs/prd/....md", section_line: 11, doc_version: "<第 1 步回带的戳>" })`——或者只把标题抄回来 `smart_read_section({ path: "docs/prd/....md", heading: "### 1.1 要解决的问题", doc_version: "..." })`，标题与行号至少给一个，两个都给时以标题定位、行号当核对。**要从这里学两句**：目录那一行里不含文档坐标，所以 **`path` 必填**——它就是这次读哪份文档的锚；**`doc_version` 同必填**——它就是"你手里坐标取自哪个版本"的戳，outline/search 响应回带，照抄即可。完整字符串 `"unverified"` 是唯一的跳过比对写法，响应随后回带真实戳。真实戳对不上时本次调用直接失败，请重取目录拿当前版本的戳重试。
 
 返回 `content`（含标题行原文）、`section_id`、`line_range`、`section_path`、`breadcrumb`、受双闸约束的 `children` 前缀与字节统计。正文超过单节预算（`sectionByteBudget`，默认 6000 字节）就切在段落边界并给 `next_content_offset`，回传即续读；子节导航清单若被截短，则由 `children_outline_from_line` 转 outline 恢复，两类截断信号各管各的。
 
 **版本戳与坐标是两件事，不能混为一谈：**
 
 - `doc_version` 与当前版本一致：若 `section_line` 只是抄错或与标题指向的当前起始行不一致，仍按标题定位照读，并在 `notices` 报当前范围。
-- `doc_version` 与当前版本不符：本次调用直接业务失败，不重读旧坐标；按 hint 重取目录获得新戳后再试。
+- `doc_version` 与当前版本不符：本次调用直接业务失败，不重读旧坐标；按 hint 重取目录获得新戳后再试。`"Unverified"`、首尾空白和 `"latest"` 都是普通不符，不是哨兵。
+- `doc_version` 恰好是 `"unverified"`：section 跳过比对并读当前磁盘文件。响应回带真实 12 位戳，不回带哨兵，并在 `notices` 说明调用方声明未比对。下次原样回传该真实戳。真实戳一致时不加这条 notice。outline 续读仍要上一窗真实戳，search 多传 `doc_version` 仍拒绝。
 
 例如同戳内的坐标提示形如：
 
@@ -160,7 +161,7 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 ### 3.1 共用规则：路径、版本戳与响应
 
 - `path` 对三个工具都必填。优先用绝对路径；相对路径按客户端 roots 解析：恰好一个根命中就读那份，多根命中回候选绝对路径，零命中回文件不存在并列 roots。客户端不支持 roots 或根列表为空时退回服务端 cwd，并在 notices 声明最终路径。roots 只是便利锚点，白名单仍作用于最终路径。
-- `doc_version` 是 CAS 版本戳，不是定位凭据。section 必填；outline 只有带 `outline_from_line` 续读时必填；search 不需要入参，但响应照常回带供后续 section 使用。戳不符时所有依赖旧戳的调用都业务失败。
+- `doc_version` 是 CAS 版本戳，不是定位凭据。section 必填；outline 只有带 `outline_from_line` 续读时必填；search 不需要入参，但响应照常回带供后续 section 使用。戳不符时所有依赖旧戳的调用都业务失败。section 另接受完整字符串 `"unverified"`：调用方显式声明未比对时，读当前磁盘文件，响应回带该文件的真实 12 位戳（不回带哨兵）并加一条 notice。缺字段仍拒绝。outline 续读和 search 不接受该哨兵。
 - 成功响应没有 `error`；业务失败有 `error`，不向协议层抛异常。只有 zod strict 校验失败、缺按动作必填参数等用法错误走 `-32602`。`structure_level` 在成功与失败响应中都只表达结构提取程度。
 - 顶层 `payload_bytes`（2026-11-12 由顶层 `size_bytes` 改名，不留别名）只是 `JSON.stringify(payload)` 的 UTF-8 字节数，不是整份响应，也不是文件大小。`file_meta.size_bytes` 才是磁盘文件字节；目录行、`children[].size_bytes`，以及 section 的 `content_bytes` / `direct_bytes` / `subtree_bytes` / `remaining_bytes` 保持原名，同样是精确 UTF-8 字节。`next_actions_hint` 只给本次可直接照抄的下一步调用；`notices` 解释本次实际发生的折叠、截断、降级、路径解析或呈现，不是静态字段字典。
 
@@ -182,7 +183,7 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 
 | 参数 | 规则 |
 | :--- | :--- |
-| `path`、`doc_version` | 均必填 |
+| `path`、`doc_version` | 均必填。`doc_version` 传上一响应的真实戳，或完整字符串 `"unverified"` 以跳过比对并读当前文件。响应回带真实戳。缺失、空串和 `null` 仍拒绝 |
 | `heading` / `section_line` | 至少给一个；提供 `heading` 时须为 1–2500 Unicode 码位。更长的源标题请抄目录截断显示形态或改用 `section_line`；同时给时标题用于定位、行号用于校验 |
 | `depth` | 可省，0–6，默认 0；1/2/… 展开对应层数的子节，受总预算约束 |
 | `content_offset` | 可省，默认 0；使用上次响应的 `next_content_offset` 续读，单位是 content 字符串的 UTF-16 码元偏移 |
