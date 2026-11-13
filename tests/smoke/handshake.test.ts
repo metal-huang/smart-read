@@ -135,6 +135,49 @@ const PARAMETER_CONTRACTS: Record<string, Record<string, readonly RegExp[]>> = {
   },
 };
 
+/**
+ * 读真实 tools/list。工具级守 1500 UTF-16 码元与 1900 UTF-8 字节；参数级只计字节，不比 string.length。
+ * 截断单位仍未证实，字节数执行 2026-11-13 起的 1900，不是新测到的截断点。缺 description 直接失败，不能当 0 字节。
+ * 参数计数来自真实 schema。不断言某一条恰好多少字节，也不留第二份描述。空描述仍由非空断言拦住。
+ */
+function expectDescriptionBudgets(tools: Tool[]): void {
+  const codeUnits = 1500;
+  const bytes = 1900;
+  expect(tools).toHaveLength(3);
+  for (const tool of tools) {
+    const description = tool.description;
+    expect(typeof description, `${tool.name} 缺少 description`).toBe("string");
+    const text = description as string;
+    expect(
+      text.length,
+      `${tool.name} 的 description 长 ${text.length} 码元，超过预算 ${codeUnits}：工具级保留 1500 UTF-16 码元闸。涨破须先瘦身，或先拍板提高预算再改本断言`,
+    ).toBeLessThanOrEqual(codeUnits);
+    const toolBytes = Buffer.byteLength(text, "utf8");
+    expect(
+      toolBytes,
+      `${tool.name} 的 description 占 ${toolBytes} UTF-8 字节，超过 ${bytes}：字节数执行 2026-11-13 起的 1900。1900 是拍板预算，不是已证实的客户端截断点；截断单位仍未证实。涨破必须瘦身`,
+    ).toBeLessThanOrEqual(bytes);
+  }
+  let parameterCount = 0;
+  for (const tool of tools) {
+    const properties = tool.inputSchema.properties as Record<string, { description?: string }>;
+    expect(properties, `${tool.name} 缺少 inputSchema.properties`).toBeTruthy();
+    for (const [parameter, schema] of Object.entries(properties)) {
+      const description = schema.description;
+      expect(typeof description, `${tool.name}.${parameter} 缺少 description，字节闸不能当成 0 字节放行`).toBe(
+        "string",
+      );
+      const parameterBytes = Buffer.byteLength(description as string, "utf8");
+      expect(
+        parameterBytes,
+        `${tool.name}.${parameter} 的 description 占 ${parameterBytes} UTF-8 字节，超过 ${bytes}：参数级只守 1900 UTF-8 字节，不比较码元。涨破必须瘦身`,
+      ).toBeLessThanOrEqual(bytes);
+      parameterCount++;
+    }
+  }
+  expect(parameterCount).toBe(14);
+}
+
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
 const STRUCTURED = `${FIXTURES}structured-3-levels.md`;
 /** 缺陷 2（2026-10-06）：冒烟入口同样显式给不存在的配置路径——裸构造会读开发者本人的
@@ -291,30 +334,10 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     );
   });
 
-  it("工具级 description 双闸：≤ 1500 码元 且 ≤ 2048 UTF-8 字节（2026-10-07 拍板）：客户端存在 2048 静默截断帽，预算 1500 留缓冲——涨破须先瘦身或裁定", async () => {
-    // 断的是 tools/list 真实输出（src/server.ts TOOLS 注册表），不维护第二份描述文本。
-    // 只守工具级描述；参数级 description 是否同守是另一件未拍板的事，本条不碰。
-    // 口径（2026-10-07 对抗审查 P1-1 钉死）：码元闸守"描述膨胀"（拍板预算 1500）；字节闸守"截断帽本身"——
-    // 「2048 字符」出处是竞品教训、未证实客户端按字符还是字节计数，描述约半数为中文（1 码元 = 3 UTF-8 字节），
-    // 只守码元会在客户端按字节截断时静默失效，故双闸并立。
-    const BUDGET_CODE_UNITS = 1500;
-    const BUDGET_BYTES = 2048;
+  it("工具 description 守 1500 UTF-16 码元与 1900 UTF-8 字节，参数 description 只守 1900 UTF-8 字节", async () => {
     const { client } = await setup();
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(3);
-    for (const tool of tools) {
-      expect(
-        tool.description!.length,
-        `${tool.name} 的 description 长 ${tool.description!.length} 码元，超过预算 ${BUDGET_CODE_UNITS}：` +
-          `有客户端在 2048 处静默截断工具描述（截掉的后半 Agent 永远看不到），${BUDGET_CODE_UNITS} 是留缓冲后的拍板预算——` +
-          `要么给描述瘦身，要么先拍板提高预算再改本断言`,
-      ).toBeLessThanOrEqual(BUDGET_CODE_UNITS);
-      expect(
-        Buffer.byteLength(tool.description!, "utf8"),
-        `${tool.name} 的 description 占 ${Buffer.byteLength(tool.description!, "utf8")} UTF-8 字节，超过 ${BUDGET_BYTES}：` +
-          `截断帽的计数口径未证实（可能按字节），字节一涨破帽就可能被静默截断——必须瘦身`,
-      ).toBeLessThanOrEqual(BUDGET_BYTES);
-    }
+    expectDescriptionBudgets(tools);
   });
 });
 
