@@ -54,11 +54,26 @@ smart-read file.md "Section Name" -o out.md
 
 参数命名与 MCP 入参保持一致，能复用的直接复用：`--depth`、`--content-offset`、`--start-from-line`、`--context`（search）、`--limit`（search）。
 
-## 四、输出与退出码
+## 四、输出契约（2026-11-14 用户追加拍板：只剥 JSON 的皮）
 
-1. **stdout 只放内容**：目录行、章节正文或命中结果。诊断信息一律走 stderr。
+**CLI 不输出 JSON，但内容形态与 MCP 保持一致。** 2026-11-14 用户指出：CLI 因为是一次性命令，不需要 JSON 层层包裹，也不需要信封、版本戳、字节统计这些复杂字段；纯文本输出反而更省 token，且便于调用方用组合、截断、过滤进一步压缩。**同时明确：只剥外层，不重新设计格式。** 目录行、正文、命中文本的形态一律沿用 MCP 现有产物，不改写、不重排、不增删成分。
+
+据此锁定：
+
+1. **无 JSON、无信封、无字段名**。不输出 `structure_level`、`doc_version`、`payload_bytes`、`hints`、`notices`、`structure_quality`、`file_meta`、`breadcrumb`、`children` 这些字段名与它们的值。MCP 需要它们是因为要在一份响应里同时表达成败、并发校验与降级；CLI 用退出码与 stderr 表达同一件事。
+2. **outline**：原样打印 `payload.structure.outline` 这段文本。目录行保持原形态，`{起-止 子节数 规模}` 尾注与 `[tags]` 全部保留，不裁剪、不加标题行、不加说明句、不加分隔线。
+3. **section**：原样打印 `payload.content` 这段文本。不加 `content` 字段名、不加引号、不做 JSON 转义、不重排正文。正文被截断时，把续读所需的 `content_offset` 写到 stderr，退出码仍为 `0`。
+4. **search**：原样打印 `payload.results` 这段文本，包括其中已有的命中行与锚点行形态。不重排、不改写成别的格式、不做 JSON 包裹。
+5. **错误**：stderr 单行人话，语义由退出码承载。不打印 JSON 错误对象。
+6. **可管道组合**：无装饰横幅、无颜色、无行尾多余空格，输出可直接喂给 `head`、`grep`、`sed`、`wc`。调用方靠这些工具做截断与过滤，是 CLI 省 token 的主要来源。
+7. **本轮不做 `--json` 模式**。需要结构化数据的场景仍走 MCP。
+8. **不新增只属于 CLI 的裁剪开关**。不加 `--lines-only`、不加去掉 tags 的选项。要更短的输出，调用方用 `sed`、`cut`、`grep` 自行处理。
+
+### 退出码与 `-o`
+
+1. **stdout 只放内容**；诊断一律走 stderr。
 2. **`-o <path>`**：内容写文件，stdout 保持安静。写失败走退出码 2 并在 stderr 说明原因。
-3. **退出码三档**（沿用台账里登记的语义）：
+3. **退出码三档**：
    - `0`：成功。含「文件没有标题结构」这类正常降级。
    - `1`：业务查无。章节找不到、搜索无命中、行号越界。
    - `2`：用法错误或环境错误。参数不合法、文件不存在、不可读、`-o` 写入失败。
@@ -87,6 +102,10 @@ smart-read file.md "Section Name" -o out.md
 - 不把 CLI 变成第二套业务实现。
 - 不做 shell 补全、配置子命令、`--version` 之外的元命令。
 - 不引入参数解析或终端渲染依赖。
+- **不输出 JSON，不做 `--json` 模式**（2026-11-14 用户拍板）。需要结构化字段的场景走 MCP。
+- **不重新设计输出格式**（2026-11-14 用户拍板）：只剥 JSON 外层，目录行、正文与命中文本一律沿用 MCP 现有产物，不裁剪 tags、不改 search 行形态、不加重排。
+- 不加只属于 CLI 的裁剪开关（如 `--lines-only`、去 tags）。要更短就由调用方用 `sed`、`cut`、`grep` 处理。
+- 不在 stdout 打印版本戳、字节数、结构档位、hint 或 notice。这些在 MCP 里有契约作用，在终端是纯开销。
 
 ## 八、验收
 
@@ -96,8 +115,11 @@ smart-read file.md "Section Name" -o out.md
 4. 退出码三档各有测试：成功、业务查无、用法或环境错误。
 5. 无标题文档、空文件、非 UTF-8 文件、不存在文件四种降级路径都不抛异常。
 6. CLI 与 MCP 对同一文件同一章节输出的正文完全一致（同一管线，用对照断言钉死）。
-7. `npm run check`、`npm run check:perf`、`npm run check:full` 全绿；新增代码进 lint 与类型检查面。
-8. 独立对抗审查后收口。
+7. **输出里不含任何 JSON 结构与 MCP 元数据字段名**：对三个动作的 stdout 各断言一次，禁止出现 `structure_level`、`doc_version`、`payload_bytes`、`hints`、`notices`、`{`、`}`、`"` 这些痕迹。
+8. **内容形态与 MCP 逐字一致**：outline 的 stdout 必须等于 `payload.structure.outline`；section 的 stdout 必须等于 `payload.content`；search 的 stdout 必须等于 `payload.results`。三条都用全等断言，不做近似比较。这同时保证「只剥皮、不重设计」。
+9. **省 token 有实测**：同一文件同一动作，CLI 的 stdout 字节数小于对应 MCP 响应的 `payload_bytes`。写进 IMPL 时要写清对照的是哪个数（`payload_bytes` 还是整个响应），并带测量时间。
+10. `npm run check`、`npm run check:perf`、`npm run check:full` 全绿；新增代码进 lint 与类型检查面。
+11. 独立对抗审查后收口。
 
 ## 九、交付顺序
 
