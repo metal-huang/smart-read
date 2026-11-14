@@ -144,7 +144,7 @@ describe("reading_guide 成本判据（裁定 34）", () => {
     expect(payload.reading_guide).toContain(k === 1 ? "about 1 section of this file" : `about ${k} sections`);
   });
 
-  it("无标题文档：判据单位是 chunk，且保留降级定位指引", async () => {
+  it("无标题小文档（k* < 8，整读档）：判据单位是 chunk，不印 section 单位", async () => {
     const client = await setup();
     const opened = await call(client, "smart_read_outline", { path: PROSE_DOC });
     const payload = opened.payload as GuidePayload;
