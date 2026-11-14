@@ -55,6 +55,32 @@ Replace `<repo>` with the absolute path of your clone (Windows example: `C:/path
 - **Digesting a large document in one pass:** delegate progressive reading to a separate sub-session or subagent. Explicitly name `smart_read_outline`, `smart_read_section`, and `smart_read_search` in its task brief, and require the final report to include verbatim source quotations with real source line numbers. The main session receives only the final report, not the intermediate reading output.
 - **Interactive discussion:** read progressively in the main session with the same three tools, letting each follow-up question steer the next outline, section, or search call.
 
+### 1.1 The same three actions from a terminal (`smart-read`)
+
+`npm install && npm run build` also produces a second binary, **`smart-read`**. It is a companion to `smart-read-mcp`, not a replacement: the MCP server still speaks stdio for agents, while the CLI is for humans, scripts and pipelines. Both drive the same parsing and rendering code, so the same file and the same section give the same bytes.
+
+```bash
+smart-read file.md                     # document map (outline), no body text
+smart-read file.md "Section Name"      # read that section by heading
+smart-read file.md --line 120          # read the section containing line 120
+smart-read file.md --search "query"    # search, one hit per line
+smart-read file.md "Section Name" -o out.md   # write to a file instead of stdout
+```
+
+| CLI | MCP tool |
+| :--- | :--- |
+| no action argument | `smart_read_outline` |
+| a heading, or `--line` | `smart_read_section` |
+| `--search` | `smart_read_search` |
+
+Parameter names follow the MCP inputs: `--depth`, `--content-offset`, `--start-from-line` (section) and `--context`, `--limit` (search).
+
+**Output is plain text, not JSON.** The CLI strips the JSON envelope and prints the same text the MCP payload carries — outline rows keep their `{start-end children size}` trailer and `[tags]`, section output is the section body verbatim, and search output is the hit list as-is. No `structure_level`, `doc_version`, `payload_bytes`, hints or notices appear on stdout; those exist so one MCP response can express success, concurrency and degradation at once, whereas the CLI expresses the same things through the exit code and stderr. There is no `--json` mode — use MCP when you need structured fields.
+
+**Exit codes:** `0` success (including normal degradation such as a document with no headings), `1` not found (no such section, no search hits, line outside every section), `2` usage or environment error (bad arguments, missing or unreadable file, failed `-o` write). Diagnostics go to stderr only, so stdout stays pipeable into `head`, `grep`, `sed` or `wc`.
+
+`-o` writes the same bytes to a file and keeps stdout silent. It is the one place the CLI touches the disk, and only because you named the file: the MCP server itself still writes nothing.
+
 ---
 
 ## 2. What a call and a response look like

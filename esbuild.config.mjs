@@ -13,15 +13,23 @@ import { build } from "esbuild";
 rmSync("dist", { recursive: true, force: true });
 
 await build({
-  entryPoints: ["src/index.ts"],
+  // 两个 bin 入口各自成 bundle（DESIGN 20261114_配套CLI与MCP能力对齐 §5.4）：
+  // dist/index.js 是 stdio 服务（smart-read-mcp），dist/cli.js 是命令行（smart-read）。
+  // 两者共用 src 业务模块，但各自带独立 shebang，故不能合成单入口。
+  // 用 { in, out } 形态而不是字符串数组：outdir 会保留 src/cli/index.ts 的目录层级
+  // 产出 dist/cli/index.js，而 package.json 的 bin 要的是 dist/cli.js。
+  entryPoints: [
+    { in: "src/index.ts", out: "index" },
+    { in: "src/cli/index.ts", out: "cli" },
+  ],
   bundle: true,
   platform: "node",
   format: "esm",
   target: "node20",
-  outfile: "dist/index.js",
+  outdir: "dist",
   sourcemap: true,
   minify: false,
-  // 不加 banner shebang：src/index.ts 自带一行，esbuild 原样保留在产物首行；
+  // 不加 banner shebang：两个入口源文件各自自带一行，esbuild 原样保留在产物首行；
   // 再加 banner 会出双 shebang，Node 只剥第一行，第二行直接语法错误（release 冒烟 2026-10-12 实逮）
   external: ["@node-rs/jieba", "@node-rs/jieba/*"],
   logLevel: "info",

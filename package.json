@@ -16,7 +16,8 @@
     "node": ">=20"
   },
   "bin": {
-    "smart-read-mcp": "dist/index.js"
+    "smart-read-mcp": "dist/index.js",
+    "smart-read": "dist/cli.js"
   },
   "files": [
     "dist",
