@@ -252,12 +252,10 @@ describe("原型链污染面：原型属性名不是旗标", () => {
 
 /** outline 续读旗标（2026-11-14 审查返修：stderr 曾印 CLI 没有的 --outline-from-line） */
 describe("--outline-from-line 与 --doc-version", () => {
-  it("--outline-from-line 单独给 ⇒ 仍是 outline 动作", () => {
-    expect(ok(["a.md", "--outline-from-line", "50"])).toEqual({
-      action: "outline",
-      path: "a.md",
-      outlineFromLine: 50,
-    });
+  it("--outline-from-line 单独给 ⇒ 仍是 outline 动作（但缺戳被拒，见下方 P2-B 用例）", () => {
+    // 动作判定先于成对约束：游标单独出现时动作是 outline，不是 section。
+    // 成对约束随后把它按用法错误拒——两条各管一件事，这里钉的是动作判定那一半。
+    expect(rejected(["a.md", "--outline-from-line", "50"])).toContain("--outline-from-line requires --doc-version");
   });
 
   it("与 --doc-version 同给 ⇒ 两个值都带（MCP 的续读契约要求同给）", () => {
@@ -292,5 +290,31 @@ describe("--outline-from-line 与 --doc-version", () => {
     expect(rejected(["a.md", "--outline-from-line", "9", "--depth", "1"])).toContain(
       "--depth does not apply to the outline action",
     );
+  });
+
+  /**
+   * P2-B（2026-11-14 审查返修）：与 MCP 的 zod refine 等价。
+   * MCP 侧缺戳是 -32602 用法错误；CLI 直调 handler 绕过 zod 后曾落进 router 的「戳不符」
+   * 分支、被当成业务失败（退出码 1），文案还错误归因成"戳与当前版本不符"。
+   */
+  it("--outline-from-line 缺 --doc-version ⇒ 按用法错误拒（等价 MCP 的 refine）", () => {
+    const message = rejected(["a.md", "--outline-from-line", "50"]);
+    expect(message).toContain("--outline-from-line requires --doc-version");
+    expect(message).toContain("torn across file versions");
+  });
+
+  it("--outline-from-line 带 --doc-version ⇒ 通过（成对给是合法形态）", () => {
+    expect(ok(["a.md", "--outline-from-line", "50", "--doc-version", "abc123"])).toMatchObject({
+      outlineFromLine: 50,
+      docVersion: "abc123",
+    });
+  });
+
+  it("只给 --doc-version 不给游标 ⇒ 通过（首页不需要戳，多给无害）", () => {
+    expect(ok(["a.md", "--doc-version", "abc123"])).toEqual({
+      action: "outline",
+      path: "a.md",
+      docVersion: "abc123",
+    });
   });
 });

@@ -515,4 +515,24 @@ describe("审查返修：输出与管道边界", () => {
     expect(bad.code).toBe(1);
     expect(bad.stderr).toContain("doc_version does not match");
   });
+
+  /**
+   * P2-B（2026-11-14 审查返修）：缺戳是**用法错误**（MCP 侧 -32602），不是业务失败。
+   * 与上一条（错戳 ⇒ 1）的区分正是本轮修的东西：缺戳走解析层拒，错戳走 router 的业务失败。
+   */
+  it("#P2-B --outline-from-line 缺 --doc-version ⇒ 退出码 2（用法错误），不是 1", async () => {
+    const many = join(TMP, "many-entries3.md");
+    const rows = Array.from({ length: 1500 }, (_, i) => `## 节 ${i + 1}\n\n正文 ${i + 1}\n`);
+    writeFileSync(many, `# 顶\n\n${rows.join("\n")}`, "utf8");
+    const first = await runCliProcess([many]);
+    const cursor = /--outline-from-line (\d+)/.exec(first.stderr)?.[1];
+    expect(cursor).toBeDefined();
+
+    const r = await runCliProcess([many, "--outline-from-line", cursor!]);
+    expect(r.code).toBe(2);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toContain("--outline-from-line requires --doc-version");
+    // 不得把缺戳误报成"戳与当前版本不符"——那是错戳的归因，不是缺戳的
+    expect(r.stderr).not.toContain("doc_version does not match");
+  });
 });

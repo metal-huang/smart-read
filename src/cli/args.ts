@@ -269,12 +269,36 @@ function strayFlag(action: Action, flags: RawFlags): FlagKey | undefined {
   return (Object.keys(flags) as FlagKey[]).find((key) => key !== "output" && !allowed.includes(key));
 }
 
+/**
+ * outline 续读的成对约束（2026-11-14 审查返修 P2-B）：与 MCP 的 zod refine 等价。
+ *
+ * MCP 的 outline schema 对 `outline_from_line` 挂了 refine——续读必须同时给 `doc_version`，
+ * 缺了走 -32602（用法错误）。CLI 直调 handler 绕过 zod，于是同样的输入会落进 router 的
+ * 「戳不符」分支，被当成**业务失败**（退出码 1），文案还说"戳与当前版本不符"——
+ * 但调用方根本没给戳，那句话是错的归因。
+ *
+ * 判据只有一条：给了游标就必须给戳。不复制路由逻辑，只补 zod 那一层的等价校验。
+ */
+function checkOutlineContinuation(
+  values: Partial<Record<FlagKey, number>>,
+  docVersion: string | undefined,
+): ParseResult | undefined {
+  if (values.outlineFromLine === undefined || docVersion !== undefined) return undefined;
+  return {
+    ok: false,
+    message:
+      "--outline-from-line requires --doc-version: an outline continuation must carry the stamp from the previous window (copy it verbatim), or the two windows could be torn across file versions",
+  };
+}
+
 function buildOutline(
   path: string,
   values: Partial<Record<FlagKey, number>>,
   docVersion: string | undefined,
   outputPath: string | undefined,
 ): ParseResult {
+  const invalid = checkOutlineContinuation(values, docVersion);
+  if (invalid !== undefined) return invalid;
   const options: CliOptions = { action: "outline", path };
   if (values.outlineFromLine !== undefined) options.outlineFromLine = values.outlineFromLine;
   if (docVersion !== undefined) options.docVersion = docVersion;

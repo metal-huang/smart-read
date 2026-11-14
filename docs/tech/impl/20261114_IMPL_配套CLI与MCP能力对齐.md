@@ -330,6 +330,52 @@ exit 0
 
 **处置**：三个动作统一只查元数据字段名，不查内容字符；新增一条用例实跑正文含 `{"name": "demo", "children": [1, 2]}` 的文档，断言原样输出。同时把这个定界回写 DESIGN §8.1（AGENTS §4.1-6：改判须回改原小节）。
 
+### 7.9 独立审查第三轮
+
+复核确认 P1-1、P1-2、P2-3 已闭合。另发现 4 条，一条本轮修、三条记档。
+
+**P2-B（本轮修）：`--outline-from-line` 缺 `--doc-version` 的退出码错了**
+
+MCP 的 outline schema 对 `outline_from_line` 挂了 refine——续读必须同给 `doc_version`，缺了走 **-32602 用法错误**。CLI 直调 handler 绕过 zod，同样的输入落进 router 的「戳不符」分支，被当成**业务失败**：
+
+```
+$ node dist/cli.js many-1500.md --outline-from-line 5435
+exit 1   ← 应为 2
+stderr: The outline continuation cursor is invalid because doc_version does not match the
+        current version ...        ← 归因也是错的：调用方根本没给戳
+```
+
+按 DESIGN §4「参数不合法 ⇒ 2」，这里应为 2。**修法**：在参数解析层加一条与 zod refine 等价的校验（`checkOutlineContinuation`），缺戳即按用法错误拒。不改 MCP 侧行为，不复制路由逻辑——只补 zod 那一层被绕过的东西。
+
+修复后：
+
+```
+$ node dist/cli.js many-1500.md --outline-from-line 5435
+exit 2
+stderr: --outline-from-line requires --doc-version: an outline continuation must carry the
+        stamp from the previous window (copy it verbatim), or the two windows could be torn
+        across file versions
+
+$ node dist/cli.js many-1500.md --outline-from-line 5435 --doc-version "083f046a927b"
+exit 0   （带戳正常）
+```
+
+与「错戳 ⇒ 1」的区分保留：缺戳是用法错误（解析层拒），错戳是业务失败（router 的戳比对）。集成测试两条并存，钉住这个分界。
+
+**P2-A（记档，不改代码）：notice 白名单的 `"truncated"` 太宽**
+
+`NOTICE_MARKERS` 里的 `truncated` 会命中「标题元数据被截短」这类**纯说明性** notice（`Section title metadata was truncated with a visible suffix…`、`At least one outline title was truncated to 2000 code points…`）。它们不影响交付内容，转发只是给 stderr 添噪音。
+
+现状可接受：噪音不改变退出码、不污染 stdout。**后续要收窄**——把 `truncated` 换成更具体的短语（如 `content truncated`、`outline truncated`、`children list truncated`），或改成「排除 `metadata was truncated` / `title was truncated`」的黑名单。这条与 §7.3 的白名单设计同源：选择性转发的前提是关键词足够具体。
+
+**P3-C（记档，不改代码）：`-o=` 空值的文案带空路径**
+
+`smart-read x.md -o=` 会走 `writeFile("")`，失败后 stderr 印 `cannot write : ENOENT…`（冒号后为空）。行为正确（退出码 2、不写任何东西），只是文案里那个空路径不好看。属文案瑕疵，不影响判据。
+
+**P3-D（记档，不改代码）：相对路径退回 cwd 的锚定 notice 未转发**
+
+裁定 29 要求「客户端不支持 roots 时，相对路径按服务端 cwd 解析，并在 notices 声明解析结果」。CLI 没有 roots 上下文（`cwdAnchor` 不追加这条 notice），且白名单也不含 `Relative path resolved against the server working directory`。CLI 场景下 cwd 就是用户自己的 shell 目录，这条声明的信息量远低于 MCP（服务端 cwd 用户看不见），故不转发可接受。与 P2-A 同族：都是白名单粒度问题，将来一起收窄/补充。
+
 ## 八、未验项
 
 - **独立对抗审查**（DESIGN §八 第 11 条）：按 AGENTS.md §3 文档流转，CR 须由实现者之外的独立会话执行。本棒只做了机械预审返修，正式 CR 未做。
