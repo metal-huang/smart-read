@@ -104,7 +104,7 @@ DESIGN §八 共 11 条，逐条落点：
 | 8 | 三条全等断言 | 「验收 8」组，`toBe` 非近似 |
 | 9 | 省 token 实测 | `cli-bytes.test.ts`（可执行断言）+ 本文 §四 |
 | 10 | 三档检查全绿 | 见 §五 |
-| 11 | 独立对抗审查 | 本棒未做，留给审查会话 |
+| 11 | 独立对抗审查 | 已完成两轮，收口见 §九 |
 
 ### 3.1 验收 7 与验收 8 的字面冲突及处置
 
@@ -378,8 +378,60 @@ exit 0   （带戳正常）
 
 ## 八、未验项
 
-- **独立对抗审查**（DESIGN §八 第 11 条）：按 AGENTS.md §3 文档流转，CR 须由实现者之外的独立会话执行。本棒只做了机械预审返修，正式 CR 未做。
-- **Windows 之外的三平台**：本机只验了 Windows（Node v24.19.0）。路径分隔符与 `-o` 写盘在 POSIX 上的行为按代码推断应一致（`displayPath` 只在 win32 转正斜杠），但未实测。
+- **独立对抗审查**（DESIGN §八 第 11 条）：**已闭合**。两轮独立审查均已完成，结论与闭合证据见 §九。此项原记「正式 CR 未做」，已随 `fa1d886` / `c487179` 收口。
+- **Windows 之外的三平台**：本机只验了 Windows（Node v24.19.0）。路径分隔符与 `-o` 写盘在 POSIX 上的行为按代码推断应一致（`displayPath` 只在 win32 转正斜杠），但**未实测**——本条如实保留。
 - **超大文档下的 `-o` 行为**：样本最大 34 行（另有一份 1500 节 / 6002 行的临时文档用于触发 outline 截断）。单节超 `sectionByteBudget` 的截断路径有测试覆盖，但 2 MiB 上限附近的端到端未跑。
 - **jieba 已安装环境下的延迟加载收益**：本机装了 `@node-rs/jieba`，无法用"回退警告消失"观察 section 是否跳过加载。测试改为钉 `Runtime` 默认分词器是 ICU（`rt.tagTokenizer.name === "icu"`）这一前提，未做真实耗时对照。
 - **CLI 遥测写盘的既有行为未纳入自动化测试**：P1-1 只改文档措辞，行为不变。`tests/unit/telemetry.test.ts` 覆盖的是 MCP 侧 sink，CLI 侧没有单独的写盘用例——它与 MCP 共用同一个 `Runtime` 构造，判据同源。
+
+## 九、审查收口（2026-11-14）
+
+### 9.1 两轮审查结论
+
+**第一轮：机械预审 + 独立审查（对 `6c65e21`）。**
+
+- 机械预审报 13 条（P1-1 输出全等、P2-2 旗标当值、P2-3 原型链、P2-4 notices 全丢、P2-5 EPIPE、P2-6 `-o` 自覆盖、P2-7 诊断直写流与分词器急加载、P3-8 lock 文件 bin、P3-9 esbuild 头注、P3-10 release 自检、P3-11 `total_hits` 形态、P3-12 嵌套三元、P3-13 续读指引不可执行）。
+- 独立审查结论是**有条件放行**，另报 2 条 P1（P1-1 遥测措辞与事实相反、P1-2 三类 notice 未落 stderr）与 P2-3（验收断言依赖 fixture 属性）。
+- 全部修进 `fa1d886`（amend 并入原 `c3538c1`），细节见 §七。同批另修 EPIPE、`-o` 自覆盖、原型链、旗标当值、`total_hits` 形态、release 自检，并新增 `--outline-from-line` 与 `--doc-version` 两个旗标。
+
+**第二轮：独立审查复核（对 `fa1d886`）。**
+
+- **结论：放行。** P1-1、P1-2、P2-3 三条均判闭合。
+- 新发现 4 条，处置见 9.2 与 9.3。
+
+### 9.2 P1 两条的闭合证据
+
+**P1-1（遥测措辞与事实对齐）——闭合。**
+
+错的是文档说"CLI 不落盘"，不是代码行为。AGENTS §2.2 与 DESIGN §六-3 两处措辞已改成「`-o` 之外 CLI 不新增落盘；遥测开启时沿用本条既有的本地遥测例外」，并附实测证据（§7.8 那条 `~/.smartread/metrics/20261114.jsonl`）。全文复检 `grep -rn "不落任何盘"` 只剩两处引用"原文曾这么写"的订正说明，无残留现行口径。
+
+**P1-2（三类 notice 落 stderr）——闭合。**
+
+三类「退出码 0 但交付与请求不符」的场景，各自有集成测试钉住 stderr 内容：`start_from_line` 落进子节、坐标漂移报新范围、`content_offset` 已到节末。同时有反向用例钉住"成功且无异常时 stderr 为空"（`cli-actions.test.ts` 审查返修组 #4 三条）。`main.ts:79` 的 `NOTICE_MARKERS` 白名单是这批的落地形态。
+
+**P2-3（验收断言改为只查字段名）——闭合。**
+
+`cli-actions.test.ts:186` 的「验收 7」组三个动作统一只查元数据字段名，不再查 `{` `}` `"`；并新增一条用例实跑正文带 `{"name": "demo", "children": [1, 2]}` 的合法 Markdown，断言原样输出。定界已回写 DESIGN §8.1（`b2bdd45` 之后的那次审查返修）。
+
+### 9.3 P2-B 修复与三条记档
+
+**P2-B（`c487179` 修）：续读缺戳的退出码。**
+
+`--outline-from-line` 缺 `--doc-version` 原被 router 的戳比对分支接住，报业务失败退出 1；而 MCP 侧 zod refine 对这种输入是 -32602 用法错误。CLI 直调 handler 绕过 zod，故在参数解析层补 `checkOutlineContinuation`（`src/cli/args.ts:282`）等价校验：**缺戳按用法错误退出 2，错戳仍走 router 退出 1**。两条集成测试并存钉住这个分界。修法只补被绕过的那层校验，不改 MCP 侧行为，不复制路由逻辑。
+
+**三条记档待后续（本轮不改代码）：**
+
+| # | 问题 | 为何可暂不动 |
+| :--- | :--- | :--- |
+| P2-A | `NOTICE_MARKERS` 的 `truncated` 过宽，会命中「标题元数据被截短」这类纯说明性 notice | 只给 stderr 添噪音，不改退出码、不污染 stdout。后续换成更具体短语（`content truncated` 等）或加黑名单 |
+| P3-C | `-o=` 空值失败后 stderr 印 `cannot write : ENOENT`，冒号后为空 | 行为正确（退出码 2、不写任何东西），纯文案瑕疵 |
+| P3-D | 相对路径退回 cwd 的锚定 notice 未转发（白名单不含） | CLI 的 cwd 就是用户自己的 shell 目录，这条声明的信息量远低于 MCP，不转发可接受 |
+
+P2-A 与 P3-D 同族：都是白名单粒度问题，将来一起收窄/补充。
+
+### 9.4 收口时的现场核验
+
+- `git log --oneline 3e9f129..c487179`：`3e9f129` 设计 → `b2bdd45` 输出契约细化 → `6c65e21` 实现 → `fa1d886` 两轮审查返修 → `c487179` P2-B。
+- CLI 测试套件（`tests/unit/cliArgs.test.ts`、`tests/unit/cliInternals.test.ts`、`tests/integration/cli-actions.test.ts`、`tests/integration/cli-bytes.test.ts`）全绿。
+- `npm run check:fast` 全绿。
+- 测试总数不写进文档（易腐值零抄写），现查跑 `npx vitest run`。

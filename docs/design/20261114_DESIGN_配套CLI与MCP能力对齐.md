@@ -1,6 +1,8 @@
 # DESIGN：配套 CLI（与 MCP 能力对齐）
 
-> 日期：2026-11-14 · 状态：**方向已拍板，设计待用户确认**
+**交付状态：已完结（2026-11-14 定稿）**。本方案覆盖的配套 CLI——outline / section / search 三个动作、`-o` 写文件、三档退出码、只剥 JSON 外皮的输出契约——已全部落地交付，并走完两轮独立审查与收口。查证：`git log --oneline 3e9f129..c487179`（设计 → 输出契约细化 → 实现 → 两轮修复）；CLI 测试套件 `npx vitest run tests/unit/cliArgs.test.ts tests/unit/cliInternals.test.ts tests/integration/cli-actions.test.ts tests/integration/cli-bytes.test.ts`；`npm run check:fast`。落地与审查记录见 IMPL「七、独立审查返修」与「九、审查收口」。本文下方成文时刻的自述以本状态行为准。
+
+> 日期：2026-11-14 · 状态：**已实现并审查收口（2026-11-14）**
 > 范围：新增子命令式 CLI。只覆盖 MCP 现有三个动作（outline / section / search）与输出到文件。不改 MCP 服务端行为、工具集与 wire 契约。
 > 实现记录：[IMPL 配套 CLI 与 MCP 能力对齐](../tech/impl/20261114_IMPL_配套CLI与MCP能力对齐.md)（文件清单、退出码映射、踩坑、省 token 实测）
 
