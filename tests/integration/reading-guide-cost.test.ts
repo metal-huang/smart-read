@@ -4,6 +4,9 @@
  *
  * 断言方式按 DESIGN §5 的验收口径：期望值由公式现算（N×D/(D+N×E) 向下取整、下界 1），
  * 不硬编码魔法数——常量改了公式自动跟上，硬编码会让测试与实现一起漂。
+ *
+ * 2026-11-14 起无标题（paragraphs）档并入同一套 k* 分档，单位仍是 chunk
+ * （DESIGN 20261114_无标题文档引导并入k分档）：k* < 8 建议整读，k* >= 8 才建议先 search 再读块。
  */
 import { beforeAll, afterAll, describe, expect, it } from "vitest";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -21,8 +24,15 @@ const TMP = fileURLToPath(new URL("../.tmp/reading-guide/", import.meta.url));
 const LARGE_DOC = join(TMP, "large.md");
 /** 4 节、总字节数远小于一次调用的固定开销：必然落小文档档 */
 const SMALL_DOC = join(TMP, "small.md");
-/** 无标题散文：降级档，判据单位是 chunk */
+/** 无标题小散文：N=4 / D≈9.7KB ⇒ k*=2，2026-11-14 起走「太小、整读」档，判据单位是 chunk */
 const PROSE_DOC = join(TMP, "prose.md");
+/** 无标题大文档：30 个各约 1.6KB 的段落各自独占一组，N=30 / D≈48KB ⇒ k*≈13，越过 8，走 search 定位档 */
+const PROSE_LARGE_DOC = join(TMP, "prose-large.md");
+/**
+ * 无标题 + 目录必分页：1150 个各约 1.6KB 的段落，每段独占一个段落组。
+ * 目录条目 ≈ 38KB，越过首窗 40KB 字节闸 ⇒ pagingNote 非空；文件总字节须留在 2MB 默认上限内。
+ */
+const PROSE_PAGED_DOC = join(TMP, "prose-paged.md");
 /** 4100 节：两窗都越过 2000 行的目录次闸，用来验续读窗只留续读提示 */
 const PAGED_DOC = join(TMP, "paged.md");
 /** 单个极小段落组：k* 落到下界 1，验 chunk 档单数 */
@@ -38,6 +48,11 @@ function writeDocs(): void {
   mkdirSync(TMP, { recursive: true });
   const body = (i: number) =>
     Array.from({ length: 10 }, (_, k) => `第 ${i}-${k} 行正文，用于撑起单节字节数`).join("\n");
+  /**
+   * 一个段落组 ≈ 1.6KB：块自身 ≥ degradedChunkByteBudget 的一半 ⇒ 每段独占一组（组预算 3000B），
+   * 于是 chunk 数 = 段落数，才可能把目录条目堆到越过 40KB 首窗字节闸。
+   */
+  const proseChunk = (i: number) => `第 ${i} 段：${"散文内容".repeat(133)}`;
   writeFileSync(LARGE_DOC, Array.from({ length: 100 }, (_, i) => `## 节 ${i}\n\n${body(i)}\n`).join("\n"), "utf8");
   writeFileSync(SMALL_DOC, Array.from({ length: 4 }, (_, i) => `## 小 ${i}\n\n短。\n`).join("\n"), "utf8");
   writeFileSync(
@@ -45,6 +60,10 @@ function writeDocs(): void {
     Array.from({ length: 60 }, (_, i) => `第 ${i} 段散文内容，没有标题。${"填充".repeat(20)}`).join("\n\n"),
     "utf8",
   );
+  // 30 组 / D≈48KB ⇒ k* ≈ 13，越过 8，走「先 search 定位」档
+  writeFileSync(PROSE_LARGE_DOC, Array.from({ length: 30 }, (_, i) => proseChunk(i)).join("\n\n"), "utf8");
+  // 1150 组、每组独占 ⇒ 目录 ≈ 38KB，越过首窗 40KB 字节闸 ⇒ pagingNote 非空（实测见 IMPL）
+  writeFileSync(PROSE_PAGED_DOC, Array.from({ length: 1150 }, (_, i) => proseChunk(i)).join("\n\n"), "utf8");
   writeFileSync(PAGED_DOC, Array.from({ length: 4100 }, (_, i) => `## P${i}\n\nx\n`).join("\n"), "utf8");
   writeFileSync(TINY_PROSE_DOC, "只有一个短段落。", "utf8");
   writeFileSync(EMPTY_DOC, "", "utf8");
@@ -84,6 +103,18 @@ function expectedBreakEven(payload: GuidePayload): number {
   if (n <= 0 || d <= 0) return 1;
   return Math.max(1, Math.floor((n * d) / (d + n * CONFIG.sectionEnvelopeBytes)));
 }
+
+/** 成本句独立复写一份：单位 section / chunk，单复数随 k 走。用于「有大纲档逐字不变」的金钉 */
+function costSentence(k: number, unit: "section" | "chunk"): string {
+  const kb = Math.round((CONFIG.sectionEnvelopeBytes / 1024) * 10) / 10;
+  return `Each call here adds about ${kb} KB of metadata before content, so reading more than about ${k} ${unit}${k === 1 ? "" : "s"} of this file costs more than reading it whole.`;
+}
+
+/** 有大纲文档两档的期望文案（2026-11-14 前逐字，金钉：本轮不得改动） */
+const FULL_TIER_TARGETED =
+  "Targeted reading only. To locate content, call smart_read_search first, then copy a chosen outline row (heading or start line) into smart_read_section. For a full read or a general gist, use the built-in file reader instead.";
+const FULL_TIER_SMALL =
+  "Too small to page through: prefer the built-in file reader, and use this tool only for a specific section you already know by name.";
 
 beforeAll(writeDocs);
 afterAll(() => rmSync(TMP, { recursive: true, force: true }));
@@ -187,5 +218,78 @@ describe("reading_guide 成本判据（裁定 34）", () => {
 
     expect(guide).not.toContain("about");
     expect(guide).toContain("outline entries remain");
+  });
+});
+
+/**
+ * 无标题（paragraphs）档并入 k* 分档（2026-11-14 用户拍板改法 A，DESIGN 20261114_无标题文档引导并入k分档）。
+ * 契约：两档都必须先说清「目录条目是段落组、不是章节」；成本句单位恒为 chunk；
+ * k* < 8 建议整读并把 section 定位成「只读已知那一块」，k* >= 8 才建议先 search 再读匹配块。
+ */
+describe("无标题档并入 k* 分档（2026-11-14）", () => {
+  it("k* < 8：改为建议整读，section 只读已知那一块", async () => {
+    const client = await setup();
+    const opened = await call(client, "smart_read_outline", { path: PROSE_DOC });
+    const payload = opened.payload as GuidePayload;
+    const k = expectedBreakEven(payload);
+    const guide = payload.reading_guide;
+
+    expect(opened.structure_level).toBe("paragraphs");
+    expect(k).toBeLessThan(CONFIG.outlineSmallDocThreshold);
+    // 与有大纲的小文档档同源：整读优先
+    expect(guide).toContain("Too small to page through: prefer the built-in file reader");
+    // smart_read_section 只定位到「已知的那一块」，不再引导先 search
+    expect(guide).toContain("use smart_read_section only for a specific chunk you already know");
+    expect(guide).not.toContain("smart_read_search");
+    // 事实陈述仍在：目录条目是段落组，不是章节
+    expect(guide).toContain("No heading structure; content is grouped into paragraph chunks");
+    // 成本句单位仍是 chunk
+    expect(guide).toContain(costSentence(k, "chunk"));
+    expect(guide).not.toContain("sections of this file");
+  });
+
+  it("k* >= 8：先 search 定位再读匹配块，成本句单位是 chunk", async () => {
+    const client = await setup();
+    const opened = await call(client, "smart_read_outline", { path: PROSE_LARGE_DOC });
+    const payload = opened.payload as GuidePayload;
+    const k = expectedBreakEven(payload);
+    const guide = payload.reading_guide;
+
+    expect(opened.structure_level).toBe("paragraphs");
+    expect(k).toBeGreaterThanOrEqual(CONFIG.outlineSmallDocThreshold);
+    expect(guide).toContain("Locate with smart_read_search, then read the matching chunk with smart_read_section");
+    expect(guide).toContain(costSentence(k, "chunk"));
+    expect(guide).not.toContain("Too small to page through");
+    // 两档都必须保留段落组事实陈述
+    expect(guide).toContain("No heading structure; content is grouped into paragraph chunks");
+    expect(guide).not.toContain("sections of this file");
+  });
+
+  it("目录已分页时不出现「别翻页」类措辞，且保留段落组说明", async () => {
+    const client = await setup();
+    const opened = await call(client, "smart_read_outline", { path: PROSE_PAGED_DOC });
+    const payload = opened.payload as GuidePayload;
+    const guide = payload.reading_guide;
+
+    expect(opened.structure_level).toBe("paragraphs");
+    expect(payload.structure.truncated).toBe(true);
+    expect(guide).not.toContain("Too small to page through");
+    expect(guide).not.toContain("don't page");
+    expect(guide).toContain("No heading structure; content is grouped into paragraph chunks");
+    expect(guide).toContain("outline entries remain");
+  });
+
+  it("有大纲文档两档文案逐字未变（含成本句与空格）", async () => {
+    const client = await setup();
+
+    const large = (await call(client, "smart_read_outline", { path: LARGE_DOC })).payload as GuidePayload;
+    const kLarge = expectedBreakEven(large);
+    expect(kLarge).toBeGreaterThanOrEqual(CONFIG.outlineSmallDocThreshold);
+    expect(large.reading_guide).toBe(`${FULL_TIER_TARGETED} ${costSentence(kLarge, "section")}`);
+
+    const small = (await call(client, "smart_read_outline", { path: SMALL_DOC })).payload as GuidePayload;
+    const kSmall = expectedBreakEven(small);
+    expect(kSmall).toBeLessThan(CONFIG.outlineSmallDocThreshold);
+    expect(small.reading_guide).toBe(`${FULL_TIER_SMALL} ${costSentence(kSmall, "section")}`);
   });
 });

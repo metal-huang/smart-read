@@ -539,8 +539,20 @@ function readingGuide(p: ParsedDoc, isFirstWindow: boolean, pagingNote: string, 
   if (p.structureLevel === "none")
     return `No sections were extracted from this file; reading it directly is the only option.${pagingNote}`;
   const k = breakEvenSections(p);
+  // 无标题档（2026-11-14 并入 k* 分档，DESIGN 20261114_无标题文档引导并入k分档）：与有大纲文档同一套
+  // 判断，只是单位换成 chunk。两档都必须先说清「目录条目是段落组、不是章节」——调用方靠这句才知道
+  // 目录里那些 `(Paragraph group n)` 行没有章节语义。
   if (p.structureLevel === "paragraphs") {
-    return `No heading structure; content is grouped into paragraph chunks. Locate with smart_read_search, then read the matching chunk with smart_read_section. ${costSentence(k, "chunk")}${pagingNote}`;
+    const fact = "No heading structure; content is grouped into paragraph chunks.";
+    if (k >= CONFIG.outlineSmallDocThreshold) {
+      return `${fact} Locate with smart_read_search, then read the matching chunk with smart_read_section. ${costSentence(k, "chunk")}${pagingNote}`;
+    }
+    // 与有大纲的小文档档同源：整读优先，section 退成「只读你已经知道的那一块」。目录已分页时同样不能说
+    // 「别翻页」——那与紧接着的续读游标自相矛盾（该组合在默认 2MB 上限下不可达，保留为对称分支）
+    const lead = pagingNote
+      ? "Chunks here are individually small. For bulk reading use the built-in file reader; use smart_read_section only for a specific chunk you already know by line."
+      : "Too small to page through: prefer the built-in file reader; use smart_read_section only for a specific chunk you already know by line.";
+    return `${fact} ${lead} ${costSentence(k, "chunk")}${pagingNote}`;
   }
   if (k >= CONFIG.outlineSmallDocThreshold) {
     return `Targeted reading only. To locate content, call smart_read_search first, then copy a chosen outline row (heading or start line) into smart_read_section. For a full read or a general gist, use the built-in file reader instead. ${costSentence(k, "section")}${pagingNote}`;
