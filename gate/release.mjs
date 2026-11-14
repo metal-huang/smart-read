@@ -46,17 +46,28 @@ if (!Array.isArray(packed.files)) die("npm pack --json 未返回 files 清单—
   const entry = packed.files.find((f) => f.path === "dist/index.js" || f.path.endsWith("/dist/index.js"));
   if (!entry) die("tarball 缺 dist/index.js——发布物不完整");
   if (entry.size < 500_000) die(`dist/index.js 仅 ${entry.size} 字节——疑似退回 tsc 多文件构建（bundle 应 >500KB）`);
+  // 第二个 bin 入口（2026-11-14 配套 CLI）：package.json 的 bin.smart-read 指向它，
+  // 缺了就等于装完包没有 smart-read 命令——与 dist/index.js 同等是发布事故
+  const cli = packed.files.find((f) => f.path === "dist/cli.js" || f.path.endsWith("/dist/cli.js"));
+  if (!cli) die("tarball 缺 dist/cli.js——bin.smart-read 指向的 CLI 入口不在发布物里");
+  if (cli.size < 100_000) die(`dist/cli.js 仅 ${cli.size} 字节——疑似空产物或构建入口漏配`);
   if (have.some((p) => p === "dist/server.js" || p.endsWith("/dist/server.js")))
     die("tarball 出现 dist/server.js——单文件 bundle 时代不应有旧 tsc 残留混入");
   const nested = have.filter((p) => p.includes("node_modules/"));
   if (nested.length)
     die(`tarball 出现 node_modules 嵌套 ${nested.length} 处（首例 ${nested[0]}）——bundle 时代依赖应打进产物`);
-  console.error(`  结构自查：${have.length} 个文件，bundle 入口 ${(entry.size / 1048576).toFixed(2)} MB，无嵌套依赖`);
-  // 产物内容自查（prepack 刚重建，本地 dist 即 tarball 内容）：shebang、工具描述内联、jieba external 保留
+  console.error(
+    `  结构自查：${have.length} 个文件，bundle 入口 ${(entry.size / 1048576).toFixed(2)} MB，CLI 入口 ${(cli.size / 1048576).toFixed(2)} MB，无嵌套依赖`,
+  );
+  // 产物内容自查（prepack 刚重建，本地 dist 即 tarball 内容）：两个 shebang、工具描述内联、jieba external 保留
   const js = readFileSync(path.join(ROOT, "dist", "index.js"), "utf8");
   if (!js.startsWith("#!")) die("dist/index.js 缺 shebang——bin 直跑会挂");
   if (!js.includes("smart_read_outline")) die("工具描述未内联进 bundle（产物里找不到 smart_read_outline）");
   if (!js.includes("@node-rs/jieba")) die("jieba external 丢失——可选分词器被内联会破坏用户侧运行时探测");
+  const cliJs = readFileSync(path.join(ROOT, "dist", "cli.js"), "utf8");
+  if (!cliJs.startsWith("#!")) die("dist/cli.js 缺 shebang——smart-read 直跑会挂");
+  if (!cliJs.includes("smart_read_outline") && !cliJs.includes("usage: smart-read"))
+    die("dist/cli.js 内容可疑——既没有用法串也没有业务模块痕迹");
 }
 
 // ---- 2/3 install -g ----

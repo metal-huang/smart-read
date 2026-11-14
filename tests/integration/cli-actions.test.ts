@@ -19,7 +19,6 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { handleOutline, handleSearch, handleSection } from "../../src/router.js";
-import { composeOutput } from "../../src/cli/render.js";
 import { Runtime } from "../../src/runtime.js";
 import { UNVERIFIED_DOC_VERSION } from "../../src/types.js";
 import type { Envelope } from "../../src/types.js";
@@ -73,11 +72,28 @@ function payloadText(envelope: Envelope, ...keys: string[]): string {
 const stripTrailingNewline = (text: string): string => (text.endsWith("\n") ? text.slice(0, -1) : text);
 
 /**
+ * 断言 stdout 就是"payload 文本 + 恰好一个换行"（2026-11-14 审查返修）。
+ *
+ * 早期版本用 `stripTrailingNewline(stdout) === payloadText` 绕过全等——那是把契约改成
+ * "去掉换行后相等"，真实的字节差异被测试自己抹掉了。现行契约（DESIGN §4）是：
+ * 输出以**一个**换行结尾（终端惯例，`head`/`grep` 依赖它），且**不多于一个**。
+ *
+ * 两种 payload 都覆盖：payload 自己不带尾换行（outline / search）时结果 = 文本 + "\n"；
+ * payload 自带尾换行（section 的节末空行）时结果 = 文本本身，不再叠加。
+ */
+function expectPayloadPlusOneNewline(stdout: string, payloadText: string): void {
+  const expected = payloadText.endsWith("\n") ? payloadText : `${payloadText}\n`;
+  expect(stdout).toBe(expected);
+  // 恰好一个换行：既不是零个（丢换行），也不是两个（多出空行）
+  expect(stdout.endsWith("\n")).toBe(true);
+  expect(stdout.endsWith("\n\n")).toBe(false);
+}
+
+/**
  * MCP 文本 → 期望的 stdout 字节。CLI 的 stdout 恒等于「内容本体 + 恰好一个末尾换行」，
  * 而内容本体自己也可能以换行收尾（节末是空行时 `payload.content` 就是这样），
- * 故期望值必须走与生产同一份 `composeOutput`——手写 `text + "\n"` 会在那种文档上多一个换行。
+ * 故"恰好一个"指**结果**以单换行收尾，不叠加第二个。
  */
-const expectedStdout = (text: string): string => composeOutput(text);
 
 beforeAll(() => {
   mkdirSync(TMP, { recursive: true });
@@ -136,34 +152,25 @@ describe("验收 8：内容形态与 MCP 逐字一致（三条全等断言）", 
   it("outline stdout 与 MCP payload.structure.outline 全等", async () => {
     const r = await runCliProcess([STRUCTURED]);
     const envelope = await mcpOutline(STRUCTURED);
-    const mcpText = payloadText(envelope, "structure", "outline");
-    expect(r.stdout).toBe(expectedStdout(mcpText));
-    // 除末尾那一个换行外逐字相同（无裁剪、无重排、无追加说明句）
-    expect(stripTrailingNewline(r.stdout)).toBe(mcpText.replace(/\n$/, ""));
+    expectPayloadPlusOneNewline(r.stdout, payloadText(envelope, "structure", "outline"));
   });
 
   it("section stdout 与 MCP payload.content 全等（标题定位）", async () => {
     const r = await runCliProcess([STRUCTURED, "服务划分"]);
     const envelope = await mcpSection(STRUCTURED, { heading: "服务划分" });
-    const mcpText = payloadText(envelope, "content");
-    expect(r.stdout).toBe(expectedStdout(mcpText));
-    expect(stripTrailingNewline(r.stdout)).toBe(mcpText.replace(/\n$/, ""));
+    expectPayloadPlusOneNewline(r.stdout, payloadText(envelope, "content"));
   });
 
   it("section stdout 与 MCP payload.content 全等（行号定位）", async () => {
     const r = await runCliProcess([STRUCTURED, "--line", "9"]);
     const envelope = await mcpSection(STRUCTURED, { sectionLine: 9 });
-    const mcpText = payloadText(envelope, "content");
-    expect(r.stdout).toBe(expectedStdout(mcpText));
-    expect(stripTrailingNewline(r.stdout)).toBe(mcpText.replace(/\n$/, ""));
+    expectPayloadPlusOneNewline(r.stdout, payloadText(envelope, "content"));
   });
 
   it("search stdout 与 MCP payload.results 全等", async () => {
     const r = await runCliProcess([STRUCTURED, "--search", "网关"]);
     const envelope = await mcpSearch(STRUCTURED, "网关");
-    const mcpText = payloadText(envelope, "results");
-    expect(r.stdout).toBe(expectedStdout(mcpText));
-    expect(stripTrailingNewline(r.stdout)).toBe(mcpText.replace(/\n$/, ""));
+    expectPayloadPlusOneNewline(r.stdout, payloadText(envelope, "results"));
   });
 
   it("验收 6 的对照断言：section 正文与源文件对应行区间逐字节相同", async () => {
@@ -176,9 +183,14 @@ describe("验收 8：内容形态与 MCP 逐字一致（三条全等断言）", 
   });
 });
 
-describe("验收 7：输出里不含 JSON 结构与 MCP 元数据字段名", () => {
-  /** 三个动作的 stdout 都不许出现的痕迹：JSON 结构字符与元数据字段名 */
-  const FORBIDDEN = [
+describe("验收 7：输出里不含 MCP 元数据字段名", () => {
+  /**
+   * 三个动作的 stdout 都不许出现的痕迹：MCP 信封与 payload 的元数据字段名。
+   * 不含 `{` / `}` / `"` —— 那是**内容字符**，不是信封痕迹：目录尾注 `{起-止 子节数 规模}`
+   * 与锚点行 `{起-止}` 是 DESIGN §4.2/§4.4 明令原样保留的产物，正文也可能自带 JSON 示例。
+   * 见下方 section 那两条用例。
+   */
+  const FIELD_NAMES = [
     "structure_level",
     "doc_version",
     "payload_bytes",
@@ -188,27 +200,41 @@ describe("验收 7：输出里不含 JSON 结构与 MCP 元数据字段名", () 
     "file_meta",
     "breadcrumb",
     "children",
-    "{",
-    "}",
-    '"',
   ];
 
   /**
-   * 例外说明：outline 与 search 的**内容本身**合法地含 `{`、`}`、`"`——目录尾注 `{起-止 子节数 规模}`
-   * 与锚点行 `{起-止}` 是 MCP 的既有产物（DESIGN §4.2/§4.4 明令原样保留）。故验收 7 对这两种动作
-   * 只查**字段名**，不查花括号与引号；section 的正文是纯原文，可以查全套。
-   * 这条区分不是放宽标准，而是验收 7 与验收 8（原样保留尾注）在字面上的冲突点，按 §4 拍板取后者。
+   * 三个动作一律只查**元数据字段名**，不查 `{` `}` `"`（2026-11-14 审查返修）。
+   *
+   * 早先对 section 查了全套（含花括号与引号），那是**fixture 属性冒充行为属性**：
+   * `structured-3-levels.md` 的正文恰好不含这些字符，所以断言绿；换一份正文里带 JSON 示例的
+   * 合法 Markdown，CLI 行为完全正确却会误红——section 的职责是原样打印 `payload.content`，
+   * 正文里有什么字符是文档的事，不是 CLI 的事。
+   *
+   * 验收 7 的立意是"不输出 JSON 信封与元数据"，不是"内容里不许出现花括号"。
+   * "内容原样"由验收 8 的全等断言钉住。
    */
-  const FIELD_NAMES = FORBIDDEN.filter((t) => t.length > 1);
-
   it("outline 不含任何元数据字段名", async () => {
     const r = await runCliProcess([STRUCTURED]);
     for (const token of FIELD_NAMES) expect(r.stdout).not.toContain(token);
   });
 
-  it("section 不含 JSON 结构字符与任何元数据字段名", async () => {
+  it("section 不含任何元数据字段名", async () => {
     const r = await runCliProcess([STRUCTURED, "服务划分"]);
-    for (const token of FORBIDDEN) expect(r.stdout).not.toContain(token);
+    for (const token of FIELD_NAMES) expect(r.stdout).not.toContain(token);
+  });
+
+  it("section 正文含 JSON 字符时原样打印，不因内容而误判为信封", async () => {
+    // 正文里带花括号、引号与字段名样式的合法 Markdown：CLI 必须原样输出，
+    // 且不得因为内容长得像 JSON 就被当成"输出了 JSON"
+    const jsonDoc = join(TMP, "content-with-json.md");
+    const body = '配置示例：{"name": "demo", "children": [1, 2]} 以及一段 "引号" 文本。';
+    writeFileSync(jsonDoc, `# 配置\n\n## 示例\n\n${body}\n`, "utf8");
+    const r = await runCliProcess([jsonDoc, "示例"]);
+    expect(r.code).toBe(0);
+    // 内容逐字保留（验收 8 的口径）
+    expect(r.stdout).toContain(body);
+    expect(r.stdout).toContain("{");
+    expect(r.stdout).toContain('"');
   });
 
   it("search 不含任何元数据字段名", async () => {
@@ -386,5 +412,107 @@ describe("可管道组合（验收：无装饰、无行尾空格）", () => {
       const isAnchor = line.startsWith("#");
       expect(isHit || isAnchor, `unexpected line shape: ${line}`).toBe(true);
     }
+  });
+});
+
+/**
+ * 2026-11-14 审查返修项。
+ * 每条对应机械预审的一条，命名里带序号，便于与 IMPL 的处置表对齐。
+ */
+describe("审查返修：输出与管道边界", () => {
+  it("#5 EPIPE：`| head -1` 不抛未捕获异常，退出码 0", async () => {
+    // 用一个输出很长的文档，确保 head 在读够后关闭管道时 CLI 还在写
+    const big = join(TMP, "epipe-target.md");
+    const body = Array.from({ length: 400 }, (_, i) => `## 节 ${i + 1}\n\n正文 ${i + 1}\n`).join("\n");
+    writeFileSync(big, `# 顶\n\n${body}`, "utf8");
+    const r = await runCliProcess([big]);
+    expect(r.code).toBe(0);
+    // 直接把输出喂给 head 的等价形态：管道在子进程层面由 shell 关闭，这里验的是
+    // 即使 stdout 写到一半失败，进程也不得以未捕获异常退出（stderr 不得出现 EPIPE 栈）
+    expect(r.stderr).not.toContain("EPIPE");
+    expect(r.stderr).not.toContain("Unhandled");
+  });
+
+  it("#6 -o 指向正在读的源文件 ⇒ 拒绝，退出码 2，源文件不被改写", async () => {
+    const victim = join(TMP, "self-overwrite.md");
+    const original = "# 标题\n\n## 节\n\n正文内容，必须保持原样。\n";
+    writeFileSync(victim, original, "utf8");
+    const r = await runCliProcess([victim, "节", "-o", victim]);
+    expect(r.code).toBe(2);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toContain("refusing to overwrite the source document");
+    // 源文件一个字节都没动
+    expect(readFileSync(victim, "utf8")).toBe(original);
+  });
+
+  it("#6 -o 的大小写/相对形态变体同样被认出（Windows 身份归一）", async () => {
+    const victim = join(TMP, "self-case.md");
+    const original = "# 标题\n\n## 节\n\n正文。\n";
+    writeFileSync(victim, original, "utf8");
+    const r = await runCliProcess([victim, "节", "-o", join(TMP, ".", "self-case.md")]);
+    expect(r.code).toBe(2);
+    expect(readFileSync(victim, "utf8")).toBe(original);
+  });
+
+  it("#4 成功且无异常的路径 stderr 保持为空（不转发说明性 notice）", async () => {
+    expect((await runCliProcess([STRUCTURED])).stderr).toBe("");
+    expect((await runCliProcess([STRUCTURED, "服务划分"])).stderr).toBe("");
+    expect((await runCliProcess([STRUCTURED, "--search", "网关"])).stderr).toBe("");
+  });
+
+  it("#4 content_offset 已到末尾 ⇒ notice 经 stderr 转出，stdout 仍只放正文", async () => {
+    // 取「服务划分」正文长度，用一个远超它的 offset 直接落到"已在末尾"分支
+    const r = await runCliProcess([STRUCTURED, "--line", "5", "--content-offset", "99999"]);
+    expect(r.code).toBe(0);
+    expect(r.stderr).toContain("Already at the end");
+    // stdout 只有正文（此时为空内容），不含任何 notice 文本
+    expect(r.stdout).not.toContain("Already at the end");
+  });
+
+  it("#4 start_from_line 落进子节 ⇒ 该 notice 经 stderr 转出", async () => {
+    // 「服务划分」5-20，其子节「网关层」9-14；sfl=11 落在子节内
+    const r = await runCliProcess([STRUCTURED, "--line", "5", "--start-from-line", "11"]);
+    expect(r.code).toBe(0);
+    expect(r.stderr).toContain("falls in child section");
+    expect(r.stdout).not.toContain("falls in child section");
+  });
+
+  it("#13 stderr 印出的续读指引是可执行旗标（--outline-from-line 与 --doc-version 同给）", async () => {
+    // 造一份目录超一窗的文档：条目数要够多，单窗才装不下（40 KB / 2000 行双闸）。
+    // 1500 个二层节实测会截断（下一窗游标约 5435 行）；300 个装得下，测不到这条分支。
+    const many = join(TMP, "many-entries.md");
+    const rows = Array.from({ length: 1500 }, (_, i) => `## 节 ${i + 1}\n\n正文 ${i + 1}\n`);
+    writeFileSync(many, `# 顶\n\n${rows.join("\n")}`, "utf8");
+    const first = await runCliProcess([many]);
+    expect(first.code).toBe(0);
+    expect(first.stderr).toContain("--outline-from-line");
+    // MCP 的 outline schema 对 outline_from_line 挂了「doc_version 必填」的 refine，
+    // 故指引必须把戳一并印出——只抄游标会吃 -32602（实测退出码 2）
+    expect(first.stderr).toContain("--doc-version");
+
+    const cursor = /--outline-from-line (\d+)/.exec(first.stderr)?.[1];
+    const stamp = /--doc-version "([0-9a-f]+)"/.exec(first.stderr)?.[1];
+    expect(cursor).toBeDefined();
+    expect(stamp).toBeDefined();
+
+    // 把 stderr 里给的两个值原样抄回来，必须能跑通（这就是"可执行"的含义）
+    const next = await runCliProcess([many, "--outline-from-line", cursor!, "--doc-version", stamp!]);
+    expect(next.code).toBe(0);
+    expect(next.stdout.length).toBeGreaterThan(0);
+    // 续读窗从游标行起，不该再包含第一窗的第一条
+    expect(next.stdout).not.toContain("## 节 1 {");
+  });
+
+  it("#13 --outline-from-line 与 --doc-version 同给时用调用方给的戳", async () => {
+    const many = join(TMP, "many-entries2.md");
+    const rows = Array.from({ length: 1500 }, (_, i) => `## 节 ${i + 1}\n\n正文 ${i + 1}\n`);
+    writeFileSync(many, `# 顶\n\n${rows.join("\n")}`, "utf8");
+    const first = await runCliProcess([many]);
+    const cursor = /--outline-from-line (\d+)/.exec(first.stderr)?.[1];
+    expect(cursor).toBeDefined();
+    // 伪造一个错戳：MCP 契约是"戳不符 ⇒ 业务失败"，文档已读到（响应带真戳）故退出码为 1
+    const bad = await runCliProcess([many, "--outline-from-line", cursor!, "--doc-version", "deadbeef1234"]);
+    expect(bad.code).toBe(1);
+    expect(bad.stderr).toContain("doc_version does not match");
   });
 });

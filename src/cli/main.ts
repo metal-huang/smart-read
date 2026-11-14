@@ -17,9 +17,17 @@
  * 打开失败），属环境错误。用这一条而不是猜错误文案，是因为文案会改、戳的有无是契约。
  *
  * 搜索的"无命中"不是 `error` 响应（MCP 侧是成功响应 + `total_hits: 0`），故单独判条数。
+ *
+ * ## 诊断全部经返回值，不直接写流（2026-11-14 审查返修）
+ *
+ * 本模块只算 `CliRun`，stdout/stderr 的写入由入口（`index.ts`）执行。
+ * 早期版本在 `createRuntime()` 里直接 `process.stderr.write`，那让 in-process 调用看不到那条诊断，
+ * 也把"IO 在入口"的约定打了个洞。
  */
 import { writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { displayPath } from "../envelope.js";
+import { identityKey } from "../pathIdentity.js";
 import { handleOutline, handleSection, handleSearch } from "../router.js";
 import { Runtime } from "../runtime.js";
 import { resolveTagTokenizer } from "../search/wordTokenizer.js";
@@ -27,7 +35,7 @@ import { UNVERIFIED_DOC_VERSION, type Envelope } from "../types.js";
 import type { CliOptions } from "./args.js";
 import { composeOutput, outlineWindowText, searchText, sectionText } from "./render.js";
 
-/** 退出码三档（DESIGN §4「退出码与 -o」）。只有 `EXIT_USAGE` 被入口引用，另两档在本文件内判定 */
+/** 退出码三档（DESIGN §4「退出码与 -o」） */
 const EXIT_OK = 0;
 const EXIT_NOT_FOUND = 1;
 export const EXIT_USAGE = 2;
@@ -56,14 +64,73 @@ function errorLine(envelope: Envelope): string {
 }
 
 /**
+ * notices 的**选择性**转发（2026-11-14 审查返修）。
+ *
+ * MCP 的 notices 里混着两类东西：
+ * ① **本次请求未被原样满足**——内容没交付或没按请求交付（截断续读、start_from_line 落进子节、
+ *    content_offset 已到末尾、标题与行号漂移、outline 只剩信封、children 清单被截短）。
+ *    这类是"你拿到的东西和你要的不一样"，在终端上必须说，否则用户以为自己拿到了全部。
+ * ② **解释呈现形态**——目录格式说明、tags 截断说明、search 方法说明、命中行省略号说明。
+ *    这类在 MCP 里是为了让 Agent 少一轮试错；终端上它们是纯噪声，转发就是破坏"stdout 只放内容"。
+ *
+ * 故按关键词白名单筛，不做无差别转发。白名单取的是"未交付/未按原样"语义，
+ * 与 §4 的三档退出码互补：退出码说成败，notice 说"成功了但不完整"。
+ */
+const NOTICE_MARKERS: readonly string[] = [
+  "truncated",
+  "were omitted",
+  "was omitted",
+  "is outside",
+  "falls in child section",
+  "does not match",
+  "Already at the end",
+  "no content remains",
+  "no content returned",
+  "beyond the final outline entry",
+  "only the envelope",
+  "content was read anyway",
+  "Precedence",
+  "takes precedence",
+];
+
+const isActionableNotice = (notice: string): boolean => NOTICE_MARKERS.some((m) => notice.includes(m));
+
+/** 取本响应里"请求未被原样满足"类的 notice */
+function actionableNotices(envelope: Envelope): string[] {
+  return (envelope.notices ?? []).filter(isActionableNotice).map((n) => diag(n));
+}
+
+/**
+ * `-o` 的目标不得是正在读的源文件（2026-11-14 审查返修）。
+ * `smart-read doc.md "Section" -o doc.md` 否则会把源 Markdown 静默替换成该节文本——数据丢失。
+ * 比对走 `identityKey`（拆符号链接 + Windows 大小写/斜杠归一），
+ * 因为 `-o ./Doc.MD` 与 `-o doc.md` 在 NTFS 上是同一个文件。
+ */
+function outputCollidesWithInput(inputPath: string, outputPath: string): boolean {
+  return identityKey(resolve(inputPath)) === identityKey(resolve(outputPath));
+}
+
+/**
  * 输出落地：`-o` 给了就写文件（stdout 保持安静），否则进 stdout。
  * 写失败按环境错误处理（DESIGN §4：`-o` 写入失败走退出码 2），原因原样进 stderr。
  */
 async function emit(
   text: string,
+  inputPath: string,
   outputPath: string | undefined,
 ): Promise<{ stdout: string; stderr: string[]; code: number }> {
   if (outputPath === undefined) return { stdout: text, stderr: [], code: EXIT_OK };
+  if (outputCollidesWithInput(inputPath, outputPath)) {
+    return {
+      stdout: "",
+      stderr: [
+        diag(
+          `refusing to overwrite the source document: -o ${displayPath(outputPath)} is the file being read. Write to a different path`,
+        ),
+      ],
+      code: EXIT_USAGE,
+    };
+  }
   try {
     await writeFile(outputPath, text, "utf8");
   } catch (error) {
@@ -77,9 +144,19 @@ async function emit(
   return { stdout: "", stderr: [], code: EXIT_OK };
 }
 
-/** outline：打印目录行；截断时把续读游标报给 stderr（它不进 stdout——那是元数据） */
-async function runOutline(options: { path: string; outputPath?: string }, rt: Runtime): Promise<CliRun> {
-  const envelope = await handleOutline({ path: options.path }, rt);
+/** outline：打印目录行；续读游标与未满足类 notice 走 stderr（它们不进 stdout——那是元数据） */
+async function runOutline(
+  options: { path: string; outlineFromLine?: number; docVersion?: string; outputPath?: string },
+  rt: Runtime,
+): Promise<CliRun> {
+  const envelope = await handleOutline(
+    {
+      path: options.path,
+      ...(options.outlineFromLine === undefined ? {} : { outline_from_line: options.outlineFromLine }),
+      ...(options.docVersion === undefined ? {} : { doc_version: options.docVersion }),
+    },
+    rt,
+  );
   if (envelope.error !== undefined) {
     return { stdout: "", stderr: [errorLine(envelope)], code: codeForError(envelope) };
   }
@@ -91,16 +168,21 @@ async function runOutline(options: { path: string; outputPath?: string }, rt: Ru
       code: EXIT_USAGE,
     };
   }
-  const out = await emit(composeOutput(window.text), options.outputPath);
-  const stderr = [...out.stderr];
+  const out = await emit(composeOutput(window.text), options.path, options.outputPath);
+  const stderr = [...out.stderr, ...actionableNotices(envelope)];
   if (window.truncated && window.nextFromLine !== null) {
-    stderr.push(
-      diag(
-        `outline truncated; continue with outline_from_line=${window.nextFromLine} (the MCP tool takes the same cursor)`,
-      ),
-    );
+    // 续读必须同时给游标与戳：MCP 的 outline schema 对 outline_from_line 挂了「doc_version 必填」
+    // 的 refine，只给游标会吃 -32602。所以这条指引把两个值都印全——印一条照抄就失败的指引
+    // 等于把用户推去撞墙（2026-11-14 审查返修：原文只印了游标，实测照抄退出码 2）。
+    stderr.push(diag(continuationHint(options.path, window.nextFromLine, envelope.doc_version)));
   }
   return { stdout: out.stdout, stderr, code: out.code };
+}
+
+/** 可照抄的续读命令（值加引号：路径与戳都可能含 shell 敏感字符） */
+function continuationHint(path: string, fromLine: number, docVersion: string | undefined): string {
+  const stamp = docVersion === undefined ? "" : ` --doc-version ${JSON.stringify(docVersion)}`;
+  return `outline truncated; continue with --outline-from-line ${fromLine}${stamp} (path ${JSON.stringify(path)})`;
 }
 
 /** section：打印正文；截断时把 content_offset 报给 stderr，退出码仍是 0（DESIGN §4.3） */
@@ -135,10 +217,14 @@ async function runSection(
   }
   const section = sectionText(envelope);
   if (section === null) {
-    return { stdout: "", stderr: [diag("internal error: section payload has no content text")], code: EXIT_USAGE };
+    return {
+      stdout: "",
+      stderr: [diag("internal error: section payload has no content text")],
+      code: EXIT_USAGE,
+    };
   }
-  const out = await emit(composeOutput(section.content), options.outputPath);
-  const stderr = [...out.stderr];
+  const out = await emit(composeOutput(section.content), options.path, options.outputPath);
+  const stderr = [...out.stderr, ...actionableNotices(envelope)];
   if (section.truncated && section.nextOffset !== null) {
     stderr.push(diag(`content truncated; continue with --content-offset ${section.nextOffset}`));
   }
@@ -164,13 +250,17 @@ async function runSearch(
   }
   const found = searchText(envelope);
   if (found === null) {
-    return { stdout: "", stderr: [diag("internal error: search payload has no results text")], code: EXIT_USAGE };
+    return {
+      stdout: "",
+      stderr: [diag("internal error: search payload has no results text or hit counts")],
+      code: EXIT_USAGE,
+    };
   }
   if (found.totalHits === 0) {
     return { stdout: "", stderr: [diag(`no hits for ${JSON.stringify(options.query)}`)], code: EXIT_NOT_FOUND };
   }
-  const out = await emit(composeOutput(found.text), options.outputPath);
-  const stderr = [...out.stderr];
+  const out = await emit(composeOutput(found.text), options.path, options.outputPath);
+  const stderr = [...out.stderr, ...actionableNotices(envelope)];
   if (found.truncated) {
     stderr.push(
       diag(
@@ -183,20 +273,31 @@ async function runSearch(
 
 /**
  * 运行态：与 MCP 入口同一套 Runtime（同一个配置读取、同一个解析缓存语义）。
- * 唯一必须在异步阶段补的是 tagTokenizer——tags 参与目录行渲染，CLI 若固定用 ICU 而用户配置了 jieba，
- * 同一份文档的目录行就会与 MCP 不一致，直接破坏验收 8 的全等断言。
+ *
+ * `tagTokenizer` 按配置解析，但**只有 outline 与 search 需要**（tags 参与目录行与命中锚点渲染）。
+ * section 只交付正文，不碰 tags，故不为它付 jieba 的词典加载成本——那是一次同步的词典初始化，
+ * 在大文档上可感知（2026-11-14 审查返修）。不加载时 `Runtime` 自带的内置 ICU 足够。
  */
-async function createRuntime(): Promise<Runtime> {
+async function createRuntime(needsTagTokenizer: boolean): Promise<{ rt: Runtime; warnings: string[] }> {
   const rt = new Runtime();
-  const { tokenizer, warning } = await resolveTagTokenizer(rt.policy.convenience.tagTokenizer);
-  rt.tagTokenizer = tokenizer;
-  if (warning) process.stderr.write(`${diag(`config warning: ${warning}`)}\n`);
-  return rt;
+  const warnings: string[] = [];
+  if (needsTagTokenizer) {
+    const { tokenizer, warning } = await resolveTagTokenizer(rt.policy.convenience.tagTokenizer);
+    rt.tagTokenizer = tokenizer;
+    if (warning) warnings.push(diag(`config warning: ${warning}`));
+  }
+  return { rt, warnings };
 }
 
 export async function runCli(options: CliOptions): Promise<CliRun> {
-  const rt = await createRuntime();
-  if (options.action === "outline") return runOutline(options, rt);
-  if (options.action === "section") return runSection(options, rt);
-  return runSearch(options, rt);
+  const needsTags = options.action !== "section";
+  const { rt, warnings } = await createRuntime(needsTags);
+  const run =
+    options.action === "outline"
+      ? await runOutline(options, rt)
+      : options.action === "section"
+        ? await runSection(options, rt)
+        : await runSearch(options, rt);
+  // 配置提醒排在业务诊断之前：它解释的是"为什么行为可能和你配的不一样"
+  return { ...run, stderr: [...warnings, ...run.stderr] };
 }

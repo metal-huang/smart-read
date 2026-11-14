@@ -1,7 +1,11 @@
 /**
- * 发布物单文件 bundle（2026-10-12，esbuild 直用——用户拍板：esbuild / 不 minify / sourcemap 随发）。
- * tsc 按文件编译 → 单文件 dist/index.js；依赖打进产物、dependencies 清空，
- * 用户安装不再展开 16MB 依赖树。类型检查照走 tsc（tsconfig.typecheck.json），本文件只管产物。
+ * 发布物 bundle（2026-10-12，esbuild 直用——用户拍板：esbuild / 不 minify / sourcemap 随发）。
+ * 2026-11-14 起是**两个** bundle（配套 CLI 落地，DESIGN 20261114_配套CLI与MCP能力对齐 §5.4）：
+ * - `dist/index.js` —— stdio 服务入口，`bin.smart-read-mcp`
+ * - `dist/cli.js`   —— 命令行入口，`bin.smart-read`
+ * 两者共用 src 业务模块，但各自带独立 shebang，故不能合成单入口。
+ * 依赖打进产物、dependencies 清空，用户安装不再展开 16MB 依赖树。
+ * 类型检查照走 tsc（tsconfig.typecheck.json），本文件只管产物。
  * 仅 @node-rs/jieba 保持 external：可选分词器，运行时 import 探测 + createRequire(cwd)
  * 二段解析（src/search/wordTokenizer.ts），打进产物会破坏用户侧按字面量探测的语义；
  * 探测失败回退 ICU 的既有用例照跑。node 内置模块由 platform=node 自动 external。
@@ -9,7 +13,7 @@
 import { rmSync } from "node:fs";
 import { build } from "esbuild";
 
-// 旧 tsc 多文件产物自清：dist 只留单文件 bundle，防残留文件混进 tarball
+// 旧 tsc 多文件产物自清：dist 只留两个 bundle，防残留文件混进 tarball
 rmSync("dist", { recursive: true, force: true });
 
 await build({

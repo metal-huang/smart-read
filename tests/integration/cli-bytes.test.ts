@@ -60,4 +60,19 @@ describe("验收 9：CLI stdout 字节数小于 MCP 的 payload_bytes", () => {
     const structure = (envelope.payload as { structure: { outline: string } }).structure;
     expect(stdoutBytes(cli.stdout)).toBe(stdoutBytes(composeOutput(structure.outline)));
   });
+
+  it("CLI stdout = payload 文本字节 + 1（那个末尾换行），两者都不含信封", async () => {
+    const cli = await runCliProcess([STRUCTURED, "服务划分"]);
+    const envelope = await handleSection(
+      { path: STRUCTURED, heading: "服务划分", doc_version: UNVERIFIED_DOC_VERSION },
+      rt(),
+    );
+    const content = (envelope.payload as { content: string }).content;
+    const contentBytes = Buffer.byteLength(content, "utf8");
+    const cliLen = stdoutBytes(cli.stdout);
+    // content 自带尾换行时 CLI 不再叠加，故差值只可能是 0 或 1
+    expect(cliLen - contentBytes).toBeGreaterThanOrEqual(0);
+    expect(cliLen - contentBytes).toBeLessThanOrEqual(1);
+    expect(cli.stdout.endsWith("\n")).toBe(true);
+  });
 });

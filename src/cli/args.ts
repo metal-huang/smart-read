@@ -7,15 +7,24 @@
  * - `--search` ⇒ 搜索（对齐 `smart_read_search`）
  *
  * 参数名与 MCP 入参对齐：`--line` 是 `section_line` 的 CLI 形态、`--search` 是 `query` 的 CLI 形态，
- * `--depth` / `--content-offset` / `--start-from-line` / `--context` / `--limit` 与入参同名同义。
+ * `--depth` / `--content-offset` / `--start-from-line` / `--context` / `--limit` /
+ * `--outline-from-line` / `--doc-version` 与入参同名同义。
  *
  * 校验口径与 MCP 的 zod strict 一致（DESIGN §5.2：两边参数语义不漂移）：
  * - 未知旗标、重复旗标、不属于当前动作的旗标一律拒——静默忽略或取最后一个是最典型的手滑来源；
- * - 数值范围照 server.ts 的 zod：`depth` 0–6、`section_line`/`start_from_line` ≥1、`content_offset`/`context` ≥0、`limit` ≥1；
+ * - 数值范围照 server.ts 的 zod：`depth` 0–6、`section_line`/`start_from_line`/`outline_from_line` ≥1、
+ *   `content_offset`/`context` ≥0、`limit` ≥1；
  * - `context` 与 `limit` 的**上界不在这里判**：MCP 对它们是钳制（searchMaxContext / searchMaxHits），
  *   不是报错。在这里设上限就等于把服务端的"只能往下调"语义抄成第二份阈值。
  * - `heading` / `query` 的码位上限照 CONFIG（与 zod 同源常量），超限按用法错误拒——CLI 直接调 handler，
  *   绕过 zod，不补这一层就会让 MCP 会拒的输入在 CLI 上静默走进业务逻辑。
+ *
+ * ## 取值形态与边界（2026-11-14 审查返修）
+ *
+ * 支持两种写法：`--flag value` 与 `--flag=value`。后者是**逃生门**：值本身以 `-` 开头时
+ * （如 `-o=-weird-name.md`）只有它能把值和旗标区分开。`--flag value` 形态下若下一个 token
+ * 是已知旗标，按"缺值"拒绝——`--search --depth 1` 否则会把字面量 `--depth` 当成查询词，
+ * `-o --limit` 会写出一个名叫 `--limit` 的文件。
  */
 import { CONFIG } from "../config.js";
 
@@ -24,6 +33,7 @@ export const USAGE = [
   "usage: smart-read <file.md> [heading] [--line N] [--search QUERY] [-o PATH]",
   "                  [--depth N] [--content-offset N] [--start-from-line N]",
   "                  [--context N] [--limit N]",
+  "                  [--outline-from-line N --doc-version STAMP]",
 ].join("\n");
 
 /** 三个动作，与 MCP 三工具一一对应 */
@@ -34,7 +44,7 @@ type Action = "outline" | "section" | "search";
  * 那种写法会把"解析层漏填"与"用户真给了空值"混成一件事。
  */
 export type CliOptions =
-  | { action: "outline"; path: string; outputPath?: string }
+  | { action: "outline"; path: string; outlineFromLine?: number; docVersion?: string; outputPath?: string }
   | {
       action: "section";
       path: string;
@@ -50,18 +60,34 @@ export type CliOptions =
 export type ParseResult = { ok: true; options: CliOptions } | { ok: false; message: string };
 
 /** 旗标 → 内部键。`-o` 是唯一短旗标（契约只给这一个），其余全用长形态 */
-type FlagKey = "line" | "search" | "depth" | "contentOffset" | "startFromLine" | "context" | "limit" | "output";
+type FlagKey =
+  | "line"
+  | "search"
+  | "depth"
+  | "contentOffset"
+  | "startFromLine"
+  | "context"
+  | "limit"
+  | "outlineFromLine"
+  | "docVersion"
+  | "output";
 
-const FLAG_TO_KEY: Record<string, FlagKey> = {
-  "--line": "line",
-  "--search": "search",
-  "--depth": "depth",
-  "--content-offset": "contentOffset",
-  "--start-from-line": "startFromLine",
-  "--context": "context",
-  "--limit": "limit",
-  "-o": "output",
-};
+/**
+ * 用 Map 而不是对象字面量：对象字面量会沿原型链命中 `--__proto__`、`--constructor`、`--toString`
+ * 这类键，把非法旗标当成真旗标放过去（2026-11-14 审查返修）。Map 只认自己有的键。
+ */
+const FLAG_TO_KEY = new Map<string, FlagKey>([
+  ["--line", "line"],
+  ["--search", "search"],
+  ["--depth", "depth"],
+  ["--content-offset", "contentOffset"],
+  ["--start-from-line", "startFromLine"],
+  ["--context", "context"],
+  ["--limit", "limit"],
+  ["--outline-from-line", "outlineFromLine"],
+  ["--doc-version", "docVersion"],
+  ["-o", "output"],
+]);
 
 /** 反向表只服务报错文案：错误里必须印用户真打出来的那个旗标，不是内部键 */
 const KEY_TO_FLAG: Record<FlagKey, string> = {
@@ -72,8 +98,13 @@ const KEY_TO_FLAG: Record<FlagKey, string> = {
   startFromLine: "--start-from-line",
   context: "--context",
   limit: "--limit",
+  outlineFromLine: "--outline-from-line",
+  docVersion: "--doc-version",
   output: "-o",
 };
+
+/** 取值是字符串的旗标（其余都是数值旗标）——用于决定"下一个 token 以 - 开头"时的处置 */
+const STRING_FLAGS: ReadonlySet<FlagKey> = new Set<FlagKey>(["search", "docVersion", "output"]);
 
 type RawFlags = Partial<Record<FlagKey, string>>;
 
@@ -116,28 +147,91 @@ const NUMERIC_SPECS: readonly NumericSpec[] = [
   { key: "startFromLine", min: 1 },
   { key: "context", min: 0 },
   { key: "limit", min: 1 },
+  { key: "outlineFromLine", min: 1 },
 ];
 
 /** 扫描阶段产物：位置参数与原始旗标值都还是字符串，转换与合法性判定留给下一步 */
 type ScanResult = { positionals: string[]; flags: RawFlags } | { error: string };
+
+/** 缺值时的统一文案：点名下一个 token 是旗标，并给出 `=` 逃生门 */
+const missingValue = (flag: string, next: string): string =>
+  `${flag} requires a value (the next token is the option ${next}); write ${flag}=<value> if the value really starts with "-"`;
+
+/**
+ * 从 `--flag=value` 形态拆出旗标与值。返回 null 表示本 token 不是 `=` 形态。
+ * 只认第一个 `=`：值里允许再出现 `=`（如路径）。
+ */
+function splitEquals(token: string): { flag: string; value: string } | null {
+  if (!token.startsWith("-")) return null;
+  const at = token.indexOf("=");
+  if (at <= 0) return null;
+  return { flag: token.slice(0, at), value: token.slice(at + 1) };
+}
+
+/** 取旗标的值：`=` 形态已在调用方处理，这里只管 `--flag value` 形态的边界 */
+function takeValue(
+  flag: string,
+  key: FlagKey,
+  argv: string[],
+  index: number,
+): { ok: true; value: string; next: number } | { ok: false; error: string } {
+  const value = argv[index + 1];
+  if (value === undefined) return { ok: false, error: `${flag} requires a value` };
+  if (FLAG_TO_KEY.has(value)) return { ok: false, error: missingValue(flag, value) };
+  // 字符串旗标的下一个 token 以 "-" 开头几乎一定是漏了值（`-o --limit 5` 会写出名为 --limit 的文件）。
+  // 数值旗标放行，让 `--content-offset -1` 走到范围检查、报"必须至少 0"而不是误报缺值。
+  if (value !== "-" && value.startsWith("-") && STRING_FLAGS.has(key)) {
+    return { ok: false, error: missingValue(flag, value) };
+  }
+  return { ok: true, value, next: index + 1 };
+}
+
+/** `--flag=value` 形态的登记；旗标未知或重复时返回错误 */
+function recordEqualsFlag(flag: string, value: string, flags: RawFlags): { ok: true } | { ok: false; error: string } {
+  const key = FLAG_TO_KEY.get(flag);
+  if (key === undefined) return { ok: false, error: `unknown option: ${flag}` };
+  if (flags[key] !== undefined) return { ok: false, error: `duplicate option: ${flag}` };
+  flags[key] = value;
+  return { ok: true };
+}
+
+/** `--flag value` 形态的登记；缺值、重复、值是旗标时返回错误 */
+function recordSeparateFlag(
+  flag: string,
+  key: FlagKey,
+  source: { argv: string[]; index: number },
+  flags: RawFlags,
+): { ok: true; next: number } | { ok: false; error: string } {
+  if (flags[key] !== undefined) return { ok: false, error: `duplicate option: ${flag}` };
+  const taken = takeValue(flag, key, source.argv, source.index);
+  if (!taken.ok) return taken;
+  flags[key] = taken.value;
+  return { ok: true, next: taken.next };
+}
 
 function scanArgv(argv: string[]): ScanResult {
   const positionals: string[] = [];
   const flags: RawFlags = {};
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
-    const key = FLAG_TO_KEY[token];
+
+    const eq = splitEquals(token);
+    if (eq !== null) {
+      const recorded = recordEqualsFlag(eq.flag, eq.value, flags);
+      if (!recorded.ok) return { error: recorded.error };
+      continue;
+    }
+
+    const key = FLAG_TO_KEY.get(token);
     if (key === undefined) {
       // 裸 "-" 不是旗标（没有 stdin 支持），当成普通位置参数交给下游报"文件不存在"
       if (token.startsWith("-") && token !== "-") return { error: `unknown option: ${token}` };
       positionals.push(token);
       continue;
     }
-    if (flags[key] !== undefined) return { error: `duplicate option: ${token}` };
-    const value = argv[i + 1];
-    if (value === undefined) return { error: `${token} requires a value` };
-    flags[key] = value;
-    i++;
+    const recorded = recordSeparateFlag(token, key, { argv, index: i }, flags);
+    if (!recorded.ok) return { error: recorded.error };
+    i = recorded.next;
   }
   return { positionals, flags };
 }
@@ -164,7 +258,7 @@ function readNumbers(
 
 /** 每个动作认哪些旗标（`-o` 三者都认，故不在此列） */
 const ALLOWED_FLAGS: Record<Action, readonly FlagKey[]> = {
-  outline: [],
+  outline: ["outlineFromLine", "docVersion"],
   section: ["line", "depth", "contentOffset", "startFromLine"],
   search: ["search", "context", "limit"],
 };
@@ -173,6 +267,19 @@ const ALLOWED_FLAGS: Record<Action, readonly FlagKey[]> = {
 function strayFlag(action: Action, flags: RawFlags): FlagKey | undefined {
   const allowed = ALLOWED_FLAGS[action];
   return (Object.keys(flags) as FlagKey[]).find((key) => key !== "output" && !allowed.includes(key));
+}
+
+function buildOutline(
+  path: string,
+  values: Partial<Record<FlagKey, number>>,
+  docVersion: string | undefined,
+  outputPath: string | undefined,
+): ParseResult {
+  const options: CliOptions = { action: "outline", path };
+  if (values.outlineFromLine !== undefined) options.outlineFromLine = values.outlineFromLine;
+  if (docVersion !== undefined) options.docVersion = docVersion;
+  if (outputPath !== undefined) options.outputPath = outputPath;
+  return { ok: true, options };
 }
 
 function buildSection(
@@ -229,7 +336,7 @@ function readPositionals(
 }
 
 /**
- * 动作判定：`--search` 优先，其次"位置标题或 --line"，都没有才是 outline。
+ * 动作判定：`--search` 优先，其次"位置标题或 --line"，再其次"outline 续读旗标"，都没有才是首窗 outline。
  * 顺序有意义——`--depth` 单独出现时动作是 outline，它就成了多余旗标而不是参数缺失。
  */
 function pickAction(flags: RawFlags, heading: string | undefined, line: number | undefined): Action {
@@ -257,10 +364,7 @@ function buildOptions(positionals: string[], flags: RawFlags): ParseResult {
   }
   if (action === "search") return buildSearch(path, flags, values, flags.output);
   if (action === "section") return buildSection(path, heading, values, flags.output);
-  return {
-    ok: true,
-    options: flags.output === undefined ? { action, path } : { action, path, outputPath: flags.output },
-  };
+  return buildOutline(path, values, flags.docVersion, flags.output);
 }
 
 export function parseArgs(argv: string[]): ParseResult {

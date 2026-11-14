@@ -30,6 +30,12 @@ export interface CliResult {
  * 跑一次 CLI。`code` 取退出码；被信号杀掉时 Node 给 null，这里折成 -1，
  * 让"进程没正常退出"在断言里显式可见，而不是伪装成 0。
  */
+function exitCodeOf(error: Error | null): number {
+  if (error === null) return 0;
+  const code: unknown = (error as { code?: unknown }).code;
+  return typeof code === "number" ? code : -1;
+}
+
 export function runCliProcess(args: string[], timeoutMs = 60_000): Promise<CliResult> {
   return new Promise((resolve) => {
     execFile(
@@ -43,8 +49,7 @@ export function runCliProcess(args: string[], timeoutMs = 60_000): Promise<CliRe
         maxBuffer: 32 * 1024 * 1024,
       },
       (error, stdout, stderr) => {
-        const code = error === null ? 0 : typeof error.code === "number" ? error.code : -1;
-        resolve({ stdout, stderr, code });
+        resolve({ stdout, stderr, code: exitCodeOf(error) });
       },
     );
   });

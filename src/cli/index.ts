@@ -5,21 +5,61 @@
  * 本文件只做进程级接线——解析 argv、调 `runCli`、写 stdout/stderr、置退出码。
  *
  * stdout 只放内容，诊断一律走 stderr（§4.1）。不交互、不等待输入、不写临时文件（§4.4）。
+ *
+ * ## EPIPE（2026-11-14 审查返修）
+ *
+ * `smart-read big.md | head -1` 会让下游在读够第一行后关闭管道，随后的 write 抛 EPIPE。
+ * 这在管道里是**正常终止**，不是错误：不吞掉它，Node 会打一段未捕获异常栈到 stderr，
+ * 用户以为 CLI 崩了。只吞 EPIPE（`EPIPE` / `ERR_STREAM_DESTROYED`），
+ * 其余写错误（ENOSPC、EACCES…）照常上抛——那些是真故障，静默掉就等于谎报成功。
  */
 import { parseArgs, USAGE } from "./args.js";
 import { EXIT_USAGE, runCli } from "./main.js";
+
+/** 下游提前关管道时的错误码：管道场景的正常终止 */
+function isBrokenPipe(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === "EPIPE" || code === "ERR_STREAM_DESTROYED";
+}
+
+/** 写流并把 EPIPE 转成"安静收工"；返回 false 表示管道已断，后续写入不必再试 */
+function writeChunk(stream: NodeJS.WriteStream, chunk: string): boolean {
+  try {
+    stream.write(chunk);
+    return true;
+  } catch (error) {
+    if (isBrokenPipe(error)) return false;
+    throw error;
+  }
+}
 
 async function main(): Promise<number> {
   const parsed = parseArgs(process.argv.slice(2));
   if (!parsed.ok) {
     // 用法错误：一行原因 + 用法块，全进 stderr；退出码 2（§4「退出码与 -o」）
-    process.stderr.write(`smart-read: ${parsed.message}\n${USAGE}\n`);
+    writeChunk(process.stderr, `smart-read: ${parsed.message}\n${USAGE}\n`);
     return EXIT_USAGE;
   }
   const result = await runCli(parsed.options);
-  if (result.stdout.length > 0) process.stdout.write(result.stdout);
-  for (const line of result.stderr) process.stderr.write(`${line}\n`);
+  if (result.stdout.length > 0 && !writeChunk(process.stdout, result.stdout)) {
+    // 管道已断：内容没人接了，诊断也不必再写，按成功收工（与 head/grep 的惯例一致）
+    return 0;
+  }
+  for (const line of result.stderr) {
+    if (!writeChunk(process.stderr, `${line}\n`)) break;
+  }
   return result.code;
+}
+
+/**
+ * 流级兜底：写缓冲排空是异步的，`writeChunk` 的 try/catch 拦不到延迟抛出的 error 事件。
+ * 两个流都挂一次——管道末端提前关闭时这是唯一能接到 EPIPE 的地方。
+ */
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on("error", (error: unknown) => {
+    if (isBrokenPipe(error)) return;
+    throw error;
+  });
 }
 
 main()
@@ -29,6 +69,6 @@ main()
     process.exitCode = code;
   })
   .catch((error: unknown) => {
-    process.stderr.write(`smart-read: ${error instanceof Error ? error.message : String(error)}\n`);
+    writeChunk(process.stderr, `smart-read: ${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = EXIT_USAGE;
   });

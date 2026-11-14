@@ -118,7 +118,7 @@ DESIGN §八 共 11 条，逐条落点：
 
 **对照口径：MCP 响应的 `payload_bytes`，不是整份响应**（验收 9 要求写清）。`payload_bytes` 只量 `JSON.stringify(payload)` 的 UTF-8 字节，不含 `structure_level`、`doc_version`、`next_actions_hint`、`notices` 这些信封字段——那是更保守、对 CLI 更有利的基线。拿整份响应比会夸大结论，故不采用。
 
-**测量时间**：2026-11-14 20:19（工作区含本次全部改动，未提交；`dist` 由当次 `npm run build` 产出）。
+**测量时间**：2026-11-14 20:50（工作区含本次全部改动，未提交；`dist` 由当次 `npm run build` 产出）。
 **样本**：`tests/fixtures/structured-3-levels.md`（34 行、3 层标题）。
 
 | 动作 | CLI stdout 字节 | MCP `payload_bytes` | MCP 整份响应字节 |
@@ -128,6 +128,8 @@ DESIGN §八 共 11 条，逐条落点：
 | search（「网关」） | 664 | 811 | 1073 |
 
 三档全部满足 `CLI stdout < payload_bytes`。差距的来源是信封与元数据：outline 的 payload 里 `file_meta`、`reading_guide`、`doc_meta` 与目录文本同处一份 JSON；section 的 payload 含 `children`、`breadcrumb`、`section_path`、`section_id`、`direct_bytes`/`subtree_bytes` 等导航字段，而 CLI 只印正文。
+
+审查返修（见 §六）后重测仍是 480 / 132 / 664——`composeOutput` 的"恰好一个尾换行"改动在 outline 与 search 上是净零（payload 本无尾换行，补的那一个正是终端需要的），在 section 上也是净零（payload 自带尾换行，不叠加）。数字不变本身就是"只剥皮"的旁证。
 
 **数字会腐**，故真正的守卫是可执行断言 `tests/integration/cli-bytes.test.ts`（每次 `npm test` 重跑）。上表只作本次落地的快照。
 
@@ -176,8 +178,162 @@ CLI 不改 MCP 工具集、参数或描述文案，但"改了 `package.json` 的
 6. **测试必须 spawn 真进程**。`-o` 是否安静、退出码几档、stdout 与 stderr 是否混流，都是进程级事实；且生产入口是裸 `new Runtime()`，会读执行机本人的 `~/.smartread/config.json`（2026-10-06 缺陷 2）。测试把 `HOME`/`USERPROFILE` 指到 `tests/.tmp/cli/home/` 隔离。
 7. **`process.exitCode` 而非 `process.exit()`**。后者会丢弃未排空的 stdout 缓冲，管道末端是提前关闭的 `head` 时可能截断已有输出。
 
-## 七、未验项
+## 七、独立审查返修（2026-11-14，第二轮）
 
-- **独立对抗审查**（DESIGN §八 第 11 条）：按 AGENTS.md §3 文档流转，CR 须由实现者之外的独立会话执行。本棒未做。
+机械预审对 `6c65e21` 报了 13 条。逐条处置如下，全部改代码、未放宽任何门禁或基线。
+
+### 7.1 输出全等（P1-1）
+
+**问题**：`composeOutput` 无条件在末尾补 `\n`，导致 `stdout !== payload 文本`；而测试用 `stripTrailingNewline` 把差异抹掉再比，等于自己给自己发合格证。
+
+**裁定**（用户）：保留那个结尾换行——CLI 输出以换行结尾是终端惯例，`head`/`grep` 依赖它。但测试不许 strip 绕过。
+
+**落地**：`expectPayloadPlusOneNewline` 断言 `stdout === payload 文本 + "\n"`（payload 自带尾换行时不叠加），并额外断言"恰好一个换行"（`endsWith("\n")` 为真、`endsWith("\n\n")` 为假）。`-o` 写出的文件走同一份 `composeOutput`，故同样以单个换行结尾。
+
+`composeOutput` 本身**没有改逻辑**——它原本就是"已有尾换行则不叠加"。真正的问题是测试用 strip 掩盖了"多一个换行"的可能，改为全等后这条可能性被封死。
+
+### 7.2 参数边界（P2-2、P2-3）
+
+**P2-2 取值不看下一个 token**：`--search --depth` 会把字面量 `--depth` 当查询词，`-o --limit` 会写出名为 `--limit` 的文件。
+
+**落地**：`takeValue` 在下一个 token 是**已知旗标**时按缺值拒绝，并提示 `--flag=value` 逃生门。字符串旗标（`--search` / `--doc-version` / `-o`）的下一个 token 以 `-` 开头也拒——那几乎一定是漏值。数值旗标**放行负号**，让 `--content-offset -1` 走到范围检查报"必须至少 0"，而不是误报缺值。
+
+同时补上 `--flag=value` 形态（只认第一个 `=`，值里允许再出现 `=`，路径常见）。
+
+**P2-3 原型链污染**：`FLAG_TO_KEY` 原是对象字面量，`--__proto__`、`--constructor`、`--toString` 会沿原型链被当成真旗标。
+
+**落地**：改成 `Map`，只认自己有的键。测试逐个钉了 5 个原型属性名。
+
+### 7.3 诊断与管道（P2-4、P2-5、P2-7）
+
+**P2-4 notices 全丢**：三个 runner 都不读 `envelope.notices`，「请求未被原样满足」类诊断全部蒸发。
+
+**落地**：按关键词白名单**选择性**转发，不做无差别转发。白名单取"未交付 / 未按原样交付"语义：`truncated`、`were omitted`、`is outside`、`falls in child section`、`does not match`、`Already at the end`、`only the envelope` 等。解释呈现形态的 notice（目录格式说明、tags 截断说明、search 方法说明）不转发——那在 MCP 里是为了让 Agent 少一轮试错，终端上是纯噪声。
+
+成功且无异常的路径 stderr 保持为空（有测试钉死）。
+
+**P2-5 EPIPE**：`smart-read big.md | head -1` 会让下游读够就关管道，随后的 write 抛 EPIPE，Node 打未捕获异常栈。
+
+**落地**：`writeChunk` 的 try/catch 拦同步抛出的 EPIPE；两个流各挂一次 `error` 监听拦延迟抛出的（写缓冲排空是异步的，try/catch 接不到 error 事件）。只吞 `EPIPE` / `ERR_STREAM_DESTROYED`，其余写错误（ENOSPC、EACCES）照常上抛——静默真故障等于谎报成功。
+
+实测（2026-11-14 20:47，spawn 后主动 `stdout.destroy()` 模拟 `head`）：退出码 0，stderr 只有那条正常的续读指引，无异常栈。
+
+**P2-7 诊断直写流 + 分词器急加载**：`createRuntime` 里直接 `process.stderr.write`，in-process 调用看不到；且 section 动作不碰 tags 却仍解析分词器。
+
+**落地**：诊断改为经 `CliRun.stderr` 返回，由入口统一写出。`createRuntime(needsTagTokenizer)` 只在 outline / search 解析分词器——section 只交付正文，不付 jieba 的词典初始化成本。
+
+### 7.4 `-o` 覆盖源文件（P2-6）
+
+**问题**：`smart-read doc.md "Section" -o doc.md` 会把源 Markdown 静默替换成该节文本。
+
+**落地**：`outputCollidesWithInput` 用 `identityKey` 比对（拆符号链接 + Windows 大小写/斜杠归一），因为 `-o ./Doc.MD` 与 `-o doc.md` 在 NTFS 上是同一个文件。命中则退出码 2、stderr 说明、**源文件一个字节不动**（有测试逐字节核对原文）。
+
+### 7.5 续读指引不可执行（P3-13）
+
+**问题**：stderr 印 `--outline-from-line`，但 CLI 根本没有这个旗标，照抄就是未知旗标。
+
+**裁定**（用户）：加上这个旗标——`outline_from_line` 是 MCP 已有能力，加它不引入新产品语义，符合"与 MCP 对齐"。
+
+**落地**：新增 `--outline-from-line`，并**同时新增 `--doc-version`**。后者不是扩大范围，而是让前者的指引真正可执行：MCP 的 outline schema 对 `outline_from_line` 挂了「`doc_version` 必填」的 refine，只给游标会吃 -32602。实测（20:47）只抄游标退出码 2，两个都抄才退出码 0。
+
+stderr 的指引现在把两个值都印全（戳加引号）：
+
+```
+smart-read: outline truncated; continue with --outline-from-line 5435 --doc-version "083f046a927b" (path "...")
+```
+
+测试把 stderr 里这两个值正则抓出来原样回喂，断言退出码 0 且续读窗不含第一窗首条——这才叫"可执行"。
+
+### 7.6 一致性（P3-8、P3-9、P3-10、P3-11、P3-12）
+
+| # | 问题 | 落地 |
+| :--- | :--- | :--- |
+| 8 | `package-lock.json` 的 bin 仍是旧的 | `npm install --package-lock-only` 重新生成，`packages[""].bin` 现含两个入口 |
+| 9 | esbuild 头注仍写「单文件 dist/index.js」 | 改成「两个 bundle」，并说明为什么用 `{ in, out }` 而非字符串数组 |
+| 10 | `gate/release.mjs` 只校验 `dist/index.js` | 扩展：`dist/cli.js` 必须存在、≥100 KB、以 `#!` 开头、含用法串或业务痕迹 |
+| 11 | `total_hits` 缺失时静默变 0 | 非数字按形态错误返回 `null`，与其它访问器一致——否则一次 payload 漂移会被伪装成"搜索无命中" |
+| 12 | helpers 里嵌套三元 | 拆出 `exitCodeOf` |
+
+### 7.7 本轮新增测试
+
+- `tests/unit/cliArgs.test.ts`：+17 条（旗标取值边界、`=` 逃生门、原型链污染、`--outline-from-line`/`--doc-version` 归属）
+- `tests/unit/cliInternals.test.ts`：新建 18 条（`composeOutput` 单换行、`total_hits` 形态错误、诊断经 `CliRun` 返回、分词器默认值）
+- `tests/integration/cli-actions.test.ts`：+9 条（EPIPE、`-o` 自覆盖、notice 选择性转发、续读指引可执行）
+
+### 7.8 独立审查第二轮：两条 P1
+
+独立审查对 `6c65e21` 有条件放行，另报两条 P1，与机械预审的 13 条一并修进同一个 commit。
+
+**P1-1（文档与事实相反）：CLI 遥测会写盘**
+
+原文（AGENTS §2.2 与 DESIGN §6.2）写「CLI 本身同样无状态、零网络，`-o` 之外不落任何盘」。**这句是假的。**
+
+实测（2026-11-14 20:53，`telemetry.enabled: true` 的临时假家目录）：
+
+```
+$ node dist/cli.js tests/fixtures/structured-3-levels.md
+$ ls ~/.smartread/metrics/
+20261114.jsonl   319 bytes
+{"ts":1794660844452,"tool":"smart_read_outline","doc_version":"70b5b821fb29",
+ "structure_level":"full","response_bytes":1132,"truncated":false,"cache_hit":false,
+ "path":"D:\\...\\tests\\fixtures\\structured-3-levels.md","size_bytes":1299,
+ "parse_ms":16.07,"presentation":"tree/markdown"}
+```
+
+根因：CLI 的 `createRuntime()` 是裸 `new Runtime()`，与 MCP 入口同款。`Runtime` 构造函数按 `policy.convenience.telemetryEnabled` 决定装不装落盘 sink（2026-10-06 缺陷 2b 按实例持有），CLI 因此继承了同一行为。
+
+**处置：改措辞，不改行为。** 遥测写盘本身是裁定 13 已批准的既有例外（默认关、用户显式开启、只记元数据、写失败静默），CLI 沿用它是正确的；错的是文档说它不存在。新措辞：
+
+> `-o` 之外 CLI 不新增落盘；遥测开启时沿用本条既有的本地遥测例外（同一份 `~/.smartread/metrics/`，同样默认关、用户配置开启、写失败静默）。
+
+AGENTS §2.2 与 DESIGN §6.2 两处同改。不改代码的理由：关掉 CLI 的遥测会让同一台机器上 MCP 与 CLI 的观测面不一致，而遥测是旁路观察、关闭时行为不变的既定设计；要它关就是另一条裁定。
+
+**P1-2（同根因，比机械预审第 4 条更严重）：三类 notice 必须落地**
+
+机械预审第 4 条只说"notices 全丢"，独立审查指出具体哪三类会让**退出码 0 却交付了与请求不符的内容**：
+
+| 场景 | MCP 会说的话 | 不说的后果 |
+| :--- | :--- | :--- |
+| `--start-from-line` 落进子节 | 「落点在子节 网关层 9-14，本节从开头返回」 | 用户以为从第 11 行开始，实际从第 5 行开始 |
+| 坐标漂移（`--line 7` 而实际 5-20） | 报新范围 | 静默接受错误坐标 |
+| `--content-offset` 已到节末 | 「已到末尾，无内容剩余」 | stdout 空 + 退出 0，与"本节本来就是空的"无法区分 |
+
+**处置**：三类都走 stderr，stdout 仍只放 payload 文本。实测（2026-11-14 20:55，文件重定向采集）：
+
+```
+$ node dist/cli.js structured-3-levels.md --line 5 --start-from-line 11
+stderr: smart-read: start_from_line=11 falls in child section "网关层" (lines 9-14), not in
+        this section's direct content. This section was returned from its start; ...
+exit 0
+
+$ node dist/cli.js structured-3-levels.md "服务划分" --line 7
+stderr: smart-read: The supplied coordinate (line 7) does not match this section's current
+        coordinates (doc_version was not compared): "服务划分" now spans lines 5-20; content
+        was read anyway
+exit 0
+
+$ node dist/cli.js structured-3-levels.md --line 5 --content-offset 99999
+stderr: smart-read: Already at the end of this section; no content remains
+stdout: (empty)
+exit 0
+
+$ node dist/cli.js structured-3-levels.md "服务划分"     # 成功且无异常
+stderr: (empty)
+exit 0
+```
+
+**踩坑记录**：测量时先用了 PowerShell 的 `2>&1 1>$null`，那会按重定向顺序把 stderr 先并入 stdout、再整体丢进 `$null`，看起来像"notice 没输出"。改用 `2>file 1>file` 分别采集后才看到真相。**这是测量伪影，不是缺陷**——in-process 调 `runCli` 也一直能看到那三条（`tests/unit/cliInternals.test.ts` 有断言）。记在这里是因为它差点让我误判为要改代码。
+
+**P2-3（同批）：验收 7 的 section 断言依赖 fixture 属性**
+
+原断言对 section 查 `{`、`}`、`"`，靠的是 `structured-3-levels.md` 正文恰好不含这些字符。换一份正文带 JSON 示例的合法 Markdown，CLI 行为完全正确却会误红。
+
+**处置**：三个动作统一只查元数据字段名，不查内容字符；新增一条用例实跑正文含 `{"name": "demo", "children": [1, 2]}` 的文档，断言原样输出。同时把这个定界回写 DESIGN §8.1（AGENTS §4.1-6：改判须回改原小节）。
+
+## 八、未验项
+
+- **独立对抗审查**（DESIGN §八 第 11 条）：按 AGENTS.md §3 文档流转，CR 须由实现者之外的独立会话执行。本棒只做了机械预审返修，正式 CR 未做。
 - **Windows 之外的三平台**：本机只验了 Windows（Node v24.19.0）。路径分隔符与 `-o` 写盘在 POSIX 上的行为按代码推断应一致（`displayPath` 只在 win32 转正斜杠），但未实测。
-- **超大文档下的 `-o` 行为**：样本最大 34 行。单节超 `sectionByteBudget` 的截断路径有测试覆盖（stderr 报续读 offset），但 2 MB 上限附近的端到端未跑。
+- **超大文档下的 `-o` 行为**：样本最大 34 行（另有一份 1500 节 / 6002 行的临时文档用于触发 outline 截断）。单节超 `sectionByteBudget` 的截断路径有测试覆盖，但 2 MiB 上限附近的端到端未跑。
+- **jieba 已安装环境下的延迟加载收益**：本机装了 `@node-rs/jieba`，无法用"回退警告消失"观察 section 是否跳过加载。测试改为钉 `Runtime` 默认分词器是 ICU（`rt.tagTokenizer.name === "icu"`）这一前提，未做真实耗时对照。
+- **CLI 遥测写盘的既有行为未纳入自动化测试**：P1-1 只改文档措辞，行为不变。`tests/unit/telemetry.test.ts` 覆盖的是 MCP 侧 sink，CLI 侧没有单独的写盘用例——它与 MCP 共用同一个 `Runtime` 构造，判据同源。

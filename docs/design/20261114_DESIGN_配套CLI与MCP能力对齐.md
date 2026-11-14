@@ -92,7 +92,8 @@ smart-read file.md "Section Name" -o out.md
 
 1. **零网络**不变。CLI 不发任何请求。
 2. **零外部持久化**：MCP server 进程仍不写盘。CLI 的 `-o` 是用户显式指定的输出文件，属用户主动行为，不构成自动持久化，因此不破红线。这条口径要在 AGENTS §2.2 补一句说明，避免「同一红线两套解释」。
-3. CLI 不读写会话状态，与 MCP 一样无状态。不加历史、不记最近打开的文件。
+3. **`-o` 之外 CLI 不新增落盘**（2026-11-14 审查返修）。遥测开启时，CLI 沿用 §2.2 既有的本地遥测例外：它裸构造 `Runtime`，`telemetry.enabled: true` 时与 MCP 一样装落盘 sink，跑一次就把一条元数据写进 `~/.smartread/metrics/YYYYMMDD.jsonl`。实测证据见 [IMPL §7.8](../tech/impl/20261114_IMPL_配套CLI与MCP能力对齐.md)。这是**既有例外的沿用**，不是新开例外——同一份目录、同样默认关、同样只记元数据、同样写失败静默。原文曾写「CLI 本身同样无状态、零网络，`-o` 之外不落任何盘」，那句话与实测相反，已改。
+4. CLI 不读写会话状态，与 MCP 一样无状态。不加历史、不记最近打开的文件。
 
 ## 七、不做
 
@@ -116,11 +117,21 @@ smart-read file.md "Section Name" -o out.md
 4. 退出码三档各有测试：成功、业务查无、用法或环境错误。
 5. 无标题文档、空文件、非 UTF-8 文件、不存在文件四种降级路径都不抛异常。
 6. CLI 与 MCP 对同一文件同一章节输出的正文完全一致（同一管线，用对照断言钉死）。
-7. **输出里不含任何 JSON 结构与 MCP 元数据字段名**：对三个动作的 stdout 各断言一次，禁止出现 `structure_level`、`doc_version`、`payload_bytes`、`hints`、`notices`、`{`、`}`、`"` 这些痕迹。
-8. **内容形态与 MCP 逐字一致**：outline 的 stdout 必须等于 `payload.structure.outline`；section 的 stdout 必须等于 `payload.content`；search 的 stdout 必须等于 `payload.results`。三条都用全等断言，不做近似比较。这同时保证「只剥皮、不重设计」。
+7. **输出里不含 MCP 元数据字段名**：对三个动作的 stdout 各断言一次，禁止出现 `structure_level`、`doc_version`、`payload_bytes`、`next_actions_hint`、`notices`、`structure_quality`、`file_meta`、`breadcrumb`、`children` 这些痕迹。
+8. **内容形态与 MCP 逐字一致**：outline 的 stdout 必须等于 `payload.structure.outline`；section 的 stdout 必须等于 `payload.content`；search 的 stdout 必须等于 `payload.results`。三条都用全等断言，不做近似比较。这同时保证「只剥皮、不重设计」。**结尾换行按终端惯例补一个**：payload 文本自己不带尾换行时 stdout = 文本 + 一个 `\n`；payload 自带尾换行时不再叠加。断言写全等，不得用"去掉换行再比"绕过。
 9. **省 token 有实测**：同一文件同一动作，CLI 的 stdout 字节数小于对应 MCP 响应的 `payload_bytes`。写进 IMPL 时要写清对照的是哪个数（`payload_bytes` 还是整个响应），并带测量时间。
 10. `npm run check`、`npm run check:perf`、`npm run check:full` 全绿；新增代码进 lint 与类型检查面。
 11. 独立对抗审查后收口。
+
+### 8.1 验收 7 与验收 8 的定界（2026-11-14 审查返修回写）
+
+原文第 7 条把 `{`、`}`、`"` 也列为禁止痕迹，与第 8 条「原样打印 `payload.structure.outline`」**字面冲突**：目录行的 `{起-止 子节数 规模}` 尾注与 search 锚点的 `{起-止}` 天然带花括号，剥掉它们就是重新设计格式——恰是第 8 条要防的。
+
+**定界：第 8 条优先。第 7 条只查元数据字段名，不查内容字符。**
+
+- 花括号与引号是**内容字符**，不是信封痕迹。outline 的尾注、search 的锚点行、以及正文里合法的 JSON 示例都会带它们。
+- 早先实现曾对 section 查全套（含花括号与引号），那是**fixture 属性冒充行为属性**：既有 fixture 的正文恰好不含这些字符，所以断言绿；换一份正文带 JSON 示例的合法 Markdown，CLI 行为完全正确却会误红。
+- "内容原样"由第 8 条的全等断言钉住，不需要第 7 条重复把守。
 
 ## 九、交付顺序
 

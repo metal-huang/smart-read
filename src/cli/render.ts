@@ -68,7 +68,10 @@ export function sectionText(envelope: Envelope): SectionText | null {
 /**
  * 命中清单（DESIGN §4.4：原样打印 `payload.results`，含其中已有的命中行与锚点行形态）。
  * 不重排成 `行号: 文本`——那是重新设计格式，§7 明令不做。
- * `total_hits` / `shown_hits` 只供"零命中"判定与 stderr 诊断。
+ *
+ * `total_hits` / `shown_hits` 必须是数字：这两个字段决定"零命中"该不该走退出码 1，
+ * 缺失时若静默折成 0，一次 payload 形态漂移就会被伪装成"搜索无命中"（2026-11-14 审查返修）。
+ * 与其它访问器一致——形态不符即返回 null，由调用方按内部形态异常处理。
  */
 export interface SearchText {
   text: string;
@@ -82,10 +85,11 @@ export function searchText(envelope: Envelope): SearchText | null {
   if (typeof text !== "string") return null;
   const total = at(envelope, "total_hits");
   const shown = at(envelope, "shown_hits");
+  if (typeof total !== "number" || typeof shown !== "number") return null;
   return {
     text,
-    totalHits: typeof total === "number" ? total : 0,
-    shownHits: typeof shown === "number" ? shown : 0,
+    totalHits: total,
+    shownHits: shown,
     truncated: at(envelope, "truncated") === true,
   };
 }

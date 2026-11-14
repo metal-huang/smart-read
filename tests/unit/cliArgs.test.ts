@@ -183,3 +183,114 @@ describe("parseIntStrict 不吃 Number() 的宽松面", () => {
     expect(parseIntStrict("9007199254740992")).toBeNull();
   });
 });
+
+/**
+ * 2026-11-14 审查返修：取值不看下一个 token 的形态，会把手滑变成静默错行为。
+ * `--search --depth` 曾把字面量 "--depth" 当查询词，`-o --limit` 曾写出名为 --limit 的文件。
+ */
+describe("旗标取值边界：下一个 token 是旗标时拒绝", () => {
+  it("--search 后面跟已知旗标 ⇒ 拒绝，不把旗标当查询词", () => {
+    const message = rejected(["a.md", "--search", "--depth"]);
+    expect(message).toContain("--search requires a value");
+    expect(message).toContain("--depth");
+  });
+
+  it("-o 后面跟已知旗标 ⇒ 拒绝，不写出名为 --limit 的文件", () => {
+    expect(rejected(["a.md", "-o", "--limit"])).toContain("-o requires a value");
+  });
+
+  it("数值旗标后面跟已知旗标 ⇒ 拒绝", () => {
+    expect(rejected(["a.md", "--line", "--depth"])).toContain("--line requires a value");
+  });
+
+  it("字符串旗标的下一个 token 以 - 开头 ⇒ 拒绝（漏值的典型形态）", () => {
+    expect(rejected(["a.md", "--search", "-foo"])).toContain("--search requires a value");
+    expect(rejected(["a.md", "-o", "-weird.md"])).toContain("-o requires a value");
+  });
+
+  it('数值旗标放行负号形态，让范围检查报真原因（--content-offset -1 说"必须至少 0"）', () => {
+    expect(rejected(["a.md", "--line", "1", "--content-offset", "-1"])).toContain(
+      "--content-offset must be at least 0",
+    );
+  });
+
+  it("--flag=value 是逃生门：值以 - 开头也能传", () => {
+    expect(ok(["a.md", "--search=-foo"])).toMatchObject({ action: "search", query: "-foo" });
+    expect(ok(["a.md", "-o=-weird.md"])).toMatchObject({ action: "outline", outputPath: "-weird.md" });
+  });
+
+  it("--flag=value 同样支持数值与重复检测", () => {
+    expect(ok(["a.md", "--line=42"])).toMatchObject({ action: "section", sectionLine: 42 });
+    expect(rejected(["a.md", "--line=1", "--line", "2"])).toContain("duplicate option: --line");
+    expect(rejected(["a.md", "--line=1", "--line=2"])).toContain("duplicate option: --line");
+  });
+
+  it("--flag=value 的值里允许再出现 =（路径常见）", () => {
+    expect(ok(["a.md", "-o=a=b.md"])).toMatchObject({ outputPath: "a=b.md" });
+  });
+
+  it("未知旗标的 = 形态同样拒", () => {
+    expect(rejected(["a.md", "--nope=1"])).toContain("unknown option: --nope");
+  });
+});
+
+/**
+ * 2026-11-14 审查返修：FLAG_TO_KEY 原是对象字面量，`--__proto__`、`--constructor`、`--toString`
+ * 会沿原型链被当成真旗标。改用 Map 后只认自己有的键。
+ */
+describe("原型链污染面：原型属性名不是旗标", () => {
+  it("--__proto__ / --constructor / --toString / --hasOwnProperty 全部按未知旗标拒", () => {
+    for (const bad of ["--__proto__", "--constructor", "--toString", "--hasOwnProperty", "--valueOf"]) {
+      expect(rejected(["a.md", bad]), `${bad} should be rejected`).toContain(`unknown option: ${bad}`);
+    }
+  });
+
+  it("裸 --proto 之类也不因原型而通过", () => {
+    expect(rejected(["a.md", "--isPrototypeOf"])).toContain("unknown option: --isPrototypeOf");
+  });
+});
+
+/** outline 续读旗标（2026-11-14 审查返修：stderr 曾印 CLI 没有的 --outline-from-line） */
+describe("--outline-from-line 与 --doc-version", () => {
+  it("--outline-from-line 单独给 ⇒ 仍是 outline 动作", () => {
+    expect(ok(["a.md", "--outline-from-line", "50"])).toEqual({
+      action: "outline",
+      path: "a.md",
+      outlineFromLine: 50,
+    });
+  });
+
+  it("与 --doc-version 同给 ⇒ 两个值都带（MCP 的续读契约要求同给）", () => {
+    expect(ok(["a.md", "--outline-from-line", "50", "--doc-version", "abc123"])).toEqual({
+      action: "outline",
+      path: "a.md",
+      outlineFromLine: 50,
+      docVersion: "abc123",
+    });
+  });
+
+  it("--outline-from-line 0 拒（zod 是 min 1）", () => {
+    expect(rejected(["a.md", "--outline-from-line", "0"])).toContain("--outline-from-line must be at least 1");
+  });
+
+  it("--doc-version 不属于 section / search 动作", () => {
+    expect(rejected(["a.md", "--line", "3", "--doc-version", "x"])).toContain(
+      "--doc-version does not apply to the section action",
+    );
+    expect(rejected(["a.md", "--search", "q", "--doc-version", "x"])).toContain(
+      "--doc-version does not apply to the search action",
+    );
+  });
+
+  it("--outline-from-line 不属于 section / search 动作", () => {
+    expect(rejected(["a.md", "--line", "3", "--outline-from-line", "9"])).toContain(
+      "--outline-from-line does not apply to the section action",
+    );
+  });
+
+  it("--depth 不属于 outline 动作（含带续读游标的情形）", () => {
+    expect(rejected(["a.md", "--outline-from-line", "9", "--depth", "1"])).toContain(
+      "--depth does not apply to the outline action",
+    );
+  });
+});
