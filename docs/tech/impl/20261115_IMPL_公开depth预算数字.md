@@ -102,3 +102,20 @@
 | `npm run check:full` | 全部 13 项通过（首跑仅 `section_chunk_hot` 稳态噪声判红，复跑 0.191ms 通过；其余项稳定） |
 
 `section_chunk_hot` 的偶发抖动属共享机器噪声：同一二进制、同一基线，单独跑 `check:perf` 时 0.161ms 通过、与全量测试抢 CPU 时偶达 0.23–0.26ms。本改动只改参数 description 字符串，不进入任何热路径，不构成回归；未改基线（改基线属放松，棘轮完整性守卫会拒）。
+
+## 七、审查收口（2026-11-15）
+
+独立会话对抗审查已**放行**：**无 P0/P1**。2 条 P2 均为记档级、非阻断，本轮记档不改：
+
+- **P2-1 PRD 字面量与 CONFIG 的漂移风险**：§二把预算口径以 6000 / 16000 两个具体数字写进 PRD `depth` schema 描述，而代码侧描述串本体是从 `CONFIG` 插值的。日后若调整 `CONFIG` 取值，PRD 里这两处字面量不会自动跟随，存在漂移。属口径同步的维护成本，非本次缺陷；记档待将来调整 `CONFIG` 时一并复核 PRD，本条不改。
+- **P2-2 新测试可再收紧**：`tests/smoke/depth-budget-description.test.ts` 现断言描述含 `CONFIG` 插值后的预算数与 `next_content_offset`，已覆盖主路径；可再补对工具/参数描述长度双闸的程序化复核，属可加强项，不影响放行。记档不改。
+
+审查方独立复跑（2026-11-15，Asia/Shanghai，工作区为本改动后状态）：
+
+| 命令 | 结果 |
+| :--- | :--- |
+| `npm test -- tests/smoke/depth-budget-description.test.ts` | 1 passed |
+| `npm test -- tests/smoke/handshake.test.ts` | 25 passed |
+| `npm run check:fast` | 8/8 通过 |
+
+审查方另自建巨节独立实测（与 §四口径一致）：`depth=0` 实交 `content` 5948 字节 ≤ 6000（`sectionByteBudget`）、`depth=1` 实交 15924 字节 ≤ 16000（`depthByteBudget`），两次均 `truncated=true` 且带 `next_content_offset`。描述里印的两个预算数与实交上限一致，「超上限即截断并回游标」的语义成立。
