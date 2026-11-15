@@ -87,7 +87,7 @@ const TOOLS: Array<{
       depth: {
         type: "integer",
         default: 0,
-        description: `Subsection expansion depth from 0 to 6; the default is 0. 0 returns only the section's direct content; 1 includes one subsection level; higher values recurse further. Expansion is budget-capped and truncates in document order. Omitted subsections are marked in children with omitted=true. The children navigation prefix has independent ${CONFIG.sectionChildrenMaxCount}-entry and ${CONFIG.sectionChildrenMaxBytes}-byte caps; follow children_outline_from_line to smart_read_outline when children_truncated=true.`,
+        description: `Subsection expansion depth from 0 to 6; the default is 0. 0 returns only the section's direct content; 1 includes one subsection level; higher values recurse further. Body budget: depth=0 delivers at most about ${CONFIG.sectionByteBudget} UTF-8 bytes of direct content in one call; depth>=1 caps total expanded content at about ${CONFIG.depthByteBudget} UTF-8 bytes. Exceeding the budget truncates in document order and returns next_content_offset to resume. Omitted subsections are marked in children with omitted=true. The children navigation prefix has independent ${CONFIG.sectionChildrenMaxCount}-entry and ${CONFIG.sectionChildrenMaxBytes}-byte caps; follow children_outline_from_line to smart_read_outline when children_truncated=true.`,
       },
       content_offset: {
         type: "integer",
