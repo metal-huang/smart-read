@@ -271,16 +271,29 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 **用户配置文件：`~/.smartread/config.json`**（安全边界 + 便利开关，用文件不用环境变量）
 
 ```json
-{ "allowedDirs": ["/path/to/docs", "/path/to/projects"], "maxFileSizeBytes": 524288, "telemetry": { "enabled": true }, "outlineFirstLineEnabled": true, "outlineFirstLineChars": 40, "tagTokenizer": "icu" }
+{ "allowedDirs": ["/path/to/docs", "/path/to/projects"], "maxFileSizeBytes": 524288, "telemetry": { "enabled": true }, "outlineFirstLineEnabled": true, "outlineFirstLineChars": 40, "tagTokenizer": "icu", "encodingDetector": "off" }
 ```
 
 - **没有这个文件 = 全放行**（个人使用零摩擦）。
 - 有文件但读不出来（JSON 语法错、字段类型错）= **拒绝一切读取并说明原因**：白名单是你显式划的边界，静默失效比报错危险。
 - 比对前先 `realpath` 解析，符号链接逃不出去；Windows 下大小写与正反斜杠已归一。
 - `allowedDirs` 里 `~` 可指主目录：`~/docs`、`~\docs`、`~` 本身都会展开；`~user`、`$HOME`、`%USERPROFILE%` 不展开也不报错（请写绝对路径）。展开只是写法便利、不圈禁在主目录内——`~/../etc` 与直接写绝对路径等价（配置文件本身就是信任根）。
-- 便利字段（`telemetry` / `structureQuality` / `outlineFirstLineEnabled` / `outlineFirstLineChars` / `tagTokenizer`）解读失败只回退默认，不牵连读取，但启动时会在 stderr 逐条点名是哪个字段写错了。`telemetry`、`structureQuality` 必须写成 `{ "enabled": true }` 这种对象形态，写成 `"telemetry": true` 会被忽略（会收到提醒）。
+- 便利字段（`telemetry` / `structureQuality` / `outlineFirstLineEnabled` / `outlineFirstLineChars` / `tagTokenizer` / `encodingDetector`）解读失败只回退默认，不牵连读取，但启动时会在 stderr 逐条点名是哪个字段写错了。`telemetry`、`structureQuality` 必须写成 `{ "enabled": true }` 这种对象形态，写成 `"telemetry": true` 会被忽略（会收到提醒）。
 - `tagTokenizer`（大纲 tags 的切词策略，默认 `icu`）：`icu` 用 Node 内置的 `Intl.Segmenter`，零依赖零数据文件；`jieba` 会探测本机安装的 `@node-rs/jieba`（本工具不自带，需你在自己的项目里装），没装到则回退 `icu` 并在启动时点名；`auto` 有则用、无则静默回退 `icu`。
+- `encodingDetector`（可选旧编码探测，默认 `off`）：`off` 从不加载探测器，非 UTF-8 文件回退按 GB18030 解码；`chardet` 会探测本机安装的 `chardet`（本工具不自带，需你在自己的项目里装），没装到则回退 GB18030 并在启动时点名；`auto` 有则用、无则静默回退 GB18030。
 - 遥测开了之后日志落在 **`~/.smartread/metrics/YYYYMMDD.jsonl`**（按日切分，只记元数据、永不记文档内容，写失败静默）。回读出周级轨迹报告：`npm run analyze:metrics [天数=7]`。
+
+**编码支持（2026-11-16）**
+
+读取时按固定顺序把字节解成文本，零依赖：
+
+- **先嗅 BOM**：`EF BB BF` → UTF-8（剥 BOM）；`FF FE` → UTF-16LE（剥 BOM）；`FE FF` → UTF-16BE（剥 BOM）。BOM 嗅探先于二进制嗅探，所以 UTF-16 文件不会再因含 NUL 字节被误判成二进制。
+- **无 BOM**：严格 UTF-8 解码。合法 UTF-8（有无 BOM）结果与过去逐字节一致，不加 notice。
+- **不是合法 UTF-8**：默认按 **GB18030** 解码（GBK 超集，覆盖简体中文 Windows 常见文件）。每个非 UTF-8 解码都会加一条英文 notice 说明所用编码。
+- **可选旧编码探测**：Big5 / Shift-JIS 等旧编码，装上可选的 `chardet` 包（本工具不自带、不进依赖）并把 `"encodingDetector"` 设为 `"auto"`（或 `"chardet"`）。只有编码落在已知集合且置信度 ≥ 0.6 才采信，否则回退 GB18030。探测不可用时，notice 会提示安装 `chardet` 并把 `encodingDetector` 设为 `auto`。
+- **既非 UTF-8 也非 GB18030**：业务失败，绝不返回乱码。
+
+三个工具（`outline` / `section` / `search`）带同一份按文档的编码 notice；走现有 `notices` 通道，不新增 payload 字段。
 
 **开关：正文首行进不进目录（默认关）**
 

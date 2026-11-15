@@ -46,6 +46,9 @@ function isWithin(dir: string, target: string): boolean {
 /** 配置文件里 tagTokenizer 的合法取值（DESIGN 20261009 裁定 T3） */
 export type TagTokenizerChoice = "icu" | "jieba" | "auto";
 
+/** 配置文件里 encodingDetector 的合法取值（DESIGN 20261116 非UTF8编码处理 §四）：off 默认 */
+export type EncodingDetectorChoice = "off" | "chardet" | "auto";
+
 export class AccessPolicy {
   /** null = 未设白名单（全放行） */
   private allowedDirs: string[] | null = null;
@@ -59,6 +62,8 @@ export class AccessPolicy {
     outlineFirstLineEnabled: boolean;
     outlineFirstLineChars: number;
     tagTokenizer: TagTokenizerChoice;
+    /** 非 UTF-8 编码探测器开关（DESIGN 20261116 §四）：off 默认从不加载；chardet 显式；auto 装了就用 */
+    encodingDetector: EncodingDetectorChoice;
     /** 实验性结构质量评分（默认关，2026-10-16 裁定；指标口径重校准完成前不作行为依据） */
     structureQualityEnabled: boolean;
   };
@@ -72,6 +77,7 @@ export class AccessPolicy {
       outlineFirstLineEnabled: CONFIG.outlineFirstLineEnabled,
       outlineFirstLineChars: CONFIG.outlineFirstLineChars,
       tagTokenizer: "icu",
+      encodingDetector: "off",
       structureQualityEnabled: false,
     };
     this.load();
@@ -173,6 +179,14 @@ export class AccessPolicy {
       if (v === "icu" || v === "jieba" || v === "auto") this.convenience.tagTokenizer = v;
       else
         this.warnings.push(`tagTokenizer 必须是 "icu"/"jieba"/"auto"（收到 ${JSON.stringify(v)}），已回退默认（icu）`);
+    }
+    if ("encodingDetector" in obj) {
+      const v = obj.encodingDetector;
+      if (v === "off" || v === "chardet" || v === "auto") this.convenience.encodingDetector = v;
+      else
+        this.warnings.push(
+          `encodingDetector 必须是 "off"/"chardet"/"auto"（收到 ${JSON.stringify(v)}），已回退默认（off）`,
+        );
     }
     if ("structureQuality" in obj) {
       const rec = obj.structureQuality;

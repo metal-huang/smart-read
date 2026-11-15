@@ -31,6 +31,7 @@ import { identityKey } from "../pathIdentity.js";
 import { handleOutline, handleSection, handleSearch } from "../router.js";
 import { Runtime } from "../runtime.js";
 import { resolveTagTokenizer } from "../search/wordTokenizer.js";
+import { resolveEncodingDetector } from "../pipeline/encodingDetector.js";
 import { UNVERIFIED_DOC_VERSION, type Envelope } from "../types.js";
 import type { CliOptions } from "./args.js";
 import { composeOutput, outlineWindowText, searchText, sectionText } from "./render.js";
@@ -289,6 +290,11 @@ async function runSearch(
 async function createRuntime(needsTagTokenizer: boolean): Promise<{ rt: Runtime; warnings: string[] }> {
   const rt = new Runtime();
   const warnings: string[] = [];
+  // 编码探测器（DESIGN 20261116 §四-4）：chardet 探测是动态 import，只能在异步入口做，且首个请求前回填。
+  // 三个动作都要解码，故无论 action 都解析；显式 chardet 不可用的回退在此点名。
+  const encoding = await resolveEncodingDetector(rt.policy.convenience.encodingDetector);
+  rt.encodingDetector = encoding.detector;
+  if (encoding.warning) warnings.push(diag(`config warning: ${encoding.warning}`));
   if (needsTagTokenizer) {
     const { tokenizer, warning } = await resolveTagTokenizer(rt.policy.convenience.tagTokenizer);
     rt.tagTokenizer = tokenizer;

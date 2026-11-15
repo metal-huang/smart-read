@@ -12,6 +12,7 @@ import { noopMetricsSink, type MetricsSink } from "./metrics.js";
 import { ParseCache } from "./session/parseCache.js";
 import { createFileSink } from "./telemetry.js";
 import { createIcuTokenizer, type WordTokenizer } from "./search/wordTokenizer.js";
+import type { EncodingDetector } from "./pipeline/encodingDetector.js";
 
 export class Runtime {
   /** 进程级解析缓存（裁定 2）：跨调用共享，TTL + 字节预算双闸 */
@@ -29,6 +30,12 @@ export class Runtime {
    * 动态 import）后回填——解析在首个请求前完成，运行期只读。
    */
   tagTokenizer: WordTokenizer = createIcuTokenizer();
+  /**
+   * 可选编码探测器（DESIGN 20261116 非UTF8编码处理 §四）：默认 null = 未启用/不可用，非 UTF-8 走默认 GB18030。
+   * 生产入口（index.ts 与 cli/main.ts）在启动时按配置异步解析（chardet 探测是动态 import）后回填——
+   * 解析在首个请求前完成，运行期只读；配置取值在 policy.convenience.encodingDetector。
+   */
+  encodingDetector: EncodingDetector | null = null;
 
   constructor(options: { configPath?: string; metricsDir?: string; metricsSink?: MetricsSink } = {}) {
     this.policy = new AccessPolicy(options.configPath);

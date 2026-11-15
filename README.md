@@ -271,16 +271,29 @@ Retrieval starts with a BM25 main layer (bigrams for Chinese, plus a CJK unigram
 **User config file: `~/.smartread/config.json`** (security boundary + convenience switches, via file rather than environment variables)
 
 ```json
-{ "allowedDirs": ["/path/to/docs", "/path/to/projects"], "maxFileSizeBytes": 524288, "telemetry": { "enabled": true }, "outlineFirstLineEnabled": true, "outlineFirstLineChars": 40, "tagTokenizer": "icu" }
+{ "allowedDirs": ["/path/to/docs", "/path/to/projects"], "maxFileSizeBytes": 524288, "telemetry": { "enabled": true }, "outlineFirstLineEnabled": true, "outlineFirstLineChars": 40, "tagTokenizer": "icu", "encodingDetector": "off" }
 ```
 
 - **No such file = everything allowed** (zero friction for personal use).
 - File present but unreadable (JSON syntax error, wrong field type) = **refuse all reads and say why**: the allowlist is a boundary you drew explicitly, and silently failing open is more dangerous than an error.
 - Comparison resolves `realpath` first, so symlinks cannot escape; on Windows, case and slash direction are normalized.
 - `~` in `allowedDirs` can refer to the home directory: `~/docs`, `~\docs` and `~` itself all expand; `~user`, `$HOME`, `%USERPROFILE%` are neither expanded nor reported (use absolute paths). Expansion is only a convenience — it does not confine paths to your home directory: `~/../etc` is equivalent to writing that absolute path (the config file is itself the trust root).
-- Convenience fields (`telemetry` / `structureQuality` / `outlineFirstLineEnabled` / `outlineFirstLineChars` / `tagTokenizer`) only fall back to defaults when they cannot be interpreted; they never affect reading, but at startup each one written wrong is named on stderr. `telemetry` and `structureQuality` must be objects of the form `{ "enabled": true }`; writing `"telemetry": true` is ignored (with a notice).
+- Convenience fields (`telemetry` / `structureQuality` / `outlineFirstLineEnabled` / `outlineFirstLineChars` / `tagTokenizer` / `encodingDetector`) only fall back to defaults when they cannot be interpreted; they never affect reading, but at startup each one written wrong is named on stderr. `telemetry` and `structureQuality` must be objects of the form `{ "enabled": true }`; writing `"telemetry": true` is ignored (with a notice).
 - `tagTokenizer` (the tokenizer for outline tags, default `icu`): `icu` uses Node's built-in `Intl.Segmenter`, with zero dependencies and zero data files; `jieba` probes for a locally installed `@node-rs/jieba` (**not bundled** — install it in your own project), falls back to `icu` with a startup notice when absent; `auto` uses it when present and silently falls back to `icu` otherwise.
+- `encodingDetector` (optional legacy encoding detection, default `off`): `off` never loads a detector, so a non-UTF-8 file falls back to GB18030; `chardet` probes for a locally installed `chardet` (**not bundled** — install it in your own project) and falls back to GB18030 with a startup notice when absent; `auto` uses it when present and silently falls back to GB18030 otherwise.
 - With telemetry on, logs land in **`~/.smartread/metrics/YYYYMMDD.jsonl`** (split by day, metadata only, never document content, write failures silent). Read back a weekly trajectory report with `npm run analyze:metrics [days=7]`.
+
+**Encoding support (2026-11-16)**
+
+Reads decode bytes to text in a fixed order, zero-dependency:
+
+- **BOM first**: `EF BB BF` → UTF-8 (BOM stripped); `FF FE` → UTF-16LE (BOM stripped); `FE FF` → UTF-16BE (BOM stripped). BOM sniffing runs before binary sniffing, so a UTF-16 file is no longer rejected as binary just because it contains NUL bytes.
+- **No BOM**: strict UTF-8 decode. Valid UTF-8 (with or without BOM) is byte-for-byte identical to before and adds no notice.
+- **Not valid UTF-8**: decoded as **GB18030** by default (a superset of GBK, covering common Simplified-Chinese Windows files). Every non-UTF-8 decode adds an English notice naming the encoding used.
+- **Optional legacy detection**: for Big5 / Shift-JIS and other legacy encodings, install the optional `chardet` package (not bundled, not a dependency) and set `"encodingDetector": "auto"` (or `"chardet"`). A detected encoding is trusted only when it is in a known set and confidence ≥ 0.6; otherwise decoding falls back to GB18030. When detection is unavailable, the notice tells you to install `chardet` and set `encodingDetector` to `auto`.
+- **Neither UTF-8 nor GB18030**: a business failure, never garbled output.
+
+All three tools (`outline` / `section` / `search`) carry the same per-document encoding notice; it travels through the existing `notices` channel and adds no new payload field.
 
 **Switch: first body line in the outline (off by default)**
 

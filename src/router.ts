@@ -34,6 +34,7 @@ import { type MetricsSink } from "./metrics.js";
 import { makeDocVersion, parseCacheKey, parsedWeight } from "./session/parseCache.js";
 import { parseStructure } from "./pipeline/structureParser.js";
 import { detect } from "./pipeline/formatDetector.js";
+import { decodeBytes, sniffBom } from "./pipeline/textDecoder.js";
 import { buildLineStarts, indexSections, sliceLines } from "./pipeline/sectionIndexer.js";
 import {
   paginateOutline,
@@ -182,6 +183,29 @@ const readFailure = (tool: ToolName, absPath: string, rt: Runtime): Loaded => ({
   envelope: businessFailure(tool, readFailureReason(displayPath(absPath)), [outlineHint(absPath)], rt.metricsSink),
 });
 
+/**
+ * 字节 → 文本（DESIGN 20261116 非UTF8编码处理 §六）：BOM 嗅探必须先于 looksBinary。有文本 BOM
+ * （UTF-8/UTF-16）⇒ 跳过 looksBinary 直接按 BOM 编码解码（UTF-16 含 NUL 会被 NUL 密度闸误判二进制）；
+ * 无 BOM ⇒ 仍走现有 detect 的魔数/NUL 闸（阈值不改），再严格 UTF-8 → 默认 GB18030 → 可选探测。
+ * 失败只回原因（路径在此补齐）；成功回文本与可选的非 UTF-8 notice。
+ */
+function decodeLoadedBytes(
+  bytes: Buffer,
+  absPath: string,
+  rt: Runtime,
+): { ok: true; text: string; notice?: string } | { ok: false; reason: string } {
+  if (!sniffBom(bytes)) {
+    const sniffed = detect(absPath, bytes);
+    if (!sniffed.ok) return { ok: false, reason: sniffed.reason };
+  }
+  const decoded = decodeBytes(bytes, {
+    detector: rt.encodingDetector,
+    choice: rt.policy.convenience.encodingDetector,
+  });
+  if (!decoded.ok) return { ok: false, reason: `${decoded.reason}: ${displayPath(absPath)}` };
+  return { ok: true, text: decoded.text, notice: decoded.notice };
+}
+
 /** 解析一份文档 → 进程级共享的解析产物（设计 §3.2-2：全文 BPE 只在这里付一次） */
 function buildParsedDoc(
   absPath: string,
@@ -194,6 +218,7 @@ function buildParsedDoc(
   firstLineChars: number,
   tagTokenizer: Runtime["tagTokenizer"],
   scoreEnabled: boolean,
+  encodingNotice?: string,
 ): { doc: ParsedDoc; parseMs: number } {
   const t0 = performance.now();
   const empty = source.trim().length === 0;
@@ -225,6 +250,8 @@ function buildParsedDoc(
     score,
     frontmatter: parse.frontmatter,
     frontmatterRaw: parse.frontmatterRaw,
+    // 非 UTF-8 解码公告随文档缓存：同字节同编码下稳定，三条响应共用（DESIGN 20261116 §七）
+    encodingNotice,
     // 折叠后的呈现序列随文档版本缓存：翻页请求因此只付窗口成本（设计 §4.2-6）
     // 呈现序列随文档缓存：开关与首行长度（裁定 21）取的是 Runtime 构造时读定的 config，
     // 而解析缓存也按 Runtime 实例持有，故缓存不会跨配置串味（2026-10-06 缺陷 1 修复：
@@ -388,12 +415,13 @@ async function loadDocByPath(
         return readFailure(tool, absPath, rt);
       }
     }
-    // G1 魔数嗅探 + BOM 剥离（BOM 留着会让首行标题变成 "\uFEFF# 标题"，D 组保真与文档头识别一起破）
-    const sniffed = detect(absPath, bytes);
-    if (!sniffed.ok) {
+    // 解码（DESIGN 20261116 §六）：BOM 嗅探先于 looksBinary——有文本 BOM 跳过魔数/NUL 闸，
+    // 无 BOM 仍走现有 detect（魔数与 NUL 阈值不变）。BOM 剥离与严格 UTF-8/GB18030/探测都在 decodeLoadedBytes。
+    const decoded = decodeLoadedBytes(bytes, absPath, rt);
+    if (!decoded.ok) {
       return {
         ok: false,
-        envelope: businessFailure(tool, sniffed.reason, [outlineHint("<markdown_file_path>")], rt.metricsSink),
+        envelope: businessFailure(tool, decoded.reason, [outlineHint("<markdown_file_path>")], rt.metricsSink),
       };
     }
     const built = buildParsedDoc(
@@ -402,11 +430,12 @@ async function loadDocByPath(
       docVersion,
       Number(statResult.mtimeMs),
       Number(statResult.size),
-      bytes.toString("utf8").replace(/^\uFEFF/, ""),
+      decoded.text,
       rt.policy.convenience.outlineFirstLineEnabled,
       rt.policy.convenience.outlineFirstLineChars,
       rt.tagTokenizer,
       rt.policy.convenience.structureQualityEnabled,
+      decoded.notice,
     );
     parsed = built.doc;
     parseMs = built.parseMs;
@@ -644,6 +673,8 @@ function outlineEnvelope({
   );
 
   const notices: string[] = [];
+  // 非 UTF-8 解码公告（DESIGN 20261116 §七）：同一文档所有窗口一致，随文档缓存；UTF-8 无此条
+  if (p.encodingNotice) notices.push(p.encodingNotice);
   if (isFirstWindow) {
     notices.push(
       "Outline format: each row is `title {start-end children_count size_bytes}`, optionally followed by `[tags]`; start/end are one-based source lines, and size_bytes is UTF-8 bytes",
@@ -1008,6 +1039,8 @@ interface SectionEnvelopeOptions {
 
 /** section 两个出口共用的纯输入构造；最终序列化回校的候选响应不得提前写遥测。 */
 function sectionEnvelopeInput(p: ParsedDoc, opts: SectionEnvelopeOptions): EnvelopeInput {
+  // 非 UTF-8 解码公告（DESIGN 20261116 §七）：置顶，UTF-8 无此条；与本次定位/续读 notice 并列
+  const notices = p.encodingNotice ? [p.encodingNotice, ...opts.notices] : opts.notices;
   return {
     tool: "smart_read_section",
     docVersion: opts.docVersion,
@@ -1015,7 +1048,7 @@ function sectionEnvelopeInput(p: ParsedDoc, opts: SectionEnvelopeOptions): Envel
     structureLevelReason: p.structureLevelReason,
     payload: opts.payload,
     nextActionsHint: opts.hints,
-    notices: opts.notices.length > 0 ? opts.notices : undefined,
+    notices: notices.length > 0 ? notices : undefined,
     truncated: opts.truncated,
     cacheHit: opts.cacheHit,
     path: p.absPath,
@@ -1417,6 +1450,8 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
       if (formatted.truncated) hints.push(searchHint(p.absPath));
     }
     const notices: string[] = [];
+    // 非 UTF-8 解码公告（DESIGN 20261116 §七）：UTF-8 无此条
+    if (p.encodingNotice) notices.push(p.encodingNotice);
     const delivered = hits.slice(0, formatted.shownHits);
     if (delivered.some((hit) => hit.method !== "exact")) {
       notices.push(

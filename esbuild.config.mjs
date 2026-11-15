@@ -9,6 +9,9 @@
  * 仅 @node-rs/jieba 保持 external：可选分词器，运行时 import 探测 + createRequire(cwd)
  * 二段解析（src/search/wordTokenizer.ts），打进产物会破坏用户侧按字面量探测的语义；
  * 探测失败回退 ICU 的既有用例照跑。node 内置模块由 platform=node 自动 external。
+ * `chardet`（2026-11-16 可选编码探测器，DESIGN 20261116 非UTF8编码处理 §四）同样 external：
+ * 零依赖选配，运行时 import 探测 + createRequire(cwd)（src/pipeline/encodingDetector.ts），
+ * 绝不打包进 dist——发布物仍不带任何第三方编码库。
  */
 import { rmSync } from "node:fs";
 import { build } from "esbuild";
@@ -35,6 +38,6 @@ await build({
   minify: false,
   // 不加 banner shebang：两个入口源文件各自自带一行，esbuild 原样保留在产物首行；
   // 再加 banner 会出双 shebang，Node 只剥第一行，第二行直接语法错误（release 冒烟 2026-10-12 实逮）
-  external: ["@node-rs/jieba", "@node-rs/jieba/*"],
+  external: ["@node-rs/jieba", "@node-rs/jieba/*", "chardet"],
   logLevel: "info",
 });
