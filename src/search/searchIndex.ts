@@ -11,7 +11,7 @@
  * 2026-09-27 裁定②起仅 ASCII 词参与扩展，CJK 查询零命中即空）。
  * 索引按文档版本随 ParsedDoc 缓存，文档一改即整体重建（mtime 键控，无需增量）。
  */
-import { tokenize, tokenizeForIndex } from "./tokenizer.js";
+import { tokenize, tokenizeForIndex, tokenizePreservingCase } from "./tokenizer.js";
 import { bm25Score, fuzzyExpand } from "./bm25.js";
 import { sliceLines } from "../pipeline/sectionIndexer.js";
 import { createIcuTokenizer, type WordTokenizer } from "./wordTokenizer.js";
@@ -140,29 +140,45 @@ export interface SearchHit {
   method: "exact" | "partial" | "fuzzy";
 }
 
+/** 命中档位：兜底层整层恒标 fuzzy；主层按行级命中词数分 exact/partial（抽成函数压 collectHits 复杂度） */
+function hitMethod(layer: "bm25" | "fuzzy", matched: number, total: number): SearchHit["method"] {
+  if (layer === "fuzzy") return "fuzzy";
+  return matched === total ? "exact" : "partial";
+}
+
+/** 命中排序：分降序，同分按行号升序 */
+const byScoreThenLine = (a: SearchHit, b: SearchHit): number => b.score - a.score || a.line - b.line;
+
 /** 用打分词集扫正分节的属主行，产出行级命中；按（分降序, 行号升序）排序。
- *  layer 只区分主层/兜底：兜底整层恒标 fuzzy（裁定 3 不混合）；主层按行级命中词数分 exact/partial。 */
-function collectHits(index: SearchIndex, terms: readonly string[], layer: "bm25" | "fuzzy"): SearchHit[] {
+ *  layer 只区分主层/兜底：兜底整层恒标 fuzzy（裁定 3 不混合）；主层按行级命中词数分 exact/partial。
+ *  caseSensitive（2026-11-16）：为 true 时行级判定改用保留大小写的切词与词集，要求大小写完全一致。 */
+function collectHits(
+  index: SearchIndex,
+  terms: readonly string[],
+  layer: "bm25" | "fuzzy",
+  caseSensitive = false,
+): SearchHit[] {
   const termSet = new Set(terms);
+  // 候选打分恒走小写 tf（DESIGN 20261115 §2：小写是大写的超集，不会漏候选）。case_sensitive
+  // 时 terms 是原样大小写，打分前折叠成小写才对得上索引词表；行级判定则用原样 terms 与原样行词表比。
+  const scoreTerms = caseSensitive ? terms.map((t) => t.toLowerCase()) : terms;
+  const lineTokensOf: (text: string) => string[] = caseSensitive
+    ? (text) => tokenizePreservingCase(text, true)
+    : indexTokens;
   const corpus = { docFreq: index.docFreq, docCount: index.docs.length };
   const hits: SearchHit[] = [];
   for (const doc of index.docs) {
-    const score = bm25Score(terms, doc.tf, corpus);
+    const score = bm25Score(scoreTerms, doc.tf, corpus);
     if (score <= 0) continue;
     for (const n of doc.lines) {
-      const lineTokens = new Set(indexTokens(sliceLines(index.source, index.lineStarts, n, n)));
+      const lineTokens = new Set(lineTokensOf(sliceLines(index.source, index.lineStarts, n, n)));
       let matched = 0;
       for (const t of termSet) if (lineTokens.has(t)) matched++;
       if (matched === 0) continue;
-      hits.push({
-        line: n,
-        docId: doc.id,
-        score,
-        method: layer === "fuzzy" ? "fuzzy" : matched === termSet.size ? "exact" : "partial",
-      });
+      hits.push({ line: n, docId: doc.id, score, method: hitMethod(layer, matched, termSet.size) });
     }
   }
-  return hits.sort((a, b) => b.score - a.score || a.line - b.line);
+  return hits.sort(byScoreThenLine);
 }
 
 /**
@@ -172,12 +188,28 @@ function collectHits(index: SearchIndex, terms: readonly string[], layer: "bm25"
  * 回带 `terms` = 本层实际使用的词集（主层=切词去重，兜底层=扩展后词表）：
  * 命中行聚焦取窗的定位词源（2026-10-10）——兜底层命中的行含的是扩展词而非原始查询词，
  * 聚焦必须拿扩展词去行内 indexOf 才找得到命中点。
+ *
+ * `caseSensitive`（2026-11-16，可选，默认 false）：为 true 时查询词按原样大小写切词，
+ * 行级命中要求大小写完全一致；且**关闭 fuzzy 兜底层**（零命中即空 + 建议）。缺省 false 时
+ * 代码路径与今天逐字节一致。CJK 无大小写，两种模式结果应一致。
  */
-export function runSearch(index: SearchIndex, query: string): { hits: SearchHit[]; terms: string[] } {
-  const queryTerms = [...new Set(tokenize(query))];
+export function runSearch(
+  index: SearchIndex,
+  query: string,
+  caseSensitive = false,
+): { hits: SearchHit[]; terms: string[] } {
+  // 缺省（caseSensitive=false）走 tokenize，逐字节保留原有「一律不分大小写」行为。
+  const queryTerms = [...new Set(caseSensitive ? tokenizePreservingCase(query) : tokenize(query))];
   if (queryTerms.length === 0) return { hits: [], terms: [] };
-  const hits = collectHits(index, queryTerms, "bm25");
-  if (hits.length > 0) return { hits, terms: queryTerms };
+  const hits = collectHits(index, queryTerms, "bm25", caseSensitive);
+  if (hits.length > 0) {
+    // 命中行聚焦在行的小写形上定位（hitFormat），terms 需折叠成小写才找得到出现位置；
+    // case_sensitive 命中已保证精确大小写存在，折叠只改字符不改下标，聚焦结果不变。
+    return { hits, terms: caseSensitive ? queryTerms.map((t) => t.toLowerCase()) : queryTerms };
+  }
+  // case_sensitive 关闭英文拼写容错兜底层（DESIGN 20261115 §3.2）：零命中即返回空，
+  // 不返回大小写折叠词表上的拼写变体（那与「必须同大小写」自相矛盾）。
+  if (caseSensitive) return { hits: [], terms: [] };
   const expanded = [...new Set(queryTerms.flatMap((t) => fuzzyExpand(t, index.vocab)))];
   if (expanded.length === 0) return { hits: [], terms: [] };
   return { hits: collectHits(index, expanded, "fuzzy"), terms: expanded };

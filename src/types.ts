@@ -70,6 +70,12 @@ export interface SearchArgs {
   limit?: number;
   /** 每条命中前后各带 N 行上下文（裁定 2：grep 的 :/- 惯例，默认 0 只给命中行） */
   context?: number;
+  /**
+   * 大小写敏感开关（2026-11-16，可选布尔，默认 false＝现有「一律不分大小写」行为逐字节不变）。
+   * 为 true 时查询词与命中行按原样大小写切词比对，且关闭英文拼写容错兜底层（零命中即空）。
+   * 不改索引结构、不增内存，也不改 context/limit/聚焦/40 KB 预算与 total_hits/shown_hits 口径。
+   */
+  case_sensitive?: boolean;
 }
 
 /** 公共响应包装（PRD §3.2；2026-10-02 裁定 31 起无 session_id——全面无状态，版本一致性走 doc_version 戳） */

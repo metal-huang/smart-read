@@ -9,8 +9,12 @@ export const CJK_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{
 /**
  * 全量 token 正则：英文/数字/下划线连串 + CJK 连串。wordTokenizer（大纲 tags 的词级切分）
  * 复用它保证英文词元行为与 tokenize 逐字一致——两边只允许 CJK run 的处理方式不同。
+ *
+ * 字符类含大写 A-Z（2026-11-16 case_sensitive 落地）：保留大小写的切词必须能识别大写字母，
+ * 否则 `Install` 只会切出 `nstall`。既有调用方（tokenize / tokenizeForIndex / wordTokenizer /
+ * wordStarts）一律先 `toLowerCase()` 再匹配，折叠后不再有大写字母，故加入 A-Z 对它们逐字节无影响。
  */
-export const TOKEN_RE = /[a-z0-9_]+|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+export const TOKEN_RE = /[a-zA-Z0-9_]+|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
 
 /**
  * 一个 CJK run 的 token 流：双字滑窗 bigram；`withUnigrams` 时再按**字位**补单字
@@ -47,6 +51,22 @@ export function tokenizeForIndex(text: string): string[] {
   for (const match of text.toLowerCase().matchAll(TOKEN_RE)) {
     const run = match[0];
     tokens.push(...(CJK_RUN.test(run) ? cjkTokens(run, true) : [run]));
+  }
+  return tokens;
+}
+
+/**
+ * 保留大小写的切词（2026-11-16 case_sensitive 开关，DESIGN 20261115 §4.1）。
+ * 与 `tokenize` / `tokenizeForIndex` 等价，唯一区别是**不做 `toLowerCase`**：查询词与命中行
+ * 都按原样大小写切词，`Install` 与 `install` 是两个不同词元。复用同一 `TOKEN_RE`，不另立正则。
+ * `withUnigrams=true` 时行为对齐 `tokenizeForIndex`（CJK run 补单字），供行级判定使用，
+ * 从而让 CJK 单字查询在两种模式下命中行一致（CJK 无大小写，两模式结果应逐行相同）。
+ */
+export function tokenizePreservingCase(text: string, withUnigrams = false): string[] {
+  const tokens: string[] = [];
+  for (const match of text.matchAll(TOKEN_RE)) {
+    const run = match[0];
+    tokens.push(...(CJK_RUN.test(run) ? cjkTokens(run, withUnigrams) : [run]));
   }
   return tokens;
 }

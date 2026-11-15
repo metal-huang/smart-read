@@ -48,15 +48,17 @@ const TOOL_DESCRIPTION_CONTRACTS: Record<string, readonly RegExp[]> = {
     /path anchors the document \(re-anchors on every call\)/i,
   ],
 };
+/** 三个工具的 path 参数契约逐字相同（roots / 多根 / 零命中 / cwd 回退）；抽成一份减少重复并守住 max-lines 预算 */
+const PATH_PARAM_CONTRACT = [
+  /one existing match is read/i,
+  /multiple matches return candidates/i,
+  /zero matches report the roots/i,
+  /server cwd/i,
+  /reported in notices/i,
+] as const;
 const PARAMETER_CONTRACTS: Record<string, Record<string, readonly RegExp[]>> = {
   smart_read_outline: {
-    path: [
-      /exactly one existing match is read/i,
-      /multiple matches return candidates/i,
-      /zero matches report the roots/i,
-      /server cwd/i,
-      /reported in notices/i,
-    ],
+    path: PATH_PARAM_CONTRACT,
     outline_from_line: [
       /one-based source line/i,
       /outline continuation/i,
@@ -107,23 +109,11 @@ const PARAMETER_CONTRACTS: Record<string, Record<string, readonly RegExp[]>> = {
       /outside the section fails/i,
       /content_offset takes precedence when both are provided/i,
     ],
-    path: [
-      /one existing match is read/i,
-      /multiple matches return candidates/i,
-      /zero matches report the roots/i,
-      /server cwd/i,
-      /reported in notices/i,
-    ],
+    path: PATH_PARAM_CONTRACT,
   },
   smart_read_search: {
-    query: [/from 1 to 1000 unicode codepoints/i, /case-insensitive/i, /empty result is not an error/i],
-    path: [
-      /one existing match is read/i,
-      /multiple matches return candidates/i,
-      /zero matches report the roots/i,
-      /server cwd/i,
-      /reported in notices/i,
-    ],
+    query: [/from 1 to 1000 unicode codepoints/i, /case-insensitive by default/i, /empty result is not an error/i],
+    path: PATH_PARAM_CONTRACT,
     limit: [
       /from 1 to 100/i,
       /default is 100/i,
@@ -132,6 +122,14 @@ const PARAMETER_CONTRACTS: Record<string, Record<string, readonly RegExp[]>> = {
       /shown_hits reports those returned/i,
     ],
     context: [/before and after each hit/i, /from 0 to 50/i, /default is 0/i, /larger values are capped at 50/i],
+    case_sensitive: [
+      /optional boolean, default false/i,
+      /exact case/i,
+      /spelling-variant fuzzy fallback is disabled/i,
+      /zero hits return an empty list/i,
+      /CJK has no case/i,
+      /does not change context, limit, hit-line focusing/i,
+    ],
   },
 };
 
@@ -175,7 +173,7 @@ function expectDescriptionBudgets(tools: Tool[]): void {
       parameterCount++;
     }
   }
-  expect(parameterCount).toBe(14);
+  expect(parameterCount).toBe(15);
 }
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
@@ -275,7 +273,7 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     // 裁定 28：search 的 path 同样必填（搜索范围就是 path 指定的这一份文档）
     expect(requiredOf("smart_read_search")).toEqual(["query", "path"]);
     // 批 B 裁定 1/2：limit 控制条数闸（默认/上限 100），context 给 grep 式前后文（默认 0）
-    expect(propsOf("smart_read_search")).toEqual(["query", "path", "limit", "context"]);
+    expect(propsOf("smart_read_search")).toEqual(["query", "path", "limit", "context", "case_sensitive"]);
   });
 
   it("每个工具都有非空英文 description，且实质承载 WHEN、竞争指令与下钻契约", async () => {
@@ -295,7 +293,7 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     }
   });
 
-  it("14 处参数 description 非空、无 CJK，并实质承载 A.4 填参契约", async () => {
+  it("15 处参数 description 非空、无 CJK，并实质承载 A.4 填参契约", async () => {
     const { client } = await setup();
     const { tools } = await client.listTools();
     const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool])) as Record<string, Tool>;
@@ -317,7 +315,7 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
         checked++;
       }
     }
-    expect(checked).toBe(14);
+    expect(checked).toBe(15);
   });
 
   it("model-visible 的 children 与折叠预算值随 CONFIG 同步", async () => {

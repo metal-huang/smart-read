@@ -53,8 +53,11 @@ async function mcpSection(path: string, loc: { heading?: string; sectionLine?: n
   );
 }
 
-async function mcpSearch(path: string, query: string): Promise<Envelope> {
-  return handleSearch({ path, query }, mcpRuntime());
+async function mcpSearch(path: string, query: string, caseSensitive?: boolean): Promise<Envelope> {
+  return handleSearch(
+    { path, query, ...(caseSensitive === undefined ? {} : { case_sensitive: caseSensitive }) },
+    mcpRuntime(),
+  );
 }
 
 /** 从 MCP 响应里取某段 payload 文本（形态不符时直接失败，不静默返回 undefined） */
@@ -534,5 +537,57 @@ describe("审查返修：输出与管道边界", () => {
     expect(r.stderr).toContain("--outline-from-line requires --doc-version");
     // 不得把缺戳误报成"戳与当前版本不符"——那是错戳的归因，不是缺戳的
     expect(r.stderr).not.toContain("doc_version does not match");
+  });
+});
+
+describe("--case-sensitive 与 MCP 对照一致（2026-11-16）", () => {
+  const CS_DOC = join(TMP, "case-sensitive.md");
+  // 行号：1 标题 / 2 Install / 3 install / 4 INSTALL
+  const ensureCaseDoc = () =>
+    writeFileSync(
+      CS_DOC,
+      ["# Case Doc", "Install the package.", "install the package.", "INSTALL the package."].join("\n"),
+      "utf8",
+    );
+
+  it("默认（不传）与 MCP 不区分大小写逐字节一致", async () => {
+    ensureCaseDoc();
+    const r = await runCliProcess([CS_DOC, "--search", "Install"]);
+    expect(r.code).toBe(0);
+    expectPayloadPlusOneNewline(r.stdout, payloadText(await mcpSearch(CS_DOC, "Install"), "results"));
+  });
+
+  it("--case-sensitive 与 MCP case_sensitive=true 逐字节一致，且不同于不区分大小写结果", async () => {
+    ensureCaseDoc();
+    const r = await runCliProcess([CS_DOC, "--search", "Install", "--case-sensitive"]);
+    expect(r.code).toBe(0);
+    const cs = await mcpSearch(CS_DOC, "Install", true);
+    expectPayloadPlusOneNewline(r.stdout, payloadText(cs, "results"));
+    // 与不区分大小写的结果确实不同（少掉了 install / INSTALL 两行）
+    expect(payloadText(cs, "results")).not.toBe(payloadText(await mcpSearch(CS_DOC, "Install"), "results"));
+    expect(r.stdout).toMatch(/^2 exact: /m);
+    expect(r.stdout).not.toMatch(/^3 /m);
+    expect(r.stdout).not.toMatch(/^4 /m);
+  });
+
+  it("--case-sensitive=false 等价缺省（可显式关闭）", async () => {
+    ensureCaseDoc();
+    const off = await runCliProcess([CS_DOC, "--search", "Install", "--case-sensitive=false"]);
+    const plain = await runCliProcess([CS_DOC, "--search", "Install"]);
+    expect(off.code).toBe(0);
+    expect(off.stdout).toBe(plain.stdout);
+  });
+
+  it("--case-sensitive 取值非 true/false ⇒ 用法错误退出码 2", async () => {
+    ensureCaseDoc();
+    const r = await runCliProcess([CS_DOC, "--search", "Install", "--case-sensitive=maybe"]);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain("boolean flag");
+  });
+
+  it("--case-sensitive 不属于 outline 动作 ⇒ 用法错误", async () => {
+    const r = await runCliProcess([STRUCTURED, "--case-sensitive"]);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain("does not apply to the outline action");
   });
 });

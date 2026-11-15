@@ -63,3 +63,7 @@
 2. 实现 + 测试 + 文档同步（README 双档 §3、PRD 的 search schema、AGENTS 若提及参数数则同步）。
 3. 新建 IMPL，回填本 DESIGN 指针。
 4. 独立审查、收口、台账归档。
+
+## 八、实现落地
+
+实现记录见 [IMPL search 大小写敏感开关](../tech/impl/20261116_IMPL_search大小写敏感开关.md)。

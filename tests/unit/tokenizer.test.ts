@@ -4,7 +4,7 @@
  * ②索引侧 unigram 按字位各计一次——经 bigram 中转拆字会让 run 内部字被双计、边界字单计。
  */
 import { describe, expect, it } from "vitest";
-import { tokenize, tokenizeForIndex } from "../../src/search/tokenizer.js";
+import { tokenize, tokenizeForIndex, tokenizePreservingCase } from "../../src/search/tokenizer.js";
 
 /** 孤立代理 halves（高位不在前、低位不在后的非法序列） */
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
@@ -38,5 +38,31 @@ describe("索引侧分词（tokenizeForIndex）", () => {
 
   it("英文词不带 unigram 伴生物", () => {
     expect(tokenizeForIndex("npm 安装")).toEqual(["npm", "安装", "安", "装"]);
+  });
+});
+
+describe("保留大小写切词（tokenizePreservingCase，2026-11-16 case_sensitive）", () => {
+  it("英文不折叠大小写：Install 与 install 是两个词元", () => {
+    expect(tokenizePreservingCase("Install install INSTALL")).toEqual(["Install", "install", "INSTALL"]);
+  });
+
+  it("大写首字母不被吞：Install 切出完整 Install（TOKEN_RE 含 A-Z）", () => {
+    // 若 TOKEN_RE 仍只认 a-z，会切出 "nstall"——本断言钉死大写字母被完整纳入
+    expect(tokenizePreservingCase("Install npm")).toEqual(["Install", "npm"]);
+    expect(tokenizePreservingCase("INSTALL-CMD")).toEqual(["INSTALL", "CMD"]);
+  });
+
+  it("CJK 无大小写：与 tokenize 对同一 CJK 文本逐字相同", () => {
+    const text = "安装指南";
+    expect(tokenizePreservingCase(text)).toEqual(tokenize(text));
+  });
+
+  it("withUnigrams=true 时与 tokenizeForIndex 对同一 CJK 文本逐字相同（行级判定口径）", () => {
+    const text = "安装指南";
+    expect(tokenizePreservingCase(text, true)).toEqual(tokenizeForIndex(text));
+  });
+
+  it("英文文本 withUnigrams 不添任何伴生词元", () => {
+    expect(tokenizePreservingCase("npm Install", true)).toEqual(["npm", "Install"]);
   });
 });

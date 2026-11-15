@@ -318,3 +318,43 @@ describe("--outline-from-line 与 --doc-version", () => {
     });
   });
 });
+
+/** 布尔开关 --case-sensitive（2026-11-16） */
+describe("--case-sensitive 布尔开关", () => {
+  it("裸 --case-sensitive ⇒ search 且 caseSensitive=true", () => {
+    expect(ok(["a.md", "--search", "q", "--case-sensitive"])).toEqual({
+      action: "search",
+      path: "a.md",
+      query: "q",
+      caseSensitive: true,
+    });
+  });
+
+  it("--case-sensitive=false 显式关闭 ⇒ caseSensitive=false", () => {
+    expect(ok(["a.md", "--search", "q", "--case-sensitive=false"])).toMatchObject({ caseSensitive: false });
+  });
+
+  it("布尔开关不消费下一个 token：后跟 --limit 5 各自生效", () => {
+    expect(ok(["a.md", "--search", "q", "--case-sensitive", "--limit", "5"])).toMatchObject({
+      caseSensitive: true,
+      limit: 5,
+    });
+  });
+
+  it("取值非 true/false ⇒ 拒绝并点名 boolean", () => {
+    expect(rejected(["a.md", "--search", "q", "--case-sensitive=maybe"])).toContain("boolean flag");
+  });
+
+  it("重复旗标 ⇒ 拒绝", () => {
+    expect(rejected(["a.md", "--search", "q", "--case-sensitive", "--case-sensitive"])).toContain(
+      "duplicate option: --case-sensitive",
+    );
+  });
+
+  it("不属于 outline / section 动作 ⇒ 拒绝", () => {
+    expect(rejected(["a.md", "--case-sensitive"])).toContain("--case-sensitive does not apply to the outline action");
+    expect(rejected(["a.md", "--line", "3", "--case-sensitive"])).toContain(
+      "--case-sensitive does not apply to the section action",
+    );
+  });
+});

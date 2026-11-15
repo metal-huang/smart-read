@@ -152,7 +152,7 @@ const TOOLS: Array<{
       query: {
         type: "string",
         maxLength: CONFIG.searchQueryMaxChars,
-        description: `Keyword or natural-language query, from 1 to ${CONFIG.searchQueryMaxChars} Unicode codepoints. Matching is case-insensitive. An empty result is not an error.`,
+        description: `Keyword or natural-language query, from 1 to ${CONFIG.searchQueryMaxChars} Unicode codepoints. Matching is case-insensitive by default; set case_sensitive true to require exact case. An empty result is not an error.`,
       },
       path: {
         type: "string",
@@ -168,6 +168,12 @@ const TOOLS: Array<{
         type: "integer",
         description:
           "Number of lines to include before and after each hit, from 0 to 50; the default is 0 and larger values are capped at 50. Use smart_read_section when more surrounding content is needed.",
+      },
+      case_sensitive: {
+        type: "boolean",
+        default: false,
+        description:
+          "Optional boolean, default false. When false or omitted, matching is case-insensitive exactly as before. When true, query terms and hit lines are matched with exact case: a term counts only if the line contains it with the same case. Multi-term exact/partial still applies (all terms present = exact, some = partial). The English spelling-variant fuzzy fallback is disabled in this mode, so zero hits return an empty list, not spelling variants. CJK has no case, so results are identical in both modes. Does not change context, limit, hit-line focusing, the 40 KB budget, or total_hits/shown_hits.",
       },
     },
     required: ["query", "path"],
@@ -194,6 +200,8 @@ const TOOLS: Array<{
         path: z.string().min(1, "path must not be empty"),
         limit: z.number().int().min(1, "limit must be at least 1").optional(),
         context: z.number().int().min(0, "context must not be negative").optional(),
+        // 严格布尔（2026-11-16）：非布尔（如 "true" 字符串、1）走 zod strict → -32602。
+        case_sensitive: z.boolean().optional(),
       })
       .strict(),
     handle: (args, rt, anchor) => handleSearch(args as SearchArgs, rt, anchor),

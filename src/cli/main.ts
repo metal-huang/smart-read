@@ -233,7 +233,14 @@ async function runSection(
 
 /** search：打印命中清单；零命中走退出码 1（MCP 侧是成功响应，故按条数判而非按 error 判） */
 async function runSearch(
-  options: { path: string; query: string; limit?: number; context?: number; outputPath?: string },
+  options: {
+    path: string;
+    query: string;
+    limit?: number;
+    context?: number;
+    caseSensitive?: boolean;
+    outputPath?: string;
+  },
   rt: Runtime,
 ): Promise<CliRun> {
   const envelope = await handleSearch(
@@ -242,6 +249,7 @@ async function runSearch(
       query: options.query,
       ...(options.limit === undefined ? {} : { limit: options.limit }),
       ...(options.context === undefined ? {} : { context: options.context }),
+      ...(options.caseSensitive === undefined ? {} : { case_sensitive: options.caseSensitive }),
     },
     rt,
   );

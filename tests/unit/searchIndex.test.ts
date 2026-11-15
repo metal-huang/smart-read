@@ -180,3 +180,56 @@ describe("索引侧 unigram 计数与 surrogate 安全（2026-09-26 审查返修
     expect(search("𠀀𠀁", text).map((h) => h.line)).toEqual([5]);
   });
 });
+
+describe("大小写敏感开关（runSearch caseSensitive，2026-11-16）", () => {
+  // 行号：1 标题 / 3 Alpha+beta / 4 只 Alpha / 5 只 beta / 6 Install / 7 install / 8 INSTALL
+  const CASE_DOC = [
+    "# Cases",
+    "",
+    "Alpha beta here.",
+    "Alpha only here.",
+    "beta only here.",
+    "Install package.",
+    "install package.",
+    "INSTALL package.",
+  ].join("\n");
+  const caseIdx = buildIndex(CASE_DOC);
+  const run = (query: string, cs?: boolean) => runSearch(caseIdx, query, cs).hits;
+
+  it("默认（不传）与显式 false 逐字节一致，且保持原有不区分大小写行为", () => {
+    expect(runSearch(caseIdx, "install").hits).toEqual(runSearch(caseIdx, "install", false).hits);
+    // 不区分大小写：6/7/8 三个大小写变体全命中
+    expect(
+      run("install")
+        .map((h) => h.line)
+        .sort((a, b) => a - b),
+    ).toEqual([6, 7, 8]);
+  });
+
+  it("case_sensitive=true：只有大小写完全一致的行命中，仅大小写不同的行不命中", () => {
+    expect(run("Install", true).map((h) => h.line)).toEqual([6]);
+    expect(run("install", true).map((h) => h.line)).toEqual([7]);
+    expect(run("INSTALL", true).map((h) => h.line)).toEqual([8]);
+  });
+
+  it("多词沿用 exact/partial：全含=exact，部分=partial（大小写也须一致）", () => {
+    const hits = run("Alpha beta", true);
+    const at = (line: number) => hits.find((h) => h.line === line)!.method;
+    expect(at(3)).toBe("exact"); // Alpha beta 都在
+    expect(at(4)).toBe("partial"); // 只有 Alpha
+    expect(at(5)).toBe("partial"); // 只有 beta
+  });
+
+  it("case_sensitive=true 关闭 fuzzy：只会被拼写变体命中的查询返回空（默认则命中）", () => {
+    // "instal" 与 "install" 编辑距离 1：默认经 fuzzy 命中 6/7/8；case_sensitive 零命中即空
+    expect(run("instal").length).toBeGreaterThan(0);
+    expect(run("instal", true)).toEqual([]);
+  });
+
+  it("CJK 两模式结果一致（无大小写，单字 unigram 行级判定同样生效）", () => {
+    const CJK = ["# 安装指南", "运行命令安装依赖。", "# 使用", "调用它即可。"].join("\n");
+    const idx = buildIndex(CJK);
+    expect(runSearch(idx, "安装", true).hits).toEqual(runSearch(idx, "安装", false).hits);
+    expect(runSearch(idx, "装", true).hits).toEqual(runSearch(idx, "装", false).hits);
+  });
+});

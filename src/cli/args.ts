@@ -8,7 +8,8 @@
  *
  * 参数名与 MCP 入参对齐：`--line` 是 `section_line` 的 CLI 形态、`--search` 是 `query` 的 CLI 形态，
  * `--depth` / `--content-offset` / `--start-from-line` / `--context` / `--limit` /
- * `--outline-from-line` / `--doc-version` 与入参同名同义。
+ * `--outline-from-line` / `--doc-version` 与入参同名同义；`--case-sensitive` 是布尔开关，
+ * 对应 MCP 的 `case_sensitive`（出现即为 true，缺省 false＝原行为）。
  *
  * 校验口径与 MCP 的 zod strict 一致（DESIGN §5.2：两边参数语义不漂移）：
  * - 未知旗标、重复旗标、不属于当前动作的旗标一律拒——静默忽略或取最后一个是最典型的手滑来源；
@@ -32,7 +33,7 @@ import { CONFIG } from "../config.js";
 export const USAGE = [
   "usage: smart-read <file.md> [heading] [--line N] [--search QUERY] [-o PATH]",
   "                  [--depth N] [--content-offset N] [--start-from-line N]",
-  "                  [--context N] [--limit N]",
+  "                  [--context N] [--limit N] [--case-sensitive]",
   "                  [--outline-from-line N --doc-version STAMP]",
 ].join("\n");
 
@@ -55,7 +56,15 @@ export type CliOptions =
       startFromLine?: number;
       outputPath?: string;
     }
-  | { action: "search"; path: string; query: string; limit?: number; context?: number; outputPath?: string };
+  | {
+      action: "search";
+      path: string;
+      query: string;
+      limit?: number;
+      context?: number;
+      caseSensitive?: boolean;
+      outputPath?: string;
+    };
 
 export type ParseResult = { ok: true; options: CliOptions } | { ok: false; message: string };
 
@@ -68,6 +77,7 @@ type FlagKey =
   | "startFromLine"
   | "context"
   | "limit"
+  | "caseSensitive"
   | "outlineFromLine"
   | "docVersion"
   | "output";
@@ -84,6 +94,7 @@ const FLAG_TO_KEY = new Map<string, FlagKey>([
   ["--start-from-line", "startFromLine"],
   ["--context", "context"],
   ["--limit", "limit"],
+  ["--case-sensitive", "caseSensitive"],
   ["--outline-from-line", "outlineFromLine"],
   ["--doc-version", "docVersion"],
   ["-o", "output"],
@@ -98,6 +109,7 @@ const KEY_TO_FLAG: Record<FlagKey, string> = {
   startFromLine: "--start-from-line",
   context: "--context",
   limit: "--limit",
+  caseSensitive: "--case-sensitive",
   outlineFromLine: "--outline-from-line",
   docVersion: "--doc-version",
   output: "-o",
@@ -105,6 +117,12 @@ const KEY_TO_FLAG: Record<FlagKey, string> = {
 
 /** 取值是字符串的旗标（其余都是数值旗标）——用于决定"下一个 token 以 - 开头"时的处置 */
 const STRING_FLAGS: ReadonlySet<FlagKey> = new Set<FlagKey>(["search", "docVersion", "output"]);
+
+/**
+ * 布尔开关（2026-11-16 `--case-sensitive`）：**出现即 true，不消费后面的 token**。
+ * 支持 `--flag` 与 `--flag=true/false` 两种写法；裸 `--flag` 等价 true。
+ */
+const BOOLEAN_FLAGS: ReadonlySet<FlagKey> = new Set<FlagKey>(["caseSensitive"]);
 
 type RawFlags = Partial<Record<FlagKey, string>>;
 
@@ -195,6 +213,21 @@ function recordEqualsFlag(flag: string, value: string, flags: RawFlags): { ok: t
   return { ok: true };
 }
 
+/** 布尔旗标的登记：值只认 true/false（裸 `--flag` 由调用方以 "true" 传入）；重复报错 */
+function recordBooleanFlag(flag: string, value: string, flags: RawFlags): { ok: true } | { ok: false; error: string } {
+  const key = FLAG_TO_KEY.get(flag);
+  if (key === undefined) return { ok: false, error: `unknown option: ${flag}` };
+  if (flags[key] !== undefined) return { ok: false, error: `duplicate option: ${flag}` };
+  if (value !== "true" && value !== "false") {
+    return {
+      ok: false,
+      error: `${flag} is a boolean flag; write ${flag} (or ${flag}=true/false), received ${JSON.stringify(value)}`,
+    };
+  }
+  flags[key] = value;
+  return { ok: true };
+}
+
 /** `--flag value` 形态的登记；缺值、重复、值是旗标时返回错误 */
 function recordSeparateFlag(
   flag: string,
@@ -209,6 +242,31 @@ function recordSeparateFlag(
   return { ok: true, next: taken.next };
 }
 
+/** `--flag=value` 形态的登记入口（抽出 scanArgv 的分支，压 scanArgv 复杂度）：布尔旗标走布尔登记，其余走普通登记 */
+function applyEqualsFlag(
+  eq: { flag: string; value: string },
+  flags: RawFlags,
+): { ok: true } | { ok: false; error: string } {
+  const key = FLAG_TO_KEY.get(eq.flag);
+  return key !== undefined && BOOLEAN_FLAGS.has(key)
+    ? recordBooleanFlag(eq.flag, eq.value, flags)
+    : recordEqualsFlag(eq.flag, eq.value, flags);
+}
+
+/** `--flag value` 形态的登记入口：布尔旗标不消费值（出现即 true），其余走普通取值登记 */
+function applySeparateFlag(
+  token: string,
+  key: FlagKey,
+  source: { argv: string[]; index: number },
+  flags: RawFlags,
+): { ok: true; next: number } | { ok: false; error: string } {
+  if (BOOLEAN_FLAGS.has(key)) {
+    const recorded = recordBooleanFlag(token, "true", flags);
+    return recorded.ok ? { ok: true, next: source.index } : recorded;
+  }
+  return recordSeparateFlag(token, key, source, flags);
+}
+
 function scanArgv(argv: string[]): ScanResult {
   const positionals: string[] = [];
   const flags: RawFlags = {};
@@ -217,7 +275,7 @@ function scanArgv(argv: string[]): ScanResult {
 
     const eq = splitEquals(token);
     if (eq !== null) {
-      const recorded = recordEqualsFlag(eq.flag, eq.value, flags);
+      const recorded = applyEqualsFlag(eq, flags);
       if (!recorded.ok) return { error: recorded.error };
       continue;
     }
@@ -229,7 +287,7 @@ function scanArgv(argv: string[]): ScanResult {
       positionals.push(token);
       continue;
     }
-    const recorded = recordSeparateFlag(token, key, { argv, index: i }, flags);
+    const recorded = applySeparateFlag(token, key, { argv, index: i }, flags);
     if (!recorded.ok) return { error: recorded.error };
     i = recorded.next;
   }
@@ -260,7 +318,7 @@ function readNumbers(
 const ALLOWED_FLAGS: Record<Action, readonly FlagKey[]> = {
   outline: ["outlineFromLine", "docVersion"],
   section: ["line", "depth", "contentOffset", "startFromLine"],
-  search: ["search", "context", "limit"],
+  search: ["search", "context", "limit", "caseSensitive"],
 };
 
 /** 第一个不属于本动作的旗标（报错用）；全属本动作时返回 undefined */
@@ -344,6 +402,8 @@ function buildSearch(
   const options: CliOptions = { action: "search", path, query };
   if (values.limit !== undefined) options.limit = values.limit;
   if (values.context !== undefined) options.context = values.context;
+  // recordBooleanFlag 已把值收敛为 "true"/"false"；缺省不写字段＝false（MCP 侧默认 false）
+  if (flags.caseSensitive !== undefined) options.caseSensitive = flags.caseSensitive === "true";
   if (outputPath !== undefined) options.outputPath = outputPath;
   return { ok: true, options };
 }

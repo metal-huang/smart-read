@@ -229,11 +229,13 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 
 | 参数 | 规则 |
 | :--- | :--- |
-| `path`、`query` | 均必填；query 为 1–1000 Unicode 码位，大小写不敏感 |
+| `path`、`query` | 均必填；query 为 1–1000 Unicode 码位，默认大小写不敏感 |
 | `limit` | 可省，默认与上限均为 100，只能往下调 |
 | `context` | 可省，默认 0，每条命中前后各 N 行，上限 50 |
+| `case_sensitive` | 可省布尔，默认 `false`；为 `true` 时查询词须与命中行大小写完全一致才算命中，且关闭英文拼写变体 fuzzy 兜底层 |
 
 - 搜索范围只有 `path` 指定的一份文档。BM25 主层有命中即返回；全文档零命中才走英文拼写变体 fuzzy 兜底，CJK 不做模糊扩展，主层与兜底层不混合。支持关键词或自然语言查询，但不提供同义改写或向量语义召回。
+- `case_sensitive`（2026-11-16）默认 `false`，与今天的不区分大小写行为逐字节一致。为 `true` 时查询词与命中行按原样大小写比对：一个词须以相同大小写出现在行内才算命中，多词仍沿用 exact/partial，且关闭 fuzzy 兜底层（零命中返回空清单加建议，不返回拼写变体）。CJK 无大小写，两种模式结果一致。它不改 `context`、`limit`、命中行聚焦、40 KB 预算，也不改 `total_hits`/`shown_hits` 口径。
 - `total_hits` 是全文档真实命中数，`shown_hits` 是本次交付数；条数与整次响应 40 KB 双闸先到先停。`truncated=true` 时 notices 区分是 limit/条数还是字节预算导致，不把“调大 limit”当作所有截断的通用建议。
 - 命中行格式为 `line method: text`。`exact` 表示该行含全部查询词，可用于确定性存在核对；`partial` 只含部分查询词；`fuzzy` 是英文拼写变体。存在非 exact 命中时 notices 解释三档，全 exact 不重复附加。
 - 长行围绕命中点聚焦，省略文本用 `…`，`…[+N matches]…` 表示该缺口还省略了 N 次命中；完整原文转 section 读取。`context_delivered` 恒定回带请求值、实际交付上下文行数和是否被预算裁减。

@@ -1369,7 +1369,7 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
   const { docVersion, parsed: p, cacheHit, parseMs } = loaded;
 
   // terms 取本层实际命中的词集（主层=切词，兜底层=扩展词）：命中行长行窗口聚焦的定位词源
-  const { hits, terms } = runSearch(p.search, args.query);
+  const { hits, terms } = runSearch(p.search, args.query, args.case_sensitive === true);
   // 裁定 1：固定上限不翻页——limit 只能把闸往下调，超出按 searchMaxHits 计
   const maxHits = Math.min(args.limit ?? CONFIG.searchMaxHits, CONFIG.searchMaxHits);
   // context 同款钳制（2026-09-26 审查返修）：无上限时巨型 context 会把交付单元撑过 40 KB 整响应闸
@@ -1440,14 +1440,17 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
     }
     if (empty) {
       // 措辞不许说谎（裁定 24 同款）：零词查询根本没进检索层；2026-09-27 裁定②起 CJK 词
-      // 不进 fuzzy——查询里一个可扩展的词都没有时，不能声称"拼写变体兜底已试过"
+      // 不进 fuzzy——查询里一个可扩展的词都没有时，不能声称"拼写变体兜底已试过"。
+      // 2026-11-16 case_sensitive=true 时 fuzzy 兜底层被整体关闭，同样不能声称试过拼写变体。
       const qTokens = tokenize(args.query);
       notices.push(
         qTokens.length === 0
           ? "The query contains no searchable terms (only punctuation or whitespace): try keywords instead"
-          : qTokens.some((t) => fuzzyExpandable(t))
-            ? "No hits: try broader or shorter keywords (English spelling variants were already tried), or browse sections through the outline"
-            : "No hits: try broader or shorter keywords, or browse sections through the outline",
+          : args.case_sensitive === true
+            ? "No hits: the query is case-sensitive and the English spelling-variant fallback is disabled in this mode; try broader or shorter keywords with matching case, or browse sections through the outline"
+            : qTokens.some((t) => fuzzyExpandable(t))
+              ? "No hits: try broader or shorter keywords (English spelling variants were already tried), or browse sections through the outline"
+              : "No hits: try broader or shorter keywords, or browse sections through the outline",
       );
     } else if (formatted.truncated) {
       // 2026-10-09 盲测战利品（台账「search 的 refine 建议 notice 触发条件不透明」）：原英文

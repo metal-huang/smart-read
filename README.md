@@ -229,11 +229,13 @@ Retrieval starts with a BM25 main layer (bigrams for Chinese, plus a CJK unigram
 
 | Parameter | Rule |
 | :--- | :--- |
-| `path`, `query` | Both required; query is 1–1000 Unicode code points, case-insensitive |
+| `path`, `query` | Both required; query is 1–1000 Unicode code points, case-insensitive by default |
 | `limit` | Optional, default and maximum 100; can only go down |
 | `context` | Optional, default 0; N lines before and after each hit, up to 50 |
+| `case_sensitive` | Optional boolean, default `false`; when `true`, a term matches only if the line contains it with the exact same case, and the English spelling-variant fuzzy fallback is disabled |
 
 - The search scope is the single document named by `path`. If the BM25 main layer has hits they are returned; only when the whole document has zero hits does the English spelling-variant fuzzy fallback run. CJK gets no fuzzy expansion and the two layers never mix. Keyword and natural-language queries both work, but there is no synonym rewriting or vector semantic recall.
+- `case_sensitive` (2026-11-16) defaults to `false`, which keeps today's case-insensitive behaviour byte-for-byte. With `case_sensitive: true`, query terms and hit lines are compared in their original case: a term counts only if the line contains it with the same case, multi-term exact/partial still applies, and the fuzzy fallback is turned off so zero hits return an empty list plus suggestions rather than spelling variants. CJK has no case, so results are identical in both modes. It does not change `context`, `limit`, hit-line focusing, the 40 KB budget, or the `total_hits`/`shown_hits` counts.
 - `total_hits` is the true hit count for the whole document; `shown_hits` is how many were delivered this time. The count gate and the 40 KB whole-response gate stop at whichever comes first. When `truncated=true`, `notices` distinguishes whether the limit/count or the byte budget caused it, and does not offer "raise the limit" as universal advice.
 - Hit line format is `line method: text`. `exact` means the line contains every query term and can be used for deterministic existence checks; `partial` contains only some; `fuzzy` is an English spelling variant. When non-exact hits are present `notices` explains the three levels; all-exact results do not repeat it.
 - Long lines are focused around the match, with omissions as `…`, and `…[+N matches]…` meaning N further matches were omitted from that gap; read the full text with section. `context_delivered` always reports the requested value, the context lines actually delivered, and whether the budget trimmed them.
