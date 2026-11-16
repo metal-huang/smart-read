@@ -47,6 +47,40 @@ describe("BOM 嗅探（先于 looksBinary）", () => {
     expect(sniffBom(Buffer.from([0xfe, 0xff, 0x00, 0x41]))).toEqual({ encoding: "UTF-16BE", offset: 2 });
     expect(sniffBom(Buffer.from("# x"))).toBeNull();
   });
+
+  it("UTF-32 的 4 字节 BOM 先于 UTF-16 识别，并标 unsupported", () => {
+    // FF FE 00 00 前缀含 FF FE：必须先判成 UTF-32LE 而非 UTF-16LE
+    expect(sniffBom(Buffer.from([0xff, 0xfe, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00]))).toEqual({
+      encoding: "UTF-32LE",
+      offset: 4,
+      unsupported: true,
+    });
+    expect(sniffBom(Buffer.from([0x00, 0x00, 0xfe, 0xff, 0x00, 0x00, 0x00, 0x41]))).toEqual({
+      encoding: "UTF-32BE",
+      offset: 4,
+      unsupported: true,
+    });
+  });
+});
+
+describe("UTF-32（可识别但不支持）：业务失败，绝不返回乱码", () => {
+  it("UTF-32LE（FF FE 00 00 开头）不被误当 UTF-16LE 解成含 NUL 乱码", () => {
+    const r = decode(Buffer.from([0xff, 0xfe, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00]), null, "off");
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.reason).toContain("UTF-32LE");
+      expect(r.reason).toContain("Save it as UTF-8");
+    }
+  });
+
+  it("UTF-32BE（00 00 FE FF 开头）业务失败", () => {
+    const r = decode(Buffer.from([0x00, 0x00, 0xfe, 0xff, 0x00, 0x00, 0x00, 0x41]), null, "off");
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.reason).toContain("UTF-32BE");
+      expect(r.reason).toContain("Save it as UTF-8");
+    }
+  });
 });
 
 describe("UTF-8（有无 BOM）：逐字节一致且无 notice", () => {

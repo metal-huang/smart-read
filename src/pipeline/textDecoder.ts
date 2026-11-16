@@ -20,10 +20,14 @@ export interface DecodeOptions {
   choice: EncodingDetectorChoice;
 }
 
+export type BomEncoding = "UTF-8" | "UTF-16LE" | "UTF-16BE" | "UTF-32LE" | "UTF-32BE";
+
 export interface BomHit {
-  encoding: "UTF-8" | "UTF-16LE" | "UTF-16BE";
+  encoding: BomEncoding;
   /** BOM 字节长度（剥掉它再解码） */
   offset: number;
+  /** UTF-32 能识别但 v1 不支持：仅用于把这类文件明确拒读，绝不按乱码解 */
+  unsupported?: boolean;
 }
 
 export type DecodeResult =
@@ -61,18 +65,26 @@ function trustedEncoding(encoding: string | null): string | null {
   return TRUSTED_ENCODINGS[normalizeKey(encoding)] ?? null;
 }
 
-/** BOM 表（按前缀匹配，顺序即优先级）：UTF-8 三字节，UTF-16LE/BE 两字节 */
-const BOMS: ReadonlyArray<{ sig: readonly number[]; encoding: BomHit["encoding"]; offset: number }> = [
+/**
+ * BOM 表（按前缀匹配，顺序即优先级）。**UTF-32 的 4 字节判定必须排在 UTF-16 之前**：
+ * FF FE 00 00 以 FF FE 开头，先判 2 字节 UTF-16LE 会把 UTF-32LE 误当 UTF-16LE 解成含 NUL 的乱码；
+ * UTF-32BE 的 00 00 FE FF 同理先于任何更短前缀。UTF-32 标 unsupported——明确拒读而非乱码。
+ */
+const BOMS: ReadonlyArray<{ sig: readonly number[]; encoding: BomEncoding; offset: number; unsupported?: boolean }> = [
+  { sig: [0xff, 0xfe, 0x00, 0x00], encoding: "UTF-32LE", offset: 4, unsupported: true },
+  { sig: [0x00, 0x00, 0xfe, 0xff], encoding: "UTF-32BE", offset: 4, unsupported: true },
   { sig: [0xef, 0xbb, 0xbf], encoding: "UTF-8", offset: 3 },
   { sig: [0xff, 0xfe], encoding: "UTF-16LE", offset: 2 },
   { sig: [0xfe, 0xff], encoding: "UTF-16BE", offset: 2 },
 ];
 
-/** BOM 嗅探（先于 looksBinary）。命中返回编码与 BOM 长度，否则 null */
+/** BOM 嗅探（先于 looksBinary）。命中返回编码与 BOM 长度，否则 null；UTF-32 带 unsupported 标记 */
 export function sniffBom(bytes: Buffer): BomHit | null {
   for (const bom of BOMS) {
     if (bytes.length >= bom.sig.length && bom.sig.every((b, i) => bytes[i] === b)) {
-      return { encoding: bom.encoding, offset: bom.offset };
+      return bom.unsupported
+        ? { encoding: bom.encoding, offset: bom.offset, unsupported: true }
+        : { encoding: bom.encoding, offset: bom.offset };
     }
   }
   return null;
@@ -106,8 +118,14 @@ function gb18030Notice(detected: DetectResult | null): string {
   return `${base}. To detect other legacy encodings such as Big5 or Shift-JIS, install the optional chardet package and set encodingDetector to auto`;
 }
 
-/** BOM 命中：剥 BOM 后按声明编码严格解码；UTF-8 BOM 不加 notice，UTF-16 加 notice */
+/** BOM 命中：UTF-32 明确拒读（不支持，绝不按乱码解）；UTF-8/UTF-16 剥 BOM 后严格解码。UTF-8 BOM 不加 notice，UTF-16 加 notice */
 function decodeWithBom(bytes: Buffer, bom: BomHit): DecodeResult {
+  if (bom.unsupported) {
+    return {
+      ok: false,
+      reason: `The file starts with a ${bom.encoding} byte-order mark; only UTF-8 and UTF-16 are supported, UTF-32 is not. Save it as UTF-8 and retry`,
+    };
+  }
   const label = bom.encoding === "UTF-8" ? "utf-8" : bom.encoding === "UTF-16LE" ? "utf-16le" : "utf-16be";
   const text = tryDecode(bytes.subarray(bom.offset), label);
   if (text === null) {

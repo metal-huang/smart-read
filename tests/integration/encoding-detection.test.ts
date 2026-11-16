@@ -40,6 +40,9 @@ const U16BE = Buffer.from([
   32, 0, 119, 0, 111, 0, 114, 0, 108, 0, 100, 0, 10,
 ]);
 const BAD = Buffer.from([0xff, 0xff, 0xff]);
+/** UTF-32LE：FF FE 00 00 前缀含 FF FE，必须被识别为不支持的 UTF-32 而非 UTF-16LE 乱码 */
+const U32LE = Buffer.from([0xff, 0xfe, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00]);
+const U32BE = Buffer.from([0x00, 0x00, 0xfe, 0xff, 0x00, 0x00, 0x00, 0x41]);
 
 const DOCS = {
   gbk: join(TMP, "gbk.md"),
@@ -49,6 +52,8 @@ const DOCS = {
   u16be: join(TMP, "u16be.md"),
   utf8: join(TMP, "utf8.md"),
   bad: join(TMP, "bad.md"),
+  u32le: join(TMP, "u32le.md"),
+  u32be: join(TMP, "u32be.md"),
 };
 
 const fakeDetector = (encoding: string, confidence: number): EncodingDetector => ({
@@ -88,6 +93,8 @@ beforeAll(() => {
   writeFileSync(DOCS.u16be, U16BE);
   writeFileSync(DOCS.utf8, Buffer.from("# Hello\n\nWorld\n", "utf8"));
   writeFileSync(DOCS.bad, BAD);
+  writeFileSync(DOCS.u32le, U32LE);
+  writeFileSync(DOCS.u32be, U32BE);
   writeFileSync(AUTO_CONFIG, JSON.stringify({ encodingDetector: "auto" }), "utf8");
   writeFileSync(CHARDET_CONFIG, JSON.stringify({ encodingDetector: "chardet" }), "utf8");
 });
@@ -194,7 +201,35 @@ describe("UTF-16（带 BOM）：正确解码且带 notice（不再被判二进�
   });
 });
 
-describe("UTF-8：逐字节一致且无编码 notice", () => {
+describe("UTF-32（可识别但不支持）：业务失败，不返回内容", () => {
+  it("UTF-32LE 明确按不支持的编码拒读（不被判二进制、不返回乱码）", async () => {
+    const { client } = await setup(ABSENT_CONFIG);
+    const outline = await call(client, "smart_read_outline", { path: DOCS.u32le });
+    expect(outline.error).toBeDefined();
+    expect(outline.error).toContain("UTF-32LE");
+    expect(outline.error).not.toContain("binary");
+    expect(outline.structure_level).toBe("none");
+    // 三工具一致：section / search 同样业务失败
+    const section = await call(client, "smart_read_section", {
+      path: DOCS.u32le,
+      section_line: 1,
+      doc_version: "unverified",
+    });
+    expect(section.error).toBeDefined();
+    const search = await call(client, "smart_read_search", { path: DOCS.u32le, query: "A" });
+    expect(search.error).toBeDefined();
+  });
+
+  it("UTF-32BE 明确按不支持的编码拒读", async () => {
+    const { client } = await setup(ABSENT_CONFIG);
+    const outline = await call(client, "smart_read_outline", { path: DOCS.u32be });
+    expect(outline.error).toBeDefined();
+    expect(outline.error).toContain("UTF-32BE");
+    expect(outline.error).not.toContain("binary");
+  });
+});
+
+describe("UTF-8 逐字节一致且无编码 notice", () => {
   it("三工具内容原样，无 UTF-16/GB18030/decoded 类 notice", async () => {
     const { client } = await setup(ABSENT_CONFIG);
     const outline = await call(client, "smart_read_outline", { path: DOCS.utf8 });
