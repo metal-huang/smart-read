@@ -64,7 +64,7 @@ smart-read file.md                     # 文档地图（目录），不含正文
 smart-read file.md "章节标题"            # 按标题读该节
 smart-read file.md --line 120          # 读第 120 行所在的那一节
 smart-read file.md --search "关键词"     # 搜索，一条命中一行
-smart-read file.md "章节标题" -o out.md   # 写入文件而不是 stdout
+smart-read file.md "章节标题" > out.md   # 用 shell 重定向存文件
 ```
 
 | CLI | MCP 工具 |
@@ -77,9 +77,9 @@ smart-read file.md "章节标题" -o out.md   # 写入文件而不是 stdout
 
 **输出是纯文本，不是 JSON。** CLI 剥掉 JSON 外壳，打印的就是 MCP payload 里那段文本——目录行保留 `{起-止 子节数 规模}` 尾注与 `[tags]`，section 输出是该节正文原文，search 输出是原样的命中清单。stdout 上不出现 `structure_level`、`doc_version`、`payload_bytes`、hint 或 notice；那些字段在 MCP 里的作用是让一份响应同时表达成败、并发校验与降级，而 CLI 用退出码与 stderr 表达同样的事。没有 `--json` 模式——需要结构化字段就用 MCP。
 
-**退出码**：`0` 成功（含"文档没有标题结构"这类正常降级），`1` 业务查无（章节找不到、搜索无命中、行号落在所有节之外），`2` 用法或环境错误（参数不合法、文件不存在或不可读、`-o` 写入失败）。诊断只走 stderr，stdout 因此能直接喂给 `head`、`grep`、`sed`、`wc`。
+**退出码**：`0` 成功（含"文档没有标题结构"这类正常降级），`1` 业务查无（章节找不到、搜索无命中、行号落在所有节之外），`2` 用法或环境错误（参数不合法、文件不存在或不可读）。诊断只走 stderr，stdout 因此能直接喂给 `head`、`grep`、`sed`、`wc`。
 
-`-o` 把同一份字节写进文件，stdout 保持安静。这是 CLI 唯一碰盘的地方，且只因你点了名：MCP server 本身仍然什么都不写。
+**CLI 只读，不写任何文件。** 输出走 stdout，诊断走 stderr；要留住结果，由调用方用 shell 重定向（`smart-read docs/a.md "Setup" > out.md`）。没有 `-o` 选项（2026-11-16 移除）——传它会按未知旗标退出 `2`。写文件交给重定向，CLI 因此不持有任何写路径，也就没有任何办法覆盖它正在读的那份文档。
 
 ---
 

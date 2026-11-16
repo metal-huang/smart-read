@@ -435,3 +435,190 @@ P2-A 与 P3-D 同族：都是白名单粒度问题，将来一起收窄/补充�
 - CLI 测试套件（`tests/unit/cliArgs.test.ts`、`tests/unit/cliInternals.test.ts`、`tests/integration/cli-actions.test.ts`、`tests/integration/cli-bytes.test.ts`）全绿。
 - `npm run check:fast` 全绿。
 - 测试总数不写进文档（易腐值零抄写），现查跑 `npx vitest run`。
+
+## 十、第三轮审查（跨模型 Kimi，2026-11-16）：P0 数据损失
+
+前两轮审查都是同族模型，这轮换成 Kimi 判**不放行**，报了 1 个 P0 + 1 个 P1 + 1 个 P2。P0 是数据损失，前两轮都没看出来。
+
+### 10.1 P0：`-o` 经硬链接覆盖源文件（数据损失）
+
+> **结局说明**：本节记的是**加固方案**（比 `dev+ino`）。该方案最终**未交付**——用户在同一天改判彻底移除 `-o`，问题随写路径一起消失。最终形态见 §十一，改判理由见 §10.4。
+
+**问题**：`-o` 的自覆盖检查只比路径，不比物理身份。
+
+`src/cli/main.ts` 原用 `identityKey()` 比较输入与输出——那个函数做的是「规范化路径 + 拆符号链接 + Windows 大小写/斜杠归一」。硬链接是**同一 inode 的两个目录项**：路径完全不同、符号链接也不是，它一个都看不见。
+
+**实测复现**（2026-11-16 12:35，`dist` 当次构建）：
+
+```
+$ cp tests/fixtures/structured-3-levels.md tests/.tmp/p0/source.md
+$ node -e "require('node:fs').linkSync('tests/.tmp/p0/source.md','tests/.tmp/p0/alias.md')"
+$ Get-FileHash tests/.tmp/p0/source.md -Algorithm SHA256
+7631F408FA54696891FA6B5FA312F39B218B4D7D976E93CB881E5104D8EE091F   ← 1299 字节的完整文档
+
+$ node dist/cli.js tests/.tmp/p0/source.md "服务划分" -o tests/.tmp/p0/alias.md
+exit 0                       ← 静默成功
+$ Get-FileHash tests/.tmp/p0/source.md -Algorithm SHA256
+9A767BBDBAB76CD6EF267343F4C3FCADE49A5CAD6BF245D0EDA2310C17FE5289   ← 源文档被改成只剩该节正文
+```
+
+源 Markdown 永久丢失——这是 CLI 唯一的破坏性失败路径，且退出码 0、stderr 无任何提示。
+
+**修法**：`samePhysicalFile()` 两级判定。
+
+> **（未交付）** 以下是当时的加固方案，最终被「移除 `-o`」取代，见 §十一。
+
+1. **物理身份优先**：输出**已存在**时，对输入与输出各做 `stat`，比较 `dev + ino`。同 inode 即同一物理文件，不论路径怎么拼。
+2. **路径比较兜底**：输出不存在，或任一侧 `ino` 为 0 时，退回 `identityKey`。
+
+**为什么要留 ino 为 0 的兜底**：Windows 上部分卷（exFAT、某些网络盘）报不出文件索引，`ino` 恒为 0。此时 `dev+ino` 会退化成 `dev+0`，两个**不同**文件被误判成同一个——那是把"拒绝写入"扩大到误伤正常写入。故两侧 `ino` 都非零才采信物理身份。这与 `pathIdentity.identityFromStat` 的既有退化方向一致：宁可慢，不可错。
+
+**修复后实测**（同一次构建）：
+
+```
+$ Get-FileHash tests/.tmp/p0/source.md -Algorithm SHA256   （写入前）
+7631F408FA54696891FA6B5FA312F39B218B4D7D976E93CB881E5104D8EE091F
+
+$ node dist/cli.js tests/.tmp/p0/source.md "服务划分" -o tests/.tmp/p0/alias.md
+exit 2
+stderr: refusing to overwrite the source document: -o tests/.tmp/p0/alias.md is the file being
+        read (same file, possibly via a hard link). Write to a different path
+
+$ Get-FileHash tests/.tmp/p0/source.md -Algorithm SHA256   （写入后）
+7631F408FA54696891FA6B5FA312F39B218B4D7D976E93CB881E5104D8EE091F   ← 逐字节不变
+$ (Get-Item tests/.tmp/p0/source.md).Length
+1299                                                      ← 长度不变
+
+$ node dist/cli.js tests/.tmp/p0/source.md "服务划分" -o tests/.tmp/p0/out.md
+exit 0   out.md = 132 字节                              ← 正常写入未受影响
+```
+
+集成测试 `#P0 -o 经硬链接指向源文件 ⇒ 拒绝，退出码 2，源文件哈希不变` 用 `linkSync` 真造硬链接，断言退出码 2 + sha256 前后相同 + 别名侧也原封不动。平台不支持硬链接时 `console.warn` 跳过并说明，不让"跑不了"伪装成"通过"——本机实跑通过，未被跳过。
+
+### 10.2 P1：空 `--doc-version=` 绕过 MCP 的非空校验
+
+**问题**：CLI 只判 `undefined`，不判空串。MCP 对空串一律 -32602（`z.string().min(1)`），**与是否续读无关**。
+
+**实测复现**（2026-11-16 12:36）：
+
+```
+$ node dist/cli.js structured-3-levels.md --doc-version=
+exit 0   ← 静默成功，MCP 会拒
+
+$ node dist/cli.js structured-3-levels.md --outline-from-line 2 --doc-version=
+exit 1
+stderr: The outline continuation cursor is invalid because doc_version does not match the
+        current version ...     ← 把"没给戳"说成"戳错了"
+```
+
+两种形态都错：第一种该拒没拒；第二种归因错误——空串不是"戳与版本不符"，是"戳是空的"。
+
+**修法**：`checkDocVersionNonEmpty()` 在解析层判空串，按用法错误拒（退出 2），**先于**续读的成对校验。顺序有意义：空值比缺失更具体，且先拦下它才不会落进 router 的戳比对被误报成"不符"。
+
+**修复后实测**：
+
+```
+$ node dist/cli.js structured-3-levels.md --doc-version=
+exit 2
+stderr: --doc-version must not be empty: pass the real stamp from the previous response
+        verbatim, or omit the option entirely
+
+$ node dist/cli.js structured-3-levels.md --outline-from-line 2 --doc-version=
+exit 2
+stderr: --doc-version must not be empty: ...（不再出现 "does not match"）
+
+$ node dist/cli.js structured-3-levels.md --doc-version=083f046a927b
+exit 0   ← 真实戳仍正常
+
+$ node dist/cli.js many-1500.md --outline-from-line 5435 --doc-version "083f046a927b"
+exit 0   ← 续读仍正常
+```
+
+四条集成/单元测试钉住：空串不续读 ⇒ 2、空串续读 ⇒ 2 且不含 "does not match"、真实戳 ⇒ 0、只给戳不给游标 ⇒ 0。
+
+### 10.3 P2：EPIPE 测试名不副实（空保险）
+
+**问题**：`tests/integration/cli-actions.test.ts` 里名为 `| head -1` 的用例其实只普通跑了一遍。`runCliProcess` 走 `execFile`，它会把 stdout **全部读完**才回调——子进程永远遇不到下游提前关闭，EPIPE 分支一次都没进过。那是冒烟，不是 EPIPE 覆盖。
+
+**修法**：新增 `runCliWithEarlyStdoutClose()`（`tests/helpers/cli.ts`），自己持有子进程 stdout 流，读到第一块就 `stdout.destroy()`，真让写端下一次 write 撞 EPIPE。断言：
+
+- `firstLine.length > 0`——管道真的通着，不是空跑；
+- `code === 0`——EPIPE 被吞掉，安静收工；
+- stderr 不含 `EPIPE`、`Unhandled`，也不匹配异常栈形态。
+
+helper 同时尽力观测写端是否真报过 EPIPE（`sawBrokenPipe`），但不作硬断言——输出小到一次 write 就写完时，进程可能在销毁前已结束，那不算失败。
+
+### 10.4 本轮结局：P0 的修法被推翻，改为移除 `-o`
+
+上面 §10.1 记的是当时的加固方案（`samePhysicalFile` 比 `dev+ino`）。**该方案最终没有交付。** 用户在同一天改判：彻底去掉 CLI 的 `-o`。理由正是这轮 P0 暴露的结构性问题——
+
+> CLI 由模型经 shell 调用，模型想写文件用 `>` 重定向即可，我们拦不住它的 shell；保留自己写文件的 `-o` 只是增加攻击面，换不来真正安全。
+
+这个判断比加固更根本：`dev+ino` 比较能挡住硬链接，但挡不住下一种没想到的别名形态（junction、挂载点、UNC 变体…）。只要 CLI 持有写路径，就得不断枚举"什么算同一个文件"；把写路径整个去掉，问题消失。故 `samePhysicalFile`、`emit` 的写分支、「拒绝覆盖源文件」守卫全部删除，最终形态见 §十一。
+
+## 十一、移除 `-o`：CLI 改为纯只读输出（2026-11-16 用户拍板）
+
+### 11.1 改判内容
+
+CLI 只往 stdout 输出，诊断走 stderr。要存文件由调用方的 shell 重定向完成：
+
+```bash
+smart-read docs/a.md "Setup" > out.md
+```
+
+`-o` 及配套的一切实现整体删除。传 `-o` 现在是**未知旗标 ⇒ 退出码 2**。
+
+### 11.2 删掉的东西
+
+| 位置 | 删除内容 |
+| :--- | :--- |
+| `src/cli/args.ts` | `-o` 的旗标映射（`FLAG_TO_KEY` / `KEY_TO_FLAG`）、`FlagKey` 的 `"output"`、`STRING_FLAGS` 里的 `output`、`CliOptions` 三个分支的 `outputPath`、三个 `build*` 函数的 `outputPath` 形参与赋值、`strayFlag` 里的 `output` 豁免、`USAGE` 里的 `[-o PATH]` |
+| `src/cli/main.ts` | `emit()` 的写文件分支、`samePhysicalFile()`（含 `dev+ino` 比较与硬链接守卫）、`writeFile` / `stat` / `resolve` / `identityKey` / `displayPath` 五个只服务 `-o` 的 import、三个 runner 的 `outputPath` 字段 |
+| `tests/` | 「验收 3」整组（`-o` 写文件四条）、`-o` 自覆盖两条、硬链接 P0 一条、`-o` 三个动作都认、`-o --limit` 缺值、`-o=-weird.md` 逃生门、`-o=a=b.md` 等号值 |
+
+`pathIdentity.identityKey` **保留不动**——它不是只为 `-o` 服务的：`identityFromStat` 在 `ino === 0n` 的卷上仍要退化回它，`tests/integration/doc-identity.test.ts` 也直接测它。CLI 只是不再引用它。
+
+### 11.3 保留的
+
+- **退出码 0/1/2 三档不变**，只去掉「`-o` 写入失败」这一类（CLI 不写文件，这类失败不存在了）。
+- **stdout 只放内容、诊断走 stderr** 不变。
+- **空 `--doc-version=` 按用法错误退出 2** 不变（§10.2 的修复与 `-o` 无关，继续生效）。
+- **EPIPE 处理**不变（§10.3 的 `runCliWithEarlyStdoutClose`）。
+- 遥测例外不变（§7.8）。
+
+### 11.4 移除后实测（2026-11-16 12:52，真实构建 `dist/cli.js`）
+
+```
+$ node dist/cli.js structured-3-levels.md
+# 架构总览 {1-24 2 1005} [系统, 通过, 数据, 采用, 三层]
+## 服务划分 {5-20 2 674} [业务, 负责, 一个, 一律, 单一]
+...                                                  ← 三个动作 stdout 正常
+exit 0
+
+$ node dist/cli.js structured-3-levels.md "服务划分" -o out.md
+exit 2
+stderr: unknown option: -o
+usage: smart-read <file.md> [heading] [--line N] [--search QUERY]
+                  [--depth N] [--content-offset N] [--start-from-line N]
+                  ...                                  ← 用法块里已无 [-o PATH]
+
+$ node dist/cli.js structured-3-levels.md --doc-version=
+exit 2
+stderr: --doc-version must not be empty: ...
+
+$ node dist/cli.js structured-3-levels.md --outline-from-line 2 --doc-version=
+exit 2
+stderr: --doc-version must not be empty: ...（不出现 "does not match"）
+```
+
+shell 重定向等价性由测试钉住：取 stdout 全部字节写入文件，断言与不带重定向时逐字节相同；另有一条断言跑完三个动作后临时目录**没有新增任何文件**。
+
+### 11.5 新增/替换的测试
+
+| 测试 | 断言 |
+| :--- | :--- |
+| `-o 已移除：三个动作上都是未知旗标` | outline / section / search 各传 `-o` 都退出 2，stderr 含 `unknown option: -o` |
+| `-o= 形态同样按未知旗标拒` | `-o=out.md` 也拒（连等号救不回来） |
+| `传 -o ⇒ unknown option，退出码 2，stdout 为空` | 且 stderr 不含 `[-o PATH]`（用法块已清理） |
+| `shell 重定向等价物：stdout 本身就是可直接落盘的完整内容` | 写入文件后与 stdout 逐字节相同 |
+| `CLI 不产生任何文件` | 跑完三个动作后临时目录文件数不变 |

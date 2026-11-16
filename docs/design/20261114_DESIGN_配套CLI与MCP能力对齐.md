@@ -1,6 +1,6 @@
 # DESIGN：配套 CLI（与 MCP 能力对齐）
 
-**交付状态：已完结（2026-11-14 定稿）**。本方案覆盖的配套 CLI——outline / section / search 三个动作、`-o` 写文件、三档退出码、只剥 JSON 外皮的输出契约——已全部落地交付，并走完两轮独立审查与收口。查证：`git log --oneline 3e9f129..c487179`（设计 → 输出契约细化 → 实现 → 两轮修复）；CLI 测试套件 `npx vitest run tests/unit/cliArgs.test.ts tests/unit/cliInternals.test.ts tests/integration/cli-actions.test.ts tests/integration/cli-bytes.test.ts`；`npm run check:fast`。落地与审查记录见 IMPL「七、独立审查返修」与「九、审查收口」。本文下方成文时刻的自述以本状态行为准。
+**交付状态：已完结（2026-11-14 定稿；2026-11-16 改判移除 `-o`，改为纯只读输出）**。本方案覆盖的配套 CLI——outline / section / search 三个动作、三档退出码、只剥 JSON 外皮的输出契约——已全部落地交付，并走完两轮独立审查与收口。**2026-11-16 用户拍板移除 `-o`**：CLI 只写 stdout，写文件由调用方 shell 重定向，CLI 不持有任何写路径（理由与实测见 §六-2）。查证：`git log --oneline 3e9f129..HEAD`（设计 → 输出契约细化 → 实现 → 两轮修复 → 移除 `-o`）；CLI 测试套件 `npx vitest run tests/unit/cliArgs.test.ts tests/unit/cliInternals.test.ts tests/integration/cli-actions.test.ts tests/integration/cli-bytes.test.ts`；`npm run check:fast`。落地与审查记录见 IMPL「七、独立审查返修」「九、审查收口」与「十、移除 `-o`」。本文下方成文时刻的自述以本状态行为准。
 
 > 日期：2026-11-14 · 状态：**已实现并审查收口（2026-11-14）**
 > 范围：新增子命令式 CLI。只覆盖 MCP 现有三个动作（outline / section / search）与输出到文件。不改 MCP 服务端行为、工具集与 wire 契约。
@@ -26,7 +26,7 @@ MCP 与 CLI 是互补关系，不是替代：
 | 脚本批处理 | CLI | 可管道、可重定向 |
 | 调试验证 | CLI | 不起 MCP 会话就能看解析结果 |
 
-CLI 的结构性优势在 `-o`：正文写文件后不进模型上下文，成本从「与文档大小成正比」变成「与查询次数成正比」。MCP 做不到，因为返回字节必然进上下文。
+CLI 的结构性优势在**输出不进模型上下文**：正文直接落终端或由调用方重定向到文件，成本从「与文档大小成正比」变成「与查询次数成正比」。MCP 做不到，因为返回字节必然进上下文。（2026-11-16：原表述把这条优势挂在 `-o` 上；`-o` 移除后优势仍在，只是写文件这一步交给 shell 重定向。）
 
 ## 三、命令形态
 
@@ -43,8 +43,8 @@ smart-read file.md --line 120
 # 搜索
 smart-read file.md --search "query"
 
-# 写入文件而不是 stdout
-smart-read file.md "Section Name" -o out.md
+# 存文件：由 shell 重定向（CLI 只写 stdout，2026-11-16 起无 -o）
+smart-read file.md "Section Name" > out.md
 ```
 
 对应关系：
@@ -72,14 +72,14 @@ smart-read file.md "Section Name" -o out.md
 7. **本轮不做 `--json` 模式**。需要结构化数据的场景仍走 MCP。
 8. **不新增只属于 CLI 的裁剪开关**。不加 `--lines-only`、不加去掉 tags 的选项。要更短的输出，调用方用 `sed`、`cut`、`grep` 自行处理。
 
-### 退出码与 `-o`
+### 退出码（2026-11-16 改为无 `-o`，只读输出）
 
 1. **stdout 只放内容**；诊断一律走 stderr。
-2. **`-o <path>`**：内容写文件，stdout 保持安静。写失败走退出码 2 并在 stderr 说明原因。
+2. **CLI 只写 stdout，不写任何文件**（2026-11-16 用户拍板，取代原 `-o <path>`）。要存文件由调用方的 shell 重定向完成：`smart-read docs/a.md "Setup" > out.md`。原 `-o` 及配套的「拒绝覆盖源文件」守卫已整体删除；现在传 `-o` 是未知旗标 ⇒ 退出码 2。
 3. **退出码三档**：
    - `0`：成功。含「文件没有标题结构」这类正常降级。
    - `1`：业务查无。章节找不到、搜索无命中、行号越界。
-   - `2`：用法错误或环境错误。参数不合法、文件不存在、不可读、`-o` 写入失败。
+   - `2`：用法错误或环境错误。参数不合法、文件不存在、不可读。（不再有「`-o` 写入失败」这一类——CLI 不写文件。）
 4. **不做交互**：不提示、不等待输入、不写临时文件。
 
 ## 五、实现落点
@@ -93,8 +93,8 @@ smart-read file.md "Section Name" -o out.md
 ## 六、红线口径
 
 1. **零网络**不变。CLI 不发任何请求。
-2. **零外部持久化**：MCP server 进程仍不写盘。CLI 的 `-o` 是用户显式指定的输出文件，属用户主动行为，不构成自动持久化，因此不破红线。这条口径要在 AGENTS §2.2 补一句说明，避免「同一红线两套解释」。
-3. **`-o` 之外 CLI 不新增落盘**（2026-11-14 审查返修）。遥测开启时，CLI 沿用 §2.2 既有的本地遥测例外：它裸构造 `Runtime`，`telemetry.enabled: true` 时与 MCP 一样装落盘 sink，跑一次就把一条元数据写进 `~/.smartread/metrics/YYYYMMDD.jsonl`。实测证据见 [IMPL §7.8](../tech/impl/20261114_IMPL_配套CLI与MCP能力对齐.md)。这是**既有例外的沿用**，不是新开例外——同一份目录、同样默认关、同样只记元数据、同样写失败静默。原文曾写「CLI 本身同样无状态、零网络，`-o` 之外不落任何盘」，那句话与实测相反，已改。
+2. **零外部持久化**（2026-11-16 改为无 `-o`，只读输出）：MCP server 与 CLI 均不写盘。CLI 只往 stdout 输出，写文件由调用方 shell 重定向——**写文件由调用方重定向**这一条是本次改判的核心：CLI 由模型经 shell 调用，模型想写文件本来就能用 `>`，CLI 自己再开一个写文件入口只增加攻击面（原 `-o` 曾可经硬链接静默覆盖源文档，实测证据见 [IMPL §10.1](../tech/impl/20261114_IMPL_配套CLI与MCP能力对齐.md)），换不来真正安全。因此 CLI 不持有任何写路径。
+3. **遥测例外不变**（2026-11-14 审查返修保留）。遥测开启时，CLI 沿用 §2.2 既有的本地遥测例外：它裸构造 `Runtime`，`telemetry.enabled: true` 时与 MCP 一样装落盘 sink，跑一次就把一条元数据写进 `~/.smartread/metrics/YYYYMMDD.jsonl`。实测证据见 [IMPL §7.8](../tech/impl/20261114_IMPL_配套CLI与MCP能力对齐.md)。这是**既有例外的沿用**，不是新开例外——同一份目录、同样默认关、同样只记元数据、同样写失败静默。原文曾写「CLI 本身同样无状态、零网络，`-o` 之外不落任何盘」，那句话与实测相反，已改。
 4. CLI 不读写会话状态，与 MCP 一样无状态。不加历史、不记最近打开的文件。
 
 ## 七、不做
@@ -110,12 +110,13 @@ smart-read file.md "Section Name" -o out.md
 - **不重新设计输出格式**（2026-11-14 用户拍板）：只剥 JSON 外层，目录行、正文与命中文本一律沿用 MCP 现有产物，不裁剪 tags、不改 search 行形态、不加重排。
 - 不加只属于 CLI 的裁剪开关（如 `--lines-only`、去 tags）。要更短就由调用方用 `sed`、`cut`、`grep` 处理。
 - 不在 stdout 打印版本戳、字节数、结构档位、hint 或 notice。这些在 MCP 里有契约作用，在终端是纯开销。
+- **不写任何文件，不做 `-o`**（2026-11-16 用户拍板）。写文件由调用方 shell 重定向；传 `-o` 按未知旗标退出 2。
 
 ## 八、验收
 
 1. 三个动作各有集成测试：地图、读章节（标题与行号两种定位）、搜索。
 2. 默认输出是地图，不含正文。
-3. `-o` 写文件后 stdout 为空，文件内容与不带 `-o` 时的 stdout 一致。
+3. **CLI 只读**（2026-11-16 取代原 `-o` 验收）：`-o` 已移除，传它按未知旗标退出 2（三个动作一致）；跑完三个动作后工作目录无新增文件；`shell 重定向`得到的文件内容与 stdout 逐字节相同。
 4. 退出码三档各有测试：成功、业务查无、用法或环境错误。
 5. 无标题文档、空文件、非 UTF-8 文件、不存在文件四种降级路径都不抛异常。
 6. CLI 与 MCP 对同一文件同一章节输出的正文完全一致（同一管线，用对照断言钉死）。
@@ -138,7 +139,7 @@ smart-read file.md "Section Name" -o out.md
 ## 九、交付顺序
 
 1. 本 DESIGN 获批准。
-2. 实现最小闭环：参数解析 + 三个动作 + `-o` + 退出码，含测试。
-3. 同步 README（英文主档与中文副档）的 CLI 用法一节、PRD 交付面口径、AGENTS §2.2 的 `-o` 说明。
+2. 实现最小闭环：参数解析 + 三个动作 + 退出码，含测试。（原「`-o`」已随 2026-11-16 改判移除。）
+3. 同步 README（英文主档与中文副档）的 CLI 用法一节、PRD 交付面口径、AGENTS §2.2 的 CLI 只读说明。
 4. 新建 IMPL，回填本 DESIGN 指针。
 5. 独立审查、收口、台账归档。

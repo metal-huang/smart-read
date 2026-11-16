@@ -24,15 +24,19 @@
  * ## 取值形态与边界（2026-11-14 审查返修）
  *
  * 支持两种写法：`--flag value` 与 `--flag=value`。后者是**逃生门**：值本身以 `-` 开头时
- * （如 `-o=-weird-name.md`）只有它能把值和旗标区分开。`--flag value` 形态下若下一个 token
- * 是已知旗标，按"缺值"拒绝——`--search --depth 1` 否则会把字面量 `--depth` 当成查询词，
- * `-o --limit` 会写出一个名叫 `--limit` 的文件。
+ * （如 `--search=-foo`）只有它能把值和旗标区分开。`--flag value` 形态下若下一个 token
+ * 是已知旗标，按"缺值"拒绝——`--search --depth 1` 否则会把字面量 `--depth` 当成查询词。
+ *
+ * ## 无 `-o`（2026-11-16 用户拍板）
+ *
+ * CLI 只往 stdout 输出，不写任何文件。要存文件由调用方的 shell 重定向完成
+ * （`smart-read doc.md "Setup" > out.md`）。原 `-o` 已整体删除，现在传 `-o` 走未知旗标 ⇒ 退出 2。
  */
 import { CONFIG } from "../config.js";
 
 /** 用法说明：只列真实支持的形态（DESIGN §7 不做 `--version` 之外的元命令） */
 export const USAGE = [
-  "usage: smart-read <file.md> [heading] [--line N] [--search QUERY] [-o PATH]",
+  "usage: smart-read <file.md> [heading] [--line N] [--search QUERY]",
   "                  [--depth N] [--content-offset N] [--start-from-line N]",
   "                  [--context N] [--limit N] [--case-sensitive]",
   "                  [--outline-from-line N --doc-version STAMP] [--frontmatter-raw]",
@@ -52,7 +56,6 @@ export type CliOptions =
       outlineFromLine?: number;
       docVersion?: string;
       frontmatterRaw?: boolean;
-      outputPath?: string;
     }
   | {
       action: "section";
@@ -62,7 +65,6 @@ export type CliOptions =
       depth?: number;
       contentOffset?: number;
       startFromLine?: number;
-      outputPath?: string;
     }
   | {
       action: "search";
@@ -71,7 +73,6 @@ export type CliOptions =
       limit?: number;
       context?: number;
       caseSensitive?: boolean;
-      outputPath?: string;
     };
 
 export type ParseResult = { ok: true; options: CliOptions } | { ok: false; message: string };
@@ -88,8 +89,7 @@ type FlagKey =
   | "caseSensitive"
   | "outlineFromLine"
   | "docVersion"
-  | "frontmatterRaw"
-  | "output";
+  | "frontmatterRaw";
 
 /**
  * 用 Map 而不是对象字面量：对象字面量会沿原型链命中 `--__proto__`、`--constructor`、`--toString`
@@ -107,7 +107,6 @@ const FLAG_TO_KEY = new Map<string, FlagKey>([
   ["--outline-from-line", "outlineFromLine"],
   ["--doc-version", "docVersion"],
   ["--frontmatter-raw", "frontmatterRaw"],
-  ["-o", "output"],
 ]);
 
 /** 反向表只服务报错文案：错误里必须印用户真打出来的那个旗标，不是内部键 */
@@ -123,11 +122,10 @@ const KEY_TO_FLAG: Record<FlagKey, string> = {
   outlineFromLine: "--outline-from-line",
   docVersion: "--doc-version",
   frontmatterRaw: "--frontmatter-raw",
-  output: "-o",
 };
 
 /** 取值是字符串的旗标（其余都是数值旗标）——用于决定"下一个 token 以 - 开头"时的处置 */
-const STRING_FLAGS: ReadonlySet<FlagKey> = new Set<FlagKey>(["search", "docVersion", "output"]);
+const STRING_FLAGS: ReadonlySet<FlagKey> = new Set<FlagKey>(["search", "docVersion"]);
 
 /**
  * 布尔开关（2026-11-16 `--case-sensitive`）：**出现即 true，不消费后面的 token**。
@@ -207,7 +205,7 @@ function takeValue(
   const value = argv[index + 1];
   if (value === undefined) return { ok: false, error: `${flag} requires a value` };
   if (FLAG_TO_KEY.has(value)) return { ok: false, error: missingValue(flag, value) };
-  // 字符串旗标的下一个 token 以 "-" 开头几乎一定是漏了值（`-o --limit 5` 会写出名为 --limit 的文件）。
+  // 字符串旗标的下一个 token 以 "-" 开头几乎一定是漏了值（`--search --depth` 会把旗标当查询词）。
   // 数值旗标放行，让 `--content-offset -1` 走到范围检查、报"必须至少 0"而不是误报缺值。
   if (value !== "-" && value.startsWith("-") && STRING_FLAGS.has(key)) {
     return { ok: false, error: missingValue(flag, value) };
@@ -335,7 +333,7 @@ const ALLOWED_FLAGS: Record<Action, readonly FlagKey[]> = {
 /** 第一个不属于本动作的旗标（报错用）；全属本动作时返回 undefined */
 function strayFlag(action: Action, flags: RawFlags): FlagKey | undefined {
   const allowed = ALLOWED_FLAGS[action];
-  return (Object.keys(flags) as FlagKey[]).find((key) => key !== "output" && !allowed.includes(key));
+  return (Object.keys(flags) as FlagKey[]).find((key) => !allowed.includes(key));
 }
 
 /**
@@ -360,12 +358,27 @@ function checkOutlineContinuation(
   };
 }
 
-function buildOutline(
-  path: string,
-  values: Partial<Record<FlagKey, number>>,
-  flags: RawFlags,
-  outputPath: string | undefined,
-): ParseResult {
+/**
+ * 空版本戳按用法错误拒（2026-11-16 跨模型审查 P1）：与 MCP 的 `z.string().min(1)` 等价。
+ *
+ * MCP 对空串 `doc_version` 一律 -32602（教学消息 "doc_version must not be empty"），
+ * **与是否续读无关**。CLI 只判 `undefined` 时两种形态都错：
+ * - 不续读：`--doc-version=` 静默成功（退出 0），MCP 会拒；
+ * - 续读：`--outline-from-line 2 --doc-version=` 落进 router 的戳比对，
+ *   误报"戳与当前版本不符"（退出 1）——把"没给戳"说成"戳错了"。
+ */
+function checkDocVersionNonEmpty(flags: RawFlags): ParseResult | undefined {
+  if (flags.docVersion === undefined || flags.docVersion !== "") return undefined;
+  return {
+    ok: false,
+    message:
+      "--doc-version must not be empty: pass the real stamp from the previous response verbatim, or omit the option entirely",
+  };
+}
+
+function buildOutline(path: string, values: Partial<Record<FlagKey, number>>, flags: RawFlags): ParseResult {
+  const emptyStamp = checkDocVersionNonEmpty(flags);
+  if (emptyStamp !== undefined) return emptyStamp;
   const docVersion = flags.docVersion;
   const invalid = checkOutlineContinuation(values, docVersion);
   if (invalid !== undefined) return invalid;
@@ -374,7 +387,6 @@ function buildOutline(
   if (docVersion !== undefined) options.docVersion = docVersion;
   // recordBooleanFlag 已把值收敛为 "true"/"false"；缺省不写字段＝false（MCP 侧默认 false）
   if (flags.frontmatterRaw !== undefined) options.frontmatterRaw = flags.frontmatterRaw === "true";
-  if (outputPath !== undefined) options.outputPath = outputPath;
   return { ok: true, options };
 }
 
@@ -382,7 +394,6 @@ function buildSection(
   path: string,
   heading: string | undefined,
   values: Partial<Record<FlagKey, number>>,
-  outputPath: string | undefined,
 ): ParseResult {
   // 空标题在 MCP 是 zod -32602（"heading must not be empty"），这里同档
   if (heading === "") return { ok: false, message: "heading must not be empty; pass the title text or use --line" };
@@ -398,16 +409,10 @@ function buildSection(
   if (values.depth !== undefined) options.depth = values.depth;
   if (values.contentOffset !== undefined) options.contentOffset = values.contentOffset;
   if (values.startFromLine !== undefined) options.startFromLine = values.startFromLine;
-  if (outputPath !== undefined) options.outputPath = outputPath;
   return { ok: true, options };
 }
 
-function buildSearch(
-  path: string,
-  flags: RawFlags,
-  values: Partial<Record<FlagKey, number>>,
-  outputPath: string | undefined,
-): ParseResult {
+function buildSearch(path: string, flags: RawFlags, values: Partial<Record<FlagKey, number>>): ParseResult {
   const query = flags.search;
   if (query === undefined || query === "") return { ok: false, message: "--search requires a non-empty query" };
   if (codepoints(query) > CONFIG.searchQueryMaxChars) {
@@ -418,7 +423,6 @@ function buildSearch(
   if (values.context !== undefined) options.context = values.context;
   // recordBooleanFlag 已把值收敛为 "true"/"false"；缺省不写字段＝false（MCP 侧默认 false）
   if (flags.caseSensitive !== undefined) options.caseSensitive = flags.caseSensitive === "true";
-  if (outputPath !== undefined) options.outputPath = outputPath;
   return { ok: true, options };
 }
 
@@ -460,9 +464,9 @@ function buildOptions(positionals: string[], flags: RawFlags): ParseResult {
   if (action === "search" && heading !== undefined) {
     return { ok: false, message: "a positional heading does not apply to the search action; use --search QUERY" };
   }
-  if (action === "search") return buildSearch(path, flags, values, flags.output);
-  if (action === "section") return buildSection(path, heading, values, flags.output);
-  return buildOutline(path, values, flags, flags.output);
+  if (action === "search") return buildSearch(path, flags, values);
+  if (action === "section") return buildSection(path, heading, values);
+  return buildOutline(path, values, flags);
 }
 
 export function parseArgs(argv: string[]): ParseResult {

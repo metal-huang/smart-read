@@ -9,7 +9,7 @@
  *
  * 走 `--import tsx` 与 tests/unit/perfGuard.test.ts、tests/integration/stdio-error-hook.test.ts 同法。
  */
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 /** 生产入口（与 bin 指向同一个文件） */
@@ -52,5 +52,59 @@ export function runCliProcess(args: string[], timeoutMs = 60_000): Promise<CliRe
         resolve({ stdout, stderr, code: exitCodeOf(error) });
       },
     );
+  });
+}
+
+/**
+ * 真 EPIPE 场景：跑 CLI，读到**第一块** stdout 就销毁读端，模拟 `| head -1`。
+ *
+ * 为什么不能只用 `runCliProcess`：那个走 `execFile`，会把 stdout 全部读完才回调——
+ * 进程永远遇不到"下游提前关闭"，EPIPE 分支一次都不会进。要真触发，必须自己持有
+ * 子进程的 stdout 流并在中途 `destroy()`。
+ *
+ * 返回的 `sawBrokenPipe` 表示子进程是否真的走到了写失败分支（收到 EPIPE 类错误）；
+ * 它是 `false` 也不算失败——输出小到一次 write 就写完时，进程可能在销毁前已经结束。
+ * 断言该看的是"进程安静收工"：退出码 0 且 stderr 无异常栈。
+ */
+export interface EarlyCloseResult {
+  code: number;
+  stderr: string;
+  firstLine: string;
+  /** 子进程写端是否报过 EPIPE（尽力观测，不作为硬断言） */
+  sawBrokenPipe: boolean;
+}
+
+export function runCliWithEarlyStdoutClose(args: string[], timeoutMs = 60_000): Promise<EarlyCloseResult> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ["--import", "tsx", CLI_ENTRY, ...args], {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, HOME: FAKE_HOME, USERPROFILE: FAKE_HOME },
+    });
+    let stderr = "";
+    let firstLine = "";
+    let sawBrokenPipe = false;
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (!settled) child.kill();
+    }, timeoutMs);
+
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.stdout.on("error", (error: NodeJS.ErrnoException) => {
+      // 读端被我们自己销毁后，Node 可能在本侧报 ERR_STREAM_DESTROYED——那是预期现象
+      if (error.code === "EPIPE" || error.code === "ERR_STREAM_DESTROYED") sawBrokenPipe = true;
+    });
+    child.stdout.once("data", (chunk: Buffer) => {
+      firstLine = chunk.toString("utf8").split("\n")[0];
+      // 模拟 head 读够就关：销毁读端，让写端下一次 write 撞 EPIPE
+      child.stdout.destroy();
+    });
+    child.on("close", (code) => {
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code: code ?? -1, stderr, firstLine, sawBrokenPipe });
+    });
   });
 }

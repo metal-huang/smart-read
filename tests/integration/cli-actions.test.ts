@@ -15,14 +15,14 @@
  * 对 payload 文本无影响）。
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { handleOutline, handleSearch, handleSection } from "../../src/router.js";
 import { Runtime } from "../../src/runtime.js";
 import { UNVERIFIED_DOC_VERSION } from "../../src/types.js";
 import type { Envelope } from "../../src/types.js";
-import { runCliProcess, TMP, FAKE_HOME } from "../helpers/cli.js";
+import { runCliProcess, runCliWithEarlyStdoutClose, TMP, FAKE_HOME } from "../helpers/cli.js";
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
 const STRUCTURED = join(FIXTURES, "structured-3-levels.md");
@@ -246,39 +246,53 @@ describe("验收 7：输出里不含 MCP 元数据字段名", () => {
   });
 });
 
-describe("验收 3：-o 写文件后 stdout 为空，文件内容与不带 -o 时的 stdout 一致", () => {
-  it("section：stdout 安静、文件内容与 stdout 版本逐字节相同", async () => {
-    const target = join(TMP, "section-out.md");
-    const plain = await runCliProcess([STRUCTURED, "服务划分"]);
-    const written = await runCliProcess([STRUCTURED, "服务划分", "-o", target]);
-    expect(written.code).toBe(0);
-    expect(written.stdout).toBe("");
-    expect(readFileSync(target, "utf8")).toBe(plain.stdout);
-  });
-
-  it("outline：stdout 安静、文件内容与 stdout 版本逐字节相同", async () => {
-    const target = join(TMP, "outline-out.md");
-    const plain = await runCliProcess([STRUCTURED]);
-    const written = await runCliProcess([STRUCTURED, "-o", target]);
-    expect(written.code).toBe(0);
-    expect(written.stdout).toBe("");
-    expect(readFileSync(target, "utf8")).toBe(plain.stdout);
-  });
-
-  it("search：stdout 安静、文件内容与 stdout 版本逐字节相同", async () => {
-    const target = join(TMP, "search-out.md");
-    const plain = await runCliProcess([STRUCTURED, "--search", "网关"]);
-    const written = await runCliProcess([STRUCTURED, "--search", "网关", "-o", target]);
-    expect(written.code).toBe(0);
-    expect(written.stdout).toBe("");
-    expect(readFileSync(target, "utf8")).toBe(plain.stdout);
-  });
-
-  it("-o 写入失败：退出码 2，原因进 stderr，stdout 仍为空", async () => {
-    const r = await runCliProcess([STRUCTURED, "服务划分", "-o", join(TMP, "no-such-dir", "x.md")]);
+/**
+ * 原「验收 3」整组（`-o` 写文件后 stdout 为空、文件与 stdout 一致）已随 `-o` 移除作废
+ * （2026-11-16 用户拍板：CLI 只读，写文件由调用方 shell 重定向）。
+ * 现改为两条：①`-o` 已不存在，传它是未知旗标 ⇒ 退出 2；②shell 重定向天然可用（stdout 就是内容）。
+ */
+describe("-o 已移除（2026-11-16）：CLI 只写 stdout，存文件用 shell 重定向", () => {
+  it("传 -o ⇒ unknown option，退出码 2，stdout 为空", async () => {
+    const r = await runCliProcess([STRUCTURED, "服务划分", "-o", join(TMP, "out.md")]);
     expect(r.code).toBe(2);
     expect(r.stdout).toBe("");
-    expect(r.stderr).toContain("cannot write");
+    expect(r.stderr).toContain("unknown option: -o");
+    // 用法块里也不该再出现 -o
+    expect(r.stderr).not.toContain("[-o PATH]");
+  });
+
+  it("-o 在三个动作上都是未知旗标（不是只有某个动作拒）", async () => {
+    // 三个动作各跑一次；并行发起而不是 for-await，避免 no-await-in-loop
+    const cases = [
+      [STRUCTURED, "-o", "x.md"],
+      [STRUCTURED, "--line", "5", "-o", "x.md"],
+      [STRUCTURED, "--search", "q", "-o", "x.md"],
+    ];
+    const results = await Promise.all(cases.map((args) => runCliProcess(args)));
+    results.forEach((r, i) => {
+      expect(r.code, `expected -o rejected for ${JSON.stringify(cases[i])}`).toBe(2);
+      expect(r.stderr).toContain("unknown option: -o");
+    });
+  });
+
+  it("shell 重定向等价物：stdout 本身就是可直接落盘的完整内容", async () => {
+    // 用 `>` 时 shell 写的就是 stdout 全部字节；这里直接取 stdout 写文件，
+    // 断言内容与不带重定向时逐字节相同（也就是重定向一定得到同样的文件）
+    const plain = await runCliProcess([STRUCTURED, "服务划分"]);
+    expect(plain.code).toBe(0);
+    expect(plain.stdout.length).toBeGreaterThan(0);
+    const redirected = join(TMP, "redirected.md");
+    writeFileSync(redirected, plain.stdout, "utf8");
+    expect(readFileSync(redirected, "utf8")).toBe(plain.stdout);
+    expect(plain.stderr).toBe("");
+  });
+
+  it("CLI 不产生任何文件：跑完三个动作后临时目录里没有新增输出文件", async () => {
+    const before = readdirSync(TMP).length;
+    await runCliProcess([STRUCTURED]);
+    await runCliProcess([STRUCTURED, "服务划分"]);
+    await runCliProcess([STRUCTURED, "--search", "网关"]);
+    expect(readdirSync(TMP).length).toBe(before);
   });
 });
 
@@ -423,38 +437,47 @@ describe("可管道组合（验收：无装饰、无行尾空格）", () => {
  * 每条对应机械预审的一条，命名里带序号，便于与 IMPL 的处置表对齐。
  */
 describe("审查返修：输出与管道边界", () => {
-  it("#5 EPIPE：`| head -1` 不抛未捕获异常，退出码 0", async () => {
-    // 用一个输出很长的文档，确保 head 在读够后关闭管道时 CLI 还在写
+  /**
+   * #5 EPIPE（2026-11-16 跨模型审查 P2 改进）：**真建管道**，读端在中途关闭。
+   *
+   * 旧版用 `runCliProcess` 普通跑一遍就叫「`| head -1`」——`execFile` 会把 stdout 全读完才回调，
+   * 进程永远遇不到下游提前关闭，EPIPE 分支一次都没进过。那是冒烟，不是 EPIPE 覆盖。
+   * 现改用 `runCliWithEarlyStdoutClose`：spawn 后读到第一块就 `stdout.destroy()`，
+   * 让写端下一次 write 真撞 EPIPE。
+   */
+  it("#5 EPIPE：读端提前关闭（模拟 `| head -1`）时进程安静收工，退出码 0，stderr 无异常栈", async () => {
+    // 输出要足够长，确保读端关闭时进程还在写——否则进程可能在销毁前就写完了
     const big = join(TMP, "epipe-target.md");
     const body = Array.from({ length: 400 }, (_, i) => `## 节 ${i + 1}\n\n正文 ${i + 1}\n`).join("\n");
     writeFileSync(big, `# 顶\n\n${body}`, "utf8");
-    const r = await runCliProcess([big]);
+
+    const r = await runCliWithEarlyStdoutClose([big]);
+    // 读到了第一行（说明管道真的通着，不是空跑）
+    expect(r.firstLine.length).toBeGreaterThan(0);
+    // 安静收工：EPIPE 被吞掉，不是未捕获异常
     expect(r.code).toBe(0);
-    // 直接把输出喂给 head 的等价形态：管道在子进程层面由 shell 关闭，这里验的是
-    // 即使 stdout 写到一半失败，进程也不得以未捕获异常退出（stderr 不得出现 EPIPE 栈）
     expect(r.stderr).not.toContain("EPIPE");
     expect(r.stderr).not.toContain("Unhandled");
+    expect(r.stderr).not.toMatch(/at Object\.<anonymous>/);
   });
 
-  it("#6 -o 指向正在读的源文件 ⇒ 拒绝，退出码 2，源文件不被改写", async () => {
-    const victim = join(TMP, "self-overwrite.md");
-    const original = "# 标题\n\n## 节\n\n正文内容，必须保持原样。\n";
-    writeFileSync(victim, original, "utf8");
-    const r = await runCliProcess([victim, "节", "-o", victim]);
+  /**
+   * P1（2026-11-16 跨模型审查）：空 `--doc-version=` 绕过 MCP 的非空校验。
+   * MCP 对空串一律 -32602（`z.string().min(1)`），**与是否续读无关**。
+   */
+  it("#P1 --doc-version= 空串 ⇒ 用法错误，退出码 2（不续读也一样）", async () => {
+    const r = await runCliProcess([STRUCTURED, "--doc-version="]);
     expect(r.code).toBe(2);
     expect(r.stdout).toBe("");
-    expect(r.stderr).toContain("refusing to overwrite the source document");
-    // 源文件一个字节都没动
-    expect(readFileSync(victim, "utf8")).toBe(original);
+    expect(r.stderr).toContain("--doc-version must not be empty");
   });
 
-  it("#6 -o 的大小写/相对形态变体同样被认出（Windows 身份归一）", async () => {
-    const victim = join(TMP, "self-case.md");
-    const original = "# 标题\n\n## 节\n\n正文。\n";
-    writeFileSync(victim, original, "utf8");
-    const r = await runCliProcess([victim, "节", "-o", join(TMP, ".", "self-case.md")]);
+  it("#P1 --outline-from-line + --doc-version= 空串 ⇒ 退出码 2，不得误报「版本不符」", async () => {
+    const r = await runCliProcess([STRUCTURED, "--outline-from-line", "2", "--doc-version="]);
     expect(r.code).toBe(2);
-    expect(readFileSync(victim, "utf8")).toBe(original);
+    expect(r.stderr).toContain("--doc-version must not be empty");
+    // 空串是"没给戳"，不是"戳错了"——不得落进 router 的戳比对分支
+    expect(r.stderr).not.toContain("doc_version does not match");
   });
 
   it("#4 成功且无异常的路径 stderr 保持为空（不转发说明性 notice）", async () => {

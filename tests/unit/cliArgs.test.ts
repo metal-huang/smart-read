@@ -80,10 +80,18 @@ describe("可复用入参全部到位", () => {
     });
   });
 
-  it("-o 三个动作都认", () => {
-    expect(ok(["a.md", "-o", "out.md"])).toEqual({ action: "outline", path: "a.md", outputPath: "out.md" });
-    expect(ok(["a.md", "h", "-o", "out.md"])).toMatchObject({ action: "section", outputPath: "out.md" });
-    expect(ok(["a.md", "--search", "q", "-o", "out.md"])).toMatchObject({ action: "search", outputPath: "out.md" });
+  /**
+   * `-o` 已移除（2026-11-16 用户拍板）：CLI 只写 stdout，存文件由调用方 shell 重定向。
+   * 传 `-o` 现在是未知旗标 ⇒ 用法错误（退出 2），三个动作一致。
+   */
+  it("-o 已移除：三个动作上都是未知旗标", () => {
+    expect(rejected(["a.md", "-o", "out.md"])).toContain("unknown option: -o");
+    expect(rejected(["a.md", "h", "-o", "out.md"])).toContain("unknown option: -o");
+    expect(rejected(["a.md", "--search", "q", "-o", "out.md"])).toContain("unknown option: -o");
+  });
+
+  it("-o= 形态同样按未知旗标拒（连等号也救不回来）", () => {
+    expect(rejected(["a.md", "-o=out.md"])).toContain("unknown option: -o");
   });
 
   it("--depth 0 与 --content-offset 0 是合法值，不当成缺失", () => {
@@ -186,7 +194,7 @@ describe("parseIntStrict 不吃 Number() 的宽松面", () => {
 
 /**
  * 2026-11-14 审查返修：取值不看下一个 token 的形态，会把手滑变成静默错行为。
- * `--search --depth` 曾把字面量 "--depth" 当查询词，`-o --limit` 曾写出名为 --limit 的文件。
+ * `--search --depth` 曾把字面量 "--depth" 当查询词。
  */
 describe("旗标取值边界：下一个 token 是旗标时拒绝", () => {
   it("--search 后面跟已知旗标 ⇒ 拒绝，不把旗标当查询词", () => {
@@ -195,17 +203,13 @@ describe("旗标取值边界：下一个 token 是旗标时拒绝", () => {
     expect(message).toContain("--depth");
   });
 
-  it("-o 后面跟已知旗标 ⇒ 拒绝，不写出名为 --limit 的文件", () => {
-    expect(rejected(["a.md", "-o", "--limit"])).toContain("-o requires a value");
-  });
-
   it("数值旗标后面跟已知旗标 ⇒ 拒绝", () => {
     expect(rejected(["a.md", "--line", "--depth"])).toContain("--line requires a value");
   });
 
   it("字符串旗标的下一个 token 以 - 开头 ⇒ 拒绝（漏值的典型形态）", () => {
     expect(rejected(["a.md", "--search", "-foo"])).toContain("--search requires a value");
-    expect(rejected(["a.md", "-o", "-weird.md"])).toContain("-o requires a value");
+    expect(rejected(["a.md", "--doc-version", "-x"])).toContain("--doc-version requires a value");
   });
 
   it('数值旗标放行负号形态，让范围检查报真原因（--content-offset -1 说"必须至少 0"）', () => {
@@ -216,7 +220,7 @@ describe("旗标取值边界：下一个 token 是旗标时拒绝", () => {
 
   it("--flag=value 是逃生门：值以 - 开头也能传", () => {
     expect(ok(["a.md", "--search=-foo"])).toMatchObject({ action: "search", query: "-foo" });
-    expect(ok(["a.md", "-o=-weird.md"])).toMatchObject({ action: "outline", outputPath: "-weird.md" });
+    expect(ok(["a.md", "--doc-version=-stamp"])).toMatchObject({ action: "outline", docVersion: "-stamp" });
   });
 
   it("--flag=value 同样支持数值与重复检测", () => {
@@ -225,8 +229,8 @@ describe("旗标取值边界：下一个 token 是旗标时拒绝", () => {
     expect(rejected(["a.md", "--line=1", "--line=2"])).toContain("duplicate option: --line");
   });
 
-  it("--flag=value 的值里允许再出现 =（路径常见）", () => {
-    expect(ok(["a.md", "-o=a=b.md"])).toMatchObject({ outputPath: "a=b.md" });
+  it("--flag=value 的值里允许再出现 =（stamp 与查询词都可能带）", () => {
+    expect(ok(["a.md", "--search=a=b"])).toMatchObject({ query: "a=b" });
   });
 
   it("未知旗标的 = 形态同样拒", () => {
@@ -316,6 +320,27 @@ describe("--outline-from-line 与 --doc-version", () => {
       path: "a.md",
       docVersion: "abc123",
     });
+  });
+
+  /**
+   * P1（2026-11-16 跨模型审查）：空串 `doc_version` 与 MCP 的 `z.string().min(1)` 等价。
+   * MCP 对空串一律 -32602，**与是否续读无关**。
+   */
+  it("--doc-version= 空串 ⇒ 用法错误（不续读也拒，MCP 同档）", () => {
+    const message = rejected(["a.md", "--doc-version="]);
+    expect(message).toContain("--doc-version must not be empty");
+  });
+
+  it("--outline-from-line 与空 --doc-version= ⇒ 报「不能为空」，不是报「缺戳」", () => {
+    // 两者都是用法错误（退出码 2），但归因不同：给了空值是"空"，压根没给是"缺"。
+    // 空值先判——它更具体，也避免落进 router 的戳比对被误报成"戳不符"。
+    const message = rejected(["a.md", "--outline-from-line", "2", "--doc-version="]);
+    expect(message).toContain("--doc-version must not be empty");
+    expect(message).not.toContain("requires --doc-version");
+  });
+
+  it("--doc-version 非空但只有空白 ⇒ 通过解析层（MCP 的 min(1) 也只管长度）", () => {
+    expect(ok(["a.md", "--doc-version", " "])).toMatchObject({ docVersion: " " });
   });
 });
 

@@ -5,11 +5,18 @@
  * 同一份响应包装。CLI 只做三件事：解析参数、从响应里取那段文本、把成败翻译成退出码。
  * **不复制业务逻辑**（§5.2），也不为 CLI 改现有模块接口（§5.3）。
  *
+ * ## 只读，不写任何文件（2026-11-16 用户拍板，取代原 `-o`）
+ *
+ * CLI 只往 stdout 输出，诊断走 stderr。要存文件由调用方的 shell 重定向完成
+ * （`smart-read doc.md "Setup" > out.md`）——CLI 由模型经 shell 调用，模型想写文件本来
+ * 就能用 `>`，CLI 自己再开一个写文件入口只是增加攻击面（原 `-o` 曾可经硬链接覆盖源文档），
+ * 换不来真正安全。
+ *
  * ## 退出码判定
  *
  * `0` 成功（含"文件没有标题结构"这类正常降级）：响应无 `error`，且搜索至少有一条命中。
  * `1` 业务查无：章节找不到、行号越界、搜索无命中。
- * `2` 用法或环境错误：参数不合法、文件不存在、不可读、`-o` 写入失败。
+ * `2` 用法或环境错误：参数不合法、文件不存在、不可读。
  *
  * 区分 1 与 2 的判据是响应里**有没有 `doc_version`**，这是 MCP 现成的语义（PRD §4.2：
  * 「拒读/查无文件等无文档可戳的响应包装没有戳」）：戳在 ⇒ 文档已读到，失败发生在定位阶段，
@@ -24,10 +31,6 @@
  * 早期版本在 `createRuntime()` 里直接 `process.stderr.write`，那让 in-process 调用看不到那条诊断，
  * 也把"IO 在入口"的约定打了个洞。
  */
-import { writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
-import { displayPath } from "../envelope.js";
-import { identityKey } from "../pathIdentity.js";
 import { handleOutline, handleSection, handleSearch } from "../router.js";
 import { Runtime } from "../runtime.js";
 import { resolveTagTokenizer } from "../search/wordTokenizer.js";
@@ -36,7 +39,7 @@ import { UNVERIFIED_DOC_VERSION, type Envelope } from "../types.js";
 import type { CliOptions } from "./args.js";
 import { composeOutput, outlineWindowText, searchText, sectionText } from "./render.js";
 
-/** 退出码三档（DESIGN §4「退出码与 -o」） */
+/** 退出码三档（DESIGN §4「退出码」） */
 const EXIT_OK = 0;
 const EXIT_NOT_FOUND = 1;
 export const EXIT_USAGE = 2;
@@ -102,48 +105,17 @@ function actionableNotices(envelope: Envelope): string[] {
 }
 
 /**
- * `-o` 的目标不得是正在读的源文件（2026-11-14 审查返修）。
- * `smart-read doc.md "Section" -o doc.md` 否则会把源 Markdown 静默替换成该节文本——数据丢失。
- * 比对走 `identityKey`（拆符号链接 + Windows 大小写/斜杠归一），
- * 因为 `-o ./Doc.MD` 与 `-o doc.md` 在 NTFS 上是同一个文件。
+ * 交付：CLI 只写 stdout（2026-11-16 起无 `-o`）。
+ *
+ * 原 `-o` 及其"拒绝覆盖源文件"守卫已整体删除——CLI 由模型经 shell 调用，要存文件用
+ * `>` 重定向即可，保留自己写文件的入口只增加攻击面（曾可经硬链接静默覆盖源文档）。
+ * 这里只剩一个纯函数：把文本交给入口去写 stdout。
  */
-function outputCollidesWithInput(inputPath: string, outputPath: string): boolean {
-  return identityKey(resolve(inputPath)) === identityKey(resolve(outputPath));
-}
-
-/**
- * 输出落地：`-o` 给了就写文件（stdout 保持安静），否则进 stdout。
- * 写失败按环境错误处理（DESIGN §4：`-o` 写入失败走退出码 2），原因原样进 stderr。
- */
-async function emit(
-  text: string,
-  inputPath: string,
-  outputPath: string | undefined,
-): Promise<{ stdout: string; stderr: string[]; code: number }> {
-  if (outputPath === undefined) return { stdout: text, stderr: [], code: EXIT_OK };
-  if (outputCollidesWithInput(inputPath, outputPath)) {
-    return {
-      stdout: "",
-      stderr: [
-        diag(
-          `refusing to overwrite the source document: -o ${displayPath(outputPath)} is the file being read. Write to a different path`,
-        ),
-      ],
-      code: EXIT_USAGE,
-    };
-  }
-  try {
-    await writeFile(outputPath, text, "utf8");
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    return {
-      stdout: "",
-      stderr: [diag(`cannot write ${displayPath(outputPath)}: ${reason}`)],
-      code: EXIT_USAGE,
-    };
-  }
-  return { stdout: "", stderr: [], code: EXIT_OK };
-}
+const emit = (text: string): { stdout: string; stderr: string[]; code: number } => ({
+  stdout: text,
+  stderr: [],
+  code: EXIT_OK,
+});
 
 /** outline：打印目录行；续读游标与未满足类 notice 走 stderr（它们不进 stdout——那是元数据） */
 async function runOutline(
@@ -152,7 +124,6 @@ async function runOutline(
     outlineFromLine?: number;
     docVersion?: string;
     frontmatterRaw?: boolean;
-    outputPath?: string;
   },
   rt: Runtime,
 ): Promise<CliRun> {
@@ -177,7 +148,7 @@ async function runOutline(
       code: EXIT_USAGE,
     };
   }
-  const out = await emit(composeOutput(window.text), options.path, options.outputPath);
+  const out = emit(composeOutput(window.text));
   const stderr = [...out.stderr, ...actionableNotices(envelope)];
   if (window.truncated && window.nextFromLine !== null) {
     // 续读必须同时给游标与戳：MCP 的 outline schema 对 outline_from_line 挂了「doc_version 必填」
@@ -203,7 +174,6 @@ async function runSection(
     depth?: number;
     contentOffset?: number;
     startFromLine?: number;
-    outputPath?: string;
   },
   rt: Runtime,
 ): Promise<CliRun> {
@@ -232,7 +202,7 @@ async function runSection(
       code: EXIT_USAGE,
     };
   }
-  const out = await emit(composeOutput(section.content), options.path, options.outputPath);
+  const out = emit(composeOutput(section.content));
   const stderr = [...out.stderr, ...actionableNotices(envelope)];
   if (section.truncated && section.nextOffset !== null) {
     stderr.push(diag(`content truncated; continue with --content-offset ${section.nextOffset}`));
@@ -248,7 +218,6 @@ async function runSearch(
     limit?: number;
     context?: number;
     caseSensitive?: boolean;
-    outputPath?: string;
   },
   rt: Runtime,
 ): Promise<CliRun> {
@@ -276,7 +245,7 @@ async function runSearch(
   if (found.totalHits === 0) {
     return { stdout: "", stderr: [diag(`no hits for ${JSON.stringify(options.query)}`)], code: EXIT_NOT_FOUND };
   }
-  const out = await emit(composeOutput(found.text), options.path, options.outputPath);
+  const out = emit(composeOutput(found.text));
   const stderr = [...out.stderr, ...actionableNotices(envelope)];
   if (found.truncated) {
     stderr.push(
