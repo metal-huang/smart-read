@@ -73,3 +73,19 @@ doc_version is not accepted by smart_read_search (it is stateless and needs no v
 | `src/server.ts` | zod 错误格式化处：search + `unrecognized_keys` 含 `doc_version` 时替换该 issue 文案为教学句 |
 | `tests/integration/search-doc-version-teaching.test.ts` | 新增：上述 10 条端到端断言 |
 | 本文 | 新增落地记录 |
+
+## 八、审查收口（2026-11-17）
+
+独立对抗审查（跨模型：GLM，独立于实现侧 DeepSeek）**放行，无 P0/P1**。2 条 P2 均为本文已写明的可接受取舍，记档不改代码：
+
+- **P2-1（记档不改）：混合键时其它未知键点名被教学句整体吞掉。** `doc_version` 与其它未知键（如 `foo`）同传时，zod strict 并进同一条 `unrecognized_keys` issue，该 issue 文案整体换成教学句，`foo` 在这一次报错里不被点名；去掉 `doc_version` 重试后仍按通用报错点名 `foo`。此即 §二 已写明的边界语义（keys「含」`doc_version` 即触发，不是「恰等于」），为拍板时接受的取舍。
+- **P2-2（记档不改）：一条测试断言略冗余。** 不影响正确性与覆盖，保留现状。
+
+审查独立复跑（2026-11-17，主仓 HEAD `6872146`，干净工作区；审查侧执行，非实现侧自报）：
+
+- 定向测试：5 文件 76 条全绿。
+- `npm run check:fast`：8/8 全绿。
+- 真实 MCP 取证：教学句只在 `smart_read_search` + `doc_version` 组合出现；outline/section 的报错逐字未变。
+- 性能守卫稳态项红与本改动无关：`bench/measure-hot.ts` 不 import `src/server.ts`（与 §六 的还原对照实验互证）。
+
+以上测试数为本次审查快照（带日期与 HEAD）；易腐，后续以现场 `npm test` / `npm run check` 为准。
