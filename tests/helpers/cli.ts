@@ -2,14 +2,18 @@
  * CLI 端到端测试的进程助手。
  *
  * 为什么一律 spawn 真进程而不是 in-process 调 `runCli`：
- * ① `-o`、stdout 是否安静、退出码三档，都是**进程级**事实，in-process 调不到；
+ * ① 退出码三档、stdout 与 stderr 是否混流、EPIPE 收工，都是**进程级**事实，in-process 调不到；
  * ② 生产入口 `createRuntime()` 里是裸 `new Runtime()`，会读执行机本人的 `~/.smartread/config.json`
  *   （缺陷 2，2026-10-06）。spawn 时把 HOME/USERPROFILE 指到临时假家目录，才与开发者本人隔离；
  * ③ 用 tsx 直跑 `src/cli/index.ts` 而非 dist 产物：测试不该依赖先跑 build。
  *
+ * （CLI 自 2026-11-16 起只读、无 `-o`，故这里没有"写文件落点"这类断言对象；
+ * 存文件由调用方 shell 重定向，属调用方行为，不由本 helper 观察。）
+ *
  * 走 `--import tsx` 与 tests/unit/perfGuard.test.ts、tests/integration/stdio-error-hook.test.ts 同法。
  */
 import { execFile, spawn } from "node:child_process";
+import { closeSync, openSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 /** 生产入口（与 bin 指向同一个文件） */
@@ -52,6 +56,47 @@ export function runCliProcess(args: string[], timeoutMs = 60_000): Promise<CliRe
         resolve({ stdout, stderr, code: exitCodeOf(error) });
       },
     );
+  });
+}
+
+/**
+ * 真 shell 重定向：把子进程 stdout 直接接到一个打开的文件描述符上。
+ *
+ * 这才是 `smart-read … > out.md` 的真实机制——shell 就是这么干的：打开文件、把 fd 1 指过去、
+ * 让进程往它写。早先用 `writeFileSync(plain.stdout)` 再读回来比，等价于"把字符串写进文件再读"，
+ * 完全不经过子进程的 stdout，对 BOM、编码、行终止符转换一类问题会假绿（2026-11-16 审查 P2-2）。
+ *
+ * 实现用 `stdio: ["ignore", fd, "pipe"]`：Node 把该 fd 直接交给子进程当 stdout，
+ * 中间不经本进程的字符串解码，因此落盘字节就是进程真写出的字节。
+ * 返回 stderr 与退出码；文件内容由调用方用 Buffer 读出来逐字节比较。
+ */
+export function runCliWithStdoutToFile(
+  args: string[],
+  filePath: string,
+  timeoutMs = 60_000,
+): Promise<{ code: number; stderr: string }> {
+  return new Promise((resolve) => {
+    const fd = openSync(filePath, "w");
+    const child = spawn(process.execPath, ["--import", "tsx", CLI_ENTRY, ...args], {
+      stdio: ["ignore", fd, "pipe"],
+      env: { ...process.env, HOME: FAKE_HOME, USERPROFILE: FAKE_HOME },
+    });
+    let stderr = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) child.kill();
+    }, timeoutMs);
+    // stdio 第 3 项是 "pipe"，故 stderr 一定存在；`!` 只为满足类型收窄
+    child.stderr!.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("close", (code) => {
+      settled = true;
+      clearTimeout(timer);
+      // 子进程退出后关闭本侧 fd：Windows 上不关会让后续读文件偶发占用
+      closeSync(fd);
+      resolve({ code: code ?? -1, stderr });
+    });
   });
 }
 

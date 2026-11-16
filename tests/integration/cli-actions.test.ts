@@ -15,7 +15,7 @@
  * 对 payload 文本无影响）。
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { handleOutline, handleSearch, handleSection } from "../../src/router.js";
@@ -243,56 +243,6 @@ describe("验收 7：输出里不含 MCP 元数据字段名", () => {
   it("search 不含任何元数据字段名", async () => {
     const r = await runCliProcess([STRUCTURED, "--search", "网关"]);
     for (const token of FIELD_NAMES) expect(r.stdout).not.toContain(token);
-  });
-});
-
-/**
- * 原「验收 3」整组（`-o` 写文件后 stdout 为空、文件与 stdout 一致）已随 `-o` 移除作废
- * （2026-11-16 用户拍板：CLI 只读，写文件由调用方 shell 重定向）。
- * 现改为两条：①`-o` 已不存在，传它是未知旗标 ⇒ 退出 2；②shell 重定向天然可用（stdout 就是内容）。
- */
-describe("-o 已移除（2026-11-16）：CLI 只写 stdout，存文件用 shell 重定向", () => {
-  it("传 -o ⇒ unknown option，退出码 2，stdout 为空", async () => {
-    const r = await runCliProcess([STRUCTURED, "服务划分", "-o", join(TMP, "out.md")]);
-    expect(r.code).toBe(2);
-    expect(r.stdout).toBe("");
-    expect(r.stderr).toContain("unknown option: -o");
-    // 用法块里也不该再出现 -o
-    expect(r.stderr).not.toContain("[-o PATH]");
-  });
-
-  it("-o 在三个动作上都是未知旗标（不是只有某个动作拒）", async () => {
-    // 三个动作各跑一次；并行发起而不是 for-await，避免 no-await-in-loop
-    const cases = [
-      [STRUCTURED, "-o", "x.md"],
-      [STRUCTURED, "--line", "5", "-o", "x.md"],
-      [STRUCTURED, "--search", "q", "-o", "x.md"],
-    ];
-    const results = await Promise.all(cases.map((args) => runCliProcess(args)));
-    results.forEach((r, i) => {
-      expect(r.code, `expected -o rejected for ${JSON.stringify(cases[i])}`).toBe(2);
-      expect(r.stderr).toContain("unknown option: -o");
-    });
-  });
-
-  it("shell 重定向等价物：stdout 本身就是可直接落盘的完整内容", async () => {
-    // 用 `>` 时 shell 写的就是 stdout 全部字节；这里直接取 stdout 写文件，
-    // 断言内容与不带重定向时逐字节相同（也就是重定向一定得到同样的文件）
-    const plain = await runCliProcess([STRUCTURED, "服务划分"]);
-    expect(plain.code).toBe(0);
-    expect(plain.stdout.length).toBeGreaterThan(0);
-    const redirected = join(TMP, "redirected.md");
-    writeFileSync(redirected, plain.stdout, "utf8");
-    expect(readFileSync(redirected, "utf8")).toBe(plain.stdout);
-    expect(plain.stderr).toBe("");
-  });
-
-  it("CLI 不产生任何文件：跑完三个动作后临时目录里没有新增输出文件", async () => {
-    const before = readdirSync(TMP).length;
-    await runCliProcess([STRUCTURED]);
-    await runCliProcess([STRUCTURED, "服务划分"]);
-    await runCliProcess([STRUCTURED, "--search", "网关"]);
-    expect(readdirSync(TMP).length).toBe(before);
   });
 });
 

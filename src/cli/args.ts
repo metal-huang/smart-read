@@ -77,7 +77,7 @@ export type CliOptions =
 
 export type ParseResult = { ok: true; options: CliOptions } | { ok: false; message: string };
 
-/** 旗标 → 内部键。`-o` 是唯一短旗标（契约只给这一个），其余全用长形态 */
+/** 旗标 → 内部键。全部是长形态（`-o` 短旗标已于 2026-11-16 随写文件能力一并移除） */
 type FlagKey =
   | "line"
   | "search"
@@ -323,7 +323,7 @@ function readNumbers(
   return { ok: true, values };
 }
 
-/** 每个动作认哪些旗标（`-o` 三者都认，故不在此列） */
+/** 每个动作认哪些旗标（三动作各一份白名单，跨动作的旗标按多余旗标拒） */
 const ALLOWED_FLAGS: Record<Action, readonly FlagKey[]> = {
   outline: ["outlineFromLine", "docVersion", "frontmatterRaw"],
   section: ["line", "depth", "contentOffset", "startFromLine"],

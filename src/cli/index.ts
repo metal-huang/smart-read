@@ -36,7 +36,7 @@ function writeChunk(stream: NodeJS.WriteStream, chunk: string): boolean {
 async function main(): Promise<number> {
   const parsed = parseArgs(process.argv.slice(2));
   if (!parsed.ok) {
-    // 用法错误：一行原因 + 用法块，全进 stderr；退出码 2（§4「退出码与 -o」）
+    // 用法错误：一行原因 + 用法块，全进 stderr；退出码 2（DESIGN §4「退出码」）
     writeChunk(process.stderr, `smart-read: ${parsed.message}\n${USAGE}\n`);
     return EXIT_USAGE;
   }
