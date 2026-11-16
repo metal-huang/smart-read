@@ -297,6 +297,7 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 - **不是合法 UTF-8**：默认按 **GB18030** 解码（GBK 超集，覆盖简体中文 Windows 常见文件）。每个非 UTF-8 解码都会加一条英文 notice 说明所用编码。
 - **可选旧编码探测**：Big5 / Shift-JIS 等旧编码，装上可选的 `chardet` 包（本工具不自带、不进依赖）并把 `"encodingDetector"` 设为 `"auto"`（或 `"chardet"`）。只有编码落在已知集合且置信度 ≥ 0.6 才采信，否则回退 GB18030。探测不可用时，notice 会提示安装 `chardet` 并把 `encodingDetector` 设为 `auto`。
 - **既非 UTF-8 也非 GB18030**：业务失败，绝不返回乱码。
+- **UTF-32 明确拒读**：以 UTF-32 BOM（`FF FE 00 00` LE 或 `00 00 FE FF` BE）开头的文件按不支持的编码拒读——只支持 UTF-8/UTF-16，请另存为 UTF-8。
 
 三个工具（`outline` / `section` / `search`）带同一份按文档的编码 notice；走现有 `notices` 通道，不新增 payload 字段。
 

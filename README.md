@@ -297,6 +297,7 @@ Reads decode bytes to text in a fixed order, zero-dependency:
 - **Not valid UTF-8**: decoded as **GB18030** by default (a superset of GBK, covering common Simplified-Chinese Windows files). Every non-UTF-8 decode adds an English notice naming the encoding used.
 - **Optional legacy detection**: for Big5 / Shift-JIS and other legacy encodings, install the optional `chardet` package (not bundled, not a dependency) and set `"encodingDetector": "auto"` (or `"chardet"`). A detected encoding is trusted only when it is in a known set and confidence ≥ 0.6; otherwise decoding falls back to GB18030. When detection is unavailable, the notice tells you to install `chardet` and set `encodingDetector` to `auto`.
 - **Neither UTF-8 nor GB18030**: a business failure, never garbled output.
+- **UTF-32 rejected**: a file starting with the UTF-32 BOM (`FF FE 00 00` LE or `00 00 FE FF` BE) is refused as an unsupported encoding — only UTF-8 and UTF-16 are supported; save it as UTF-8.
 
 All three tools (`outline` / `section` / `search`) carry the same per-document encoding notice; it travels through the existing `notices` channel and adds no new payload field.
 

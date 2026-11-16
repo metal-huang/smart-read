@@ -99,21 +99,31 @@ function tryDecode(bytes: Buffer, label: string): string | null {
   }
 }
 
-/** 置信度直印（保留两位，去掉浮点噪声） */
-function formatConfidence(confidence: number): string {
-  return String(Math.round(confidence * 100) / 100);
+/**
+ * 置信度直印：**向下取整**到两位（审查返修 P2-B）。四舍五入会把 0.599 印成 "0.6"，看起来像越过了 0.6 门槛；
+ * 向下取整保证显示值绝不高于真实值（0.599 → 0.59）。非有限数字（NaN/Infinity）返回 null，由调用方整段省略。
+ */
+function formatConfidence(confidence: number): string | null {
+  if (!Number.isFinite(confidence)) return null;
+  return String(Math.floor(confidence * 100) / 100);
 }
 
-/** 探测采用成功时的 notice */
+/** 置信度括注（审查返修 P2-C）：有限数字印 ` (confidence <floor2>)`，非有限返回空串——绝不印 "(confidence NaN)" */
+function confidenceClause(confidence: number): string {
+  const shown = formatConfidence(confidence);
+  return shown === null ? "" : ` (confidence ${shown})`;
+}
+
+/** 探测采用成功时的 notice（置信度非有限时省略该段） */
 function detectedNotice(encoding: string, confidence: number): string {
-  return `File was not valid UTF-8; detected ${encoding} (confidence ${formatConfidence(confidence)}) and decoded accordingly`;
+  return `File was not valid UTF-8; detected ${encoding}${confidenceClause(confidence)} and decoded accordingly`;
 }
 
 /** 回退默认 GB18030 时的 notice：探测可用带检测结果，不可用提示可安装 chardet 并设 auto */
 function gb18030Notice(detected: DetectResult | null): string {
   const base = "File was not valid UTF-8; decoded as GB18030";
   if (detected && detected.encoding) {
-    return `${base}. The encoding detector reported ${detected.encoding} (confidence ${formatConfidence(detected.confidence)}) but it was not trusted, so GB18030 was used instead`;
+    return `${base}. The encoding detector reported ${detected.encoding}${confidenceClause(detected.confidence)} but it was not trusted, so GB18030 was used instead`;
   }
   return `${base}. To detect other legacy encodings such as Big5 or Shift-JIS, install the optional chardet package and set encodingDetector to auto`;
 }
@@ -135,6 +145,14 @@ function decodeWithBom(bytes: Buffer, bom: BomHit): DecodeResult {
     };
   }
   if (bom.encoding === "UTF-8") return { ok: true, text, encoding: "UTF-8" };
+  // UTF-16 轻校验（审查返修 P2-A）：`FF FE` / `FE FF` 后可能接的并非 UTF-16 内容（如 GB18030 恰好偶数长度），
+  // 会被当 UTF-16 解成"成功但错"的文本。正常 UTF-16 文本不含 NUL——若解出 U+0000，判为疑似非 UTF-16，走业务失败。
+  if (text.includes("\u0000")) {
+    return {
+      ok: false,
+      reason: `The file starts with a ${bom.encoding} byte-order mark but decodes to text containing NUL characters, so it is likely not valid ${bom.encoding}; refusing to return unreliable text`,
+    };
+  }
   return { ok: true, text, encoding: bom.encoding, notice: `File decoded from ${bom.encoding}` };
 }
 

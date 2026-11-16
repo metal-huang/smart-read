@@ -43,6 +43,8 @@ const BAD = Buffer.from([0xff, 0xff, 0xff]);
 /** UTF-32LE：FF FE 00 00 前缀含 FF FE，必须被识别为不支持的 UTF-32 而非 UTF-16LE 乱码 */
 const U32LE = Buffer.from([0xff, 0xfe, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00]);
 const U32BE = Buffer.from([0x00, 0x00, 0xfe, 0xff, 0x00, 0x00, 0x00, 0x41]);
+/** FF FE 后接偶数长度非 UTF-16 内容：当 UTF-16LE 解出含 NUL 的文本 ⇒ 轻校验拒读（P2-A） */
+const U16BAD = Buffer.from([0xff, 0xfe, 0x41, 0x00, 0x00, 0x00, 0x42, 0x00]);
 
 const DOCS = {
   gbk: join(TMP, "gbk.md"),
@@ -54,6 +56,7 @@ const DOCS = {
   bad: join(TMP, "bad.md"),
   u32le: join(TMP, "u32le.md"),
   u32be: join(TMP, "u32be.md"),
+  u16bad: join(TMP, "u16bad.md"),
 };
 
 const fakeDetector = (encoding: string, confidence: number): EncodingDetector => ({
@@ -95,6 +98,7 @@ beforeAll(() => {
   writeFileSync(DOCS.bad, BAD);
   writeFileSync(DOCS.u32le, U32LE);
   writeFileSync(DOCS.u32be, U32BE);
+  writeFileSync(DOCS.u16bad, U16BAD);
   writeFileSync(AUTO_CONFIG, JSON.stringify({ encodingDetector: "auto" }), "utf8");
   writeFileSync(CHARDET_CONFIG, JSON.stringify({ encodingDetector: "chardet" }), "utf8");
 });
@@ -198,6 +202,17 @@ describe("UTF-16（带 BOM）：正确解码且带 notice（不再被判二进�
       doc_version: outline.doc_version,
     });
     expect(sectionContent(section)).toContain("Hello world");
+  });
+});
+
+describe("UTF-16 BOM 轻校验（P2-A）：FF FE 后接非 UTF-16 内容 → 业务失败", () => {
+  it("解出含 NUL 的文本时业务失败，不返回成功但错的内容", async () => {
+    const { client } = await setup(ABSENT_CONFIG);
+    const outline = await call(client, "smart_read_outline", { path: DOCS.u16bad });
+    expect(outline.error).toBeDefined();
+    expect(outline.error).toContain("UTF-16LE");
+    expect(outline.error).toContain("NUL");
+    expect(outline.structure_level).toBe("none");
   });
 });
 

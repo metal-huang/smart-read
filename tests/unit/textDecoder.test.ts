@@ -193,6 +193,24 @@ describe("探测器采用（假探针 + chardet/auto）", () => {
       expect(r.encoding).toBe("GB18030");
     }
   });
+
+  it("置信度显示向下取整：0.599 显示 0.59，绝不显示成跨过门槛的 0.6（P2-B）", () => {
+    const r = decode(BIG5, fakeDetector("Big5", 0.599), "auto");
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.notice).toContain("confidence 0.59");
+      expect(r.notice).not.toContain("confidence 0.6");
+    }
+  });
+
+  it("置信度为 NaN：不印 NaN，省略置信度那一段（P2-C）", () => {
+    const r = decode(BIG5, fakeDetector("Big5", Number.NaN), "auto");
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.notice).toContain("reported Big5");
+      expect(r.notice).not.toContain("NaN");
+    }
+  });
 });
 
 describe("UTF-16（带 BOM）：正确解码且带 notice", () => {
@@ -213,6 +231,16 @@ describe("UTF-16（带 BOM）：正确解码且带 notice", () => {
       expect(r.text).toBe("# Title\n\nHello world\n");
       expect(r.encoding).toBe("UTF-16BE");
       expect(r.notice).toBe("File decoded from UTF-16BE");
+    }
+  });
+
+  it("FF FE 后接偶数长度的非 UTF-16 内容（解出 NUL）→ 业务失败，不返回成功但错的文本（P2-A）", () => {
+    // 第 3/4 字节非 00 00，不会被 UTF-32 抢；当作 UTF-16LE 解出 "A\u0000B"，含 NUL ⇒ 拒读
+    const r = decode(Buffer.from([0xff, 0xfe, 0x41, 0x00, 0x00, 0x00, 0x42, 0x00]), null, "off");
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.reason).toContain("UTF-16LE");
+      expect(r.reason).toContain("NUL");
     }
   });
 });
