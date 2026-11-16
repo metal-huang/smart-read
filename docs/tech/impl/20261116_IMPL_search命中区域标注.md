@@ -99,7 +99,7 @@ frontmatter 块内与首标题前散行里的命中没有任何归属说明，�
   `tests/unit/hitFormat.test.ts` 与 `tests/integration/search-actions.test.ts`（存量断言更新）。
 - `README.md` / `README.zh-CN.md`：search results 形态说明补标签。
 - `docs/prd/20260914_PRD_结构感知渐进式文档阅读.md`（§3.1.3、AC-4、版本号）与 `docs/prd/20260914_PRD_修订历史.md`（v1.55）。
-- `docs/design/20261116_DESIGN_search命中区域标注.md`：补实现记录指针（头部不标完结）。
+- `docs/design/20261116_DESIGN_search命中区域标注.md`：补实现记录指针（当时头部不标完结；收口见 §九）。
 
 ## 七、检查结果（本机 2026-11-16，工作区改动未提交态）
 
@@ -114,3 +114,19 @@ frontmatter 块内与首标题前散行里的命中没有任何归属说明，�
 - 代码块区域（第四态）本轮不做，已登记为后续。
 - `src/server.ts` 的工具 description 未追加区域标签字样：它只描述「命中行 + 章节锚点」的触发面与最小下钻凭据，
   新增的标签是 `payload.results` 内部文本形态，完整契约由 README §3.4 承接；不改可避免触碰 description 双字节闸。
+
+## 九、审查收口（2026-11-16）
+
+独立对抗审查（跨模型，GLM）**放行，无 P0/P1**。1 条 P2，处置为「已修，退化档口径对齐 `1fd0608`」。
+
+- **P2-1（已修，返修 `1fd0608`）：退化档契约口径未对齐。** 审查指出退化档（只有 frontmatter、无正文）的行为在契约层没写明，实现与测试也缺对应断言。修法：在 DESIGN §三.1/§五 与 IMPL §二.3 补「退化档例外」口径——该文档被 `indexAsChunks` 用 `{1, lineCount}` 单个 chunk 覆盖全文，frontmatter 行有 chunk 属主（`structure_level=paragraphs`），整份文件即一个块、无「章节内外」可分，故**不印 `[frontmatter]`**，命中行仍照抄 `section_line` 可读回；同批在 `tests/unit/hitFormatRegion.test.ts` 新增退化档单测，钉死「不印 `[frontmatter]`、命中行仍是有效定位凭据」。属契约对齐，非产品行为变更——实现本就按 `lineOwner` 判据走、退化档本就不印标签，`1fd0608` 未改产品代码（仅文档与测试）。
+
+审查独立复跑（2026-11-16，主仓 HEAD `1fd0608`，干净工作区）：
+
+- 定向测试：38 通过（`tests/unit/hitFormatRegion.test.ts` + `tests/unit/searchIndex.test.ts`）。
+- `npm run check`：11/11 全绿。
+- `npm run check:full`：13/13 全绿。
+
+以上测试数为本次审查快照（带日期与 HEAD）；易腐，后续以现场 `npm test` / `npm run check` 为准。
+
+（§八 末条「独立对抗审查（跨模型，另一会话执行）尚未进行」本节点结，现行状态以本节为准。）
