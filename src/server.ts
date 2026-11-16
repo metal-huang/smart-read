@@ -287,7 +287,15 @@ export function createSmartReadServer(rt: Runtime = new Runtime()): Server {
       const parsed = tool.argsSchema.safeParse(rawArgs ?? {});
       if (!parsed.success) {
         const detail = parsed.error.issues
-          .map((issue) => `${issue.path.join(".") || "<root>"}: ${issue.message}`)
+          .map((issue) => {
+            // 2026-11-17 用户拍板：search 拒收 doc_version 时补一句教学（无状态、无需版本戳、去掉重试）。
+            // 只改这一种组合的文案：仍 strict 拒收、仍 -32602；其它工具与其它未知键的报错照旧。
+            const message =
+              name === "smart_read_search" && issue.code === "unrecognized_keys" && issue.keys.includes("doc_version")
+                ? "doc_version is not accepted by smart_read_search (it is stateless and needs no version stamp); remove doc_version and retry"
+                : issue.message;
+            return `${issue.path.join(".") || "<root>"}: ${message}`;
+          })
           .join("; ");
         throw protocolError(ErrorCode.InvalidParams, `Argument validation failed: ${detail}`);
       }
