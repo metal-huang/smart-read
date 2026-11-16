@@ -13,6 +13,7 @@ import { CONFIG } from "./config.js";
 import {
   buildEnvelope,
   displayPath,
+  frontmatterRawHint,
   makeEnvelope,
   outlineHint,
   outlineHints,
@@ -446,29 +447,51 @@ async function loadDocByPath(
 }
 
 /**
- * 文档头出口（设计 §6.1 + 裁定 19：frontmatter 信息区与大纲在响应体里分家）。
+ * frontmatter 原文按 frontmatterRawCharLimit 截断：超限只切在换行边界（不给半条键值），
+ * 返回本次可交付的原文与被切掉的字符数。抽成独立纯函数，让 frontmatterField 保持低复杂度。
+ */
+function truncateFrontmatterRaw(full: string): { given: string; omitted: number } {
+  const limit = CONFIG.frontmatterRawCharLimit;
+  if (full.length <= limit) return { given: full, omitted: 0 };
+  const cut = full.lastIndexOf("\n", limit);
+  const given = full.slice(0, cut > 0 ? cut : limit);
+  return { given, omitted: full.length - given.length };
+}
+
+/**
+ * 文档头出口（设计 §6.1 + 裁定 19 + DESIGN 20261116 按需返回）。
  * 与 `file_meta`（文件的物理事实）、`structure`（大纲）平级的顶层字段，三键：
- * 挑出的单行键值 / 整段原文 / **被切掉的字符数**。封顶各记各账，互不挤占；
+ * 挑出的单行键值 / 整段原文 / **未交付的字符数**。封顶各记各账，互不挤占；
  * 超限不许静默切——只报"是否截断"不算可见，丢失量必须自己站在字段里。
+ *
+ * `includeRaw`（DESIGN 20261116 §三）控制原文是否交付：
+ * - false（默认）：不返回 `raw`，`raw_omitted_chars` = 原文全长（全没给），省下固定成本；
+ * - true：返回 `raw`（仍受 frontmatterRawCharLimit 截断），`raw_omitted_chars` = 被切掉的字符数（未超限即 0）。
+ * `fields` 两种模式都恒返回；无 frontmatter 时整个字段仍为 undefined（两种模式一致）。
  */
 function frontmatterField(
   p: ParsedDoc,
+  includeRaw: boolean,
 ): { fields: Record<string, unknown>; raw?: string; raw_omitted_chars: number } | undefined {
   const raw = p.frontmatterRaw;
   if (!p.frontmatter && !raw) return undefined;
-  let given = raw;
-  let omitted = 0;
-  const limit = CONFIG.frontmatterRawCharLimit;
-  if (raw && raw.length > limit) {
-    const cut = raw.lastIndexOf("\n", limit);
-    given = raw.slice(0, cut > 0 ? cut : limit);
-    omitted = raw.length - given.length;
-  }
+  const full = raw ?? "";
+  // 默认不交原文：fields 照给，丢失量报原文全长——调用方据此判断原文有多重、要不要再要
+  if (!includeRaw) return { fields: p.frontmatter ?? {}, raw_omitted_chars: full.length };
+  const { given, omitted } = truncateFrontmatterRaw(full);
   return {
     fields: p.frontmatter ?? {},
     ...(given && given.trim().length > 0 ? { raw: given } : {}),
     raw_omitted_chars: omitted,
   };
+}
+
+/**
+ * raw_omitted_chars > 0 时补一条可照抄的 frontmatter_raw=true 调用（DESIGN 20261116 §三-3）。
+ * 抽成独立函数，既复用已算好的 frontmatter 出口，也让 outlineEnvelope 保持在行长闸内。
+ */
+function pushFrontmatterHint(hints: string[], path: string, fm: ReturnType<typeof frontmatterField>): void {
+  if (fm !== undefined && fm.raw_omitted_chars > 0) hints.push(frontmatterRawHint(path));
 }
 
 export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: PathAnchor = cwdAnchor): Promise<Envelope> {
@@ -495,6 +518,8 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
   const limits: OutlineLimits = { maxBytes: CONFIG.outlineWindowMaxBytes, maxLines: CONFIG.outlineWindowMaxLines };
   const firstLineChars = rt.policy.convenience.outlineFirstLineChars;
   const isFirstWindow = args.outline_from_line === undefined;
+  // DESIGN 20261116：frontmatter 原文按需返回，参数缺省 false（省下每次 outline 的固定成本）
+  const includeFrontmatterRaw = args.frontmatter_raw === true;
   const build = (window: OutlineWindow, fromLine: number | undefined, envelopeOnly = false) =>
     outlineEnvelope({
       docVersion,
@@ -506,6 +531,7 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
       firstLineChars,
       parseMs,
       envelopeOnly,
+      frontmatterRaw: includeFrontmatterRaw,
     });
   // 主闸量的是**整次响应**的字节（裁定 22），而响应包装其余部分（frontmatter 信息区原文、评分、指南、hint）不随窗口变：
   // 撞闸时把这部分真实开销从字节闸里扣掉、重装一次。2026-09-26 审查返修：截断态翻转本身会多长
@@ -605,6 +631,8 @@ interface OutlineResponseInput {
   parseMs?: number;
   /** 40KB 兜底分支：连目录都装不下时，成本判据同样省掉 */
   envelopeOnly?: boolean;
+  /** DESIGN 20261116：true 时交付 frontmatter 原文（受 4000 字符上限截断），false 只给 fields */
+  frontmatterRaw?: boolean;
 }
 
 function outlineEnvelope({
@@ -617,6 +645,7 @@ function outlineEnvelope({
   firstLineChars,
   parseMs,
   envelopeOnly = false,
+  frontmatterRaw = false,
 }: OutlineResponseInput): { input: EnvelopeInput; envelope: Envelope } {
   const rendered = p.outline;
   const degraded = p.structureLevel === "paragraphs";
@@ -639,7 +668,7 @@ function outlineEnvelope({
       size_bytes: p.sizeBytes,
     },
     // 裁定 19：frontmatter 信息区与文件物理事实分家——它不是"文件的属性"，是"文档在讲什么"的免费线索
-    frontmatter: frontmatterField(p),
+    frontmatter: frontmatterField(p, frontmatterRaw),
     structure: {
       total_sections: totalSections,
       max_depth: maxTreeDepth(p.roots),
@@ -663,6 +692,8 @@ function outlineEnvelope({
   if (window.truncated && window.next_outline_from_line !== null) {
     hints.push(outlineFromLineHint(p.absPath, window.next_outline_from_line, docVersion));
   }
+  // DESIGN 20261116 §三-3：原文有未交付部分（默认没给，或给了但超 4000 上限被切）时，给一条可照抄的补取调用
+  pushFrontmatterHint(hints, p.absPath, frontmatterField(p, frontmatterRaw));
   // 折叠场景下展开提示排最前（2026-10-09 盲测：排在后面时 Agent 无感，把它当"自己知道的套路"）——
   // 这是该场景里最反直觉、最需要心理占有率的一条
   if (rendered.presentation.folded_below_level !== null) hints.push(unfoldHint(p.absPath, docVersion));

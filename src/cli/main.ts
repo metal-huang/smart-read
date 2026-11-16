@@ -147,7 +147,13 @@ async function emit(
 
 /** outline：打印目录行；续读游标与未满足类 notice 走 stderr（它们不进 stdout——那是元数据） */
 async function runOutline(
-  options: { path: string; outlineFromLine?: number; docVersion?: string; outputPath?: string },
+  options: {
+    path: string;
+    outlineFromLine?: number;
+    docVersion?: string;
+    frontmatterRaw?: boolean;
+    outputPath?: string;
+  },
   rt: Runtime,
 ): Promise<CliRun> {
   const envelope = await handleOutline(
@@ -155,6 +161,8 @@ async function runOutline(
       path: options.path,
       ...(options.outlineFromLine === undefined ? {} : { outline_from_line: options.outlineFromLine }),
       ...(options.docVersion === undefined ? {} : { doc_version: options.docVersion }),
+      // DESIGN 20261116：--frontmatter-raw 与 MCP 的 frontmatter_raw 同义（出现即 true，缺省 false）
+      ...(options.frontmatterRaw === undefined ? {} : { frontmatter_raw: options.frontmatterRaw }),
     },
     rt,
   );

@@ -67,6 +67,7 @@ const PARAMETER_CONTRACTS: Record<string, Record<string, readonly RegExp[]>> = {
       /verbatim together with doc_version/i,
     ],
     doc_version: [/required with outline_from_line/i, /pass it verbatim/i, /mismatch invalidates the cursor/i],
+    frontmatter_raw: [/optional boolean, default false/i, /omits raw/i, /still capped at 4000 characters/i],
   },
   smart_read_section: {
     heading: [
@@ -173,7 +174,7 @@ function expectDescriptionBudgets(tools: Tool[]): void {
       parameterCount++;
     }
   }
-  expect(parameterCount).toBe(15);
+  expect(parameterCount).toBe(16);
 }
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
@@ -253,7 +254,7 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     expect(requiredOf("smart_read_outline")).toEqual(["path"]);
     // 裁定 22⑤：续读游标改名换语义——就是源文件行号，从 1 数；裁定 30：续读时 doc_version 必填（首页发戳不收戳）；
     // 裁定 31：session_id 从 wire 删除（全面无状态化）
-    expect(propsOf("smart_read_outline")).toEqual(["path", "outline_from_line", "doc_version"]);
+    expect(propsOf("smart_read_outline")).toEqual(["path", "outline_from_line", "doc_version", "frontmatter_raw"]);
 
     // 裁定 24：入口定位凭据是目录那一行本身（"heading 与 line 至少给一个"是跨字段规则，走 refine 而不是
     // required 列表）；2026-09-28 裁定 28：path 提为必填——焦点机制退役，缺 path 走 -32602 而非响应包装；
@@ -293,7 +294,7 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     }
   });
 
-  it("15 处参数 description 非空、无 CJK，并实质承载 A.4 填参契约", async () => {
+  it("16 处参数 description 非空、无 CJK，并实质承载 A.4 填参契约", async () => {
     const { client } = await setup();
     const { tools } = await client.listTools();
     const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool])) as Record<string, Tool>;
@@ -315,7 +316,7 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
         checked++;
       }
     }
-    expect(checked).toBe(15);
+    expect(checked).toBe(16);
   });
 
   it("model-visible 的 children 与折叠预算值随 CONFIG 同步", async () => {

@@ -51,6 +51,12 @@ const TOOLS: Array<{
         description:
           "CAS version stamp returned by a previous response. Required with outline_from_line; pass it verbatim. A mismatch invalidates the cursor and fails the call — restart from the first outline window.",
       },
+      frontmatter_raw: {
+        type: "boolean",
+        default: false,
+        description:
+          "Optional boolean, default false. When false, payload.frontmatter omits raw (only fields are returned) and raw_omitted_chars equals the full frontmatter length, saving the fixed per-outline cost. Set true to also return the verbatim frontmatter raw text, still capped at 4000 characters; raw_omitted_chars then reports the characters not delivered (0 when under the cap). fields are always returned, and documents without frontmatter leave payload.frontmatter undefined either way.",
+      },
     },
     required: ["path"],
     argsSchema: z
@@ -58,6 +64,7 @@ const TOOLS: Array<{
         path: z.string().min(1, "path must not be empty"),
         outline_from_line: z.number().int().min(1).optional(),
         doc_version: z.string().min(1, "doc_version must not be empty").optional(),
+        frontmatter_raw: z.boolean().optional(),
       })
       .strict()
       .refine((a) => a.outline_from_line === undefined || a.doc_version !== undefined, {

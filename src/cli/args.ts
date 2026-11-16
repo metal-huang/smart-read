@@ -10,6 +10,7 @@
  * `--depth` / `--content-offset` / `--start-from-line` / `--context` / `--limit` /
  * `--outline-from-line` / `--doc-version` 与入参同名同义；`--case-sensitive` 是布尔开关，
  * 对应 MCP 的 `case_sensitive`（出现即为 true，缺省 false＝原行为）。
+ * `--frontmatter-raw` 同样是布尔开关，对应 MCP 的 `frontmatter_raw`（出现即 true，缺省 false＝只给 fields）。
  *
  * 校验口径与 MCP 的 zod strict 一致（DESIGN §5.2：两边参数语义不漂移）：
  * - 未知旗标、重复旗标、不属于当前动作的旗标一律拒——静默忽略或取最后一个是最典型的手滑来源；
@@ -34,7 +35,7 @@ export const USAGE = [
   "usage: smart-read <file.md> [heading] [--line N] [--search QUERY] [-o PATH]",
   "                  [--depth N] [--content-offset N] [--start-from-line N]",
   "                  [--context N] [--limit N] [--case-sensitive]",
-  "                  [--outline-from-line N --doc-version STAMP]",
+  "                  [--outline-from-line N --doc-version STAMP] [--frontmatter-raw]",
 ].join("\n");
 
 /** 三个动作，与 MCP 三工具一一对应 */
@@ -45,7 +46,14 @@ type Action = "outline" | "section" | "search";
  * 那种写法会把"解析层漏填"与"用户真给了空值"混成一件事。
  */
 export type CliOptions =
-  | { action: "outline"; path: string; outlineFromLine?: number; docVersion?: string; outputPath?: string }
+  | {
+      action: "outline";
+      path: string;
+      outlineFromLine?: number;
+      docVersion?: string;
+      frontmatterRaw?: boolean;
+      outputPath?: string;
+    }
   | {
       action: "section";
       path: string;
@@ -80,6 +88,7 @@ type FlagKey =
   | "caseSensitive"
   | "outlineFromLine"
   | "docVersion"
+  | "frontmatterRaw"
   | "output";
 
 /**
@@ -97,6 +106,7 @@ const FLAG_TO_KEY = new Map<string, FlagKey>([
   ["--case-sensitive", "caseSensitive"],
   ["--outline-from-line", "outlineFromLine"],
   ["--doc-version", "docVersion"],
+  ["--frontmatter-raw", "frontmatterRaw"],
   ["-o", "output"],
 ]);
 
@@ -112,6 +122,7 @@ const KEY_TO_FLAG: Record<FlagKey, string> = {
   caseSensitive: "--case-sensitive",
   outlineFromLine: "--outline-from-line",
   docVersion: "--doc-version",
+  frontmatterRaw: "--frontmatter-raw",
   output: "-o",
 };
 
@@ -122,7 +133,7 @@ const STRING_FLAGS: ReadonlySet<FlagKey> = new Set<FlagKey>(["search", "docVersi
  * 布尔开关（2026-11-16 `--case-sensitive`）：**出现即 true，不消费后面的 token**。
  * 支持 `--flag` 与 `--flag=true/false` 两种写法；裸 `--flag` 等价 true。
  */
-const BOOLEAN_FLAGS: ReadonlySet<FlagKey> = new Set<FlagKey>(["caseSensitive"]);
+const BOOLEAN_FLAGS: ReadonlySet<FlagKey> = new Set<FlagKey>(["caseSensitive", "frontmatterRaw"]);
 
 type RawFlags = Partial<Record<FlagKey, string>>;
 
@@ -316,7 +327,7 @@ function readNumbers(
 
 /** 每个动作认哪些旗标（`-o` 三者都认，故不在此列） */
 const ALLOWED_FLAGS: Record<Action, readonly FlagKey[]> = {
-  outline: ["outlineFromLine", "docVersion"],
+  outline: ["outlineFromLine", "docVersion", "frontmatterRaw"],
   section: ["line", "depth", "contentOffset", "startFromLine"],
   search: ["search", "context", "limit", "caseSensitive"],
 };
@@ -352,14 +363,17 @@ function checkOutlineContinuation(
 function buildOutline(
   path: string,
   values: Partial<Record<FlagKey, number>>,
-  docVersion: string | undefined,
+  flags: RawFlags,
   outputPath: string | undefined,
 ): ParseResult {
+  const docVersion = flags.docVersion;
   const invalid = checkOutlineContinuation(values, docVersion);
   if (invalid !== undefined) return invalid;
   const options: CliOptions = { action: "outline", path };
   if (values.outlineFromLine !== undefined) options.outlineFromLine = values.outlineFromLine;
   if (docVersion !== undefined) options.docVersion = docVersion;
+  // recordBooleanFlag 已把值收敛为 "true"/"false"；缺省不写字段＝false（MCP 侧默认 false）
+  if (flags.frontmatterRaw !== undefined) options.frontmatterRaw = flags.frontmatterRaw === "true";
   if (outputPath !== undefined) options.outputPath = outputPath;
   return { ok: true, options };
 }
@@ -448,7 +462,7 @@ function buildOptions(positionals: string[], flags: RawFlags): ParseResult {
   }
   if (action === "search") return buildSearch(path, flags, values, flags.output);
   if (action === "section") return buildSection(path, heading, values, flags.output);
-  return buildOutline(path, values, flags.docVersion, flags.output);
+  return buildOutline(path, values, flags, flags.output);
 }
 
 export function parseArgs(argv: string[]): ParseResult {

@@ -879,44 +879,6 @@ describe("§6 结构保真端到端（D 组）", () => {
     expect(p.content).toContain("这段是代码块之后的第一个段落");
   });
 
-  it("frontmatter 信息区原文整段给出（裁定 14）+ 完整时丢失量为 0（裁定 19）", async () => {
-    const { client } = await setup();
-    const { firstEnvelope } = await collectOutline(client, TITLE_DOC);
-    const fm = firstEnvelope.payload as OutlinePayload;
-    // 逐字原文，不含两侧分隔线；owner 是嵌套结构，键值挑不出，但原文带得回
-    expect(fm.frontmatter?.raw).toBe(
-      "title: 部署手册\ndate: 2026-09-14\ntags: [ops, mcp]\ndraft: false\nowner:\n  name: 张三",
-    );
-    expect(fm.frontmatter?.fields.owner).toBeUndefined();
-    expect(fm.frontmatter?.raw_omitted_chars).toBe(0);
-  });
-
-  it("frontmatter 信息区原文超字符上限：报出被切掉的字符数，不留布尔位（裁定 19）", async () => {
-    const { client } = await setup();
-    const opened = await outline(client, HUGE_FM_DOC);
-    const fm = (opened.payload as OutlinePayload).frontmatter!;
-    const raw = fm.raw!;
-    expect(raw.length).toBeLessThanOrEqual(CONFIG.frontmatterRawCharLimit);
-    // 丢失量就是丢失量：给回多少 + 欠多少 = 原文全长（布尔位做不到这件事）
-    const full = readFileSync(HUGE_FM_DOC, "utf8").split("---")[1]!.trim();
-    expect(raw.length + fm.raw_omitted_chars).toBe(full.length);
-    expect(fm.raw_omitted_chars).toBeGreaterThan(0);
-    // 断口不落在半条键值上：末条必须是完整一行，且不以换行结尾
-    expect(raw.endsWith("\n")).toBe(false);
-    expect(raw.split("\n").pop()).toMatch(/^note_\d+: (?:细节){15}$/);
-    // 开头不丢：第一行仍是 title，Agent 不会因为截断丢掉主题线索
-    expect(raw.startsWith("title: 巨型frontmatter 信息区\n")).toBe(true);
-    expect(fm.fields.title).toBe("巨型frontmatter 信息区");
-  });
-
-  it("无frontmatter 信息区的文档：整个 frontmatter 字段缺席（不是空壳）", async () => {
-    const { client } = await setup();
-    const opened = await outline(client, BIG_DOC);
-    const payload = opened.payload as OutlinePayload;
-    expect("frontmatter" in payload).toBe(false);
-    expect("frontmatter" in payload.file_meta).toBe(false);
-  });
-
   it("降级文档的名字用文件名，不拿内部段落组标签冒充（裁定 19）", async () => {
     const { client } = await setup();
     const opened = await outline(client, PROSE_DOC);
@@ -930,6 +892,81 @@ describe("§6 结构保真端到端（D 组）", () => {
     expect(missed.structure_level).toBe("paragraphs"); // 降级文档查无 ⇒ 档位是 paragraphs（真实值），不是 none
     expect(missed.error).toContain("outside every section range");
     expectDisplayPath(missed.error!, PROSE_DOC); // 台账 P2尾巴③：失败文案路径过 displayPath
+  });
+});
+
+describe("§6b frontmatter 原文按需返回（DESIGN 20261116）", () => {
+  const TITLE_DOC = `${FIXTURES}title-fidelity.md`;
+
+  it("默认不返回原文：fields 照常、raw 缺席、raw_omitted_chars = 原文全长，hint 含可照抄调用", async () => {
+    const { client } = await setup();
+    const opened = await outline(client, TITLE_DOC);
+    const fm = (opened.payload as OutlinePayload).frontmatter!;
+    const full = "title: 部署手册\ndate: 2026-09-14\ntags: [ops, mcp]\ndraft: false\nowner:\n  name: 张三";
+    // 默认没要原文：raw 缺席，fields 照常（含挑不出的嵌套条目 owner 缺失）
+    expect(fm.raw).toBeUndefined();
+    expect(fm.fields.owner).toBeUndefined();
+    // 没要原文时丢失量就是全文长度（全没给），调用方据此判断原文有多重、要不要再要
+    expect(fm.raw_omitted_chars).toBe(full.length);
+    // raw_omitted_chars>0 ⇒ next_actions_hint 含一条可照抄的 frontmatter_raw=true 调用
+    const hints = opened.next_actions_hint ?? [];
+    const rawHint = hints.find((h) => h.includes("frontmatter_raw=true"));
+    expect(rawHint).toBeTruthy();
+    expect(rawHint!).toContain("smart_read_outline(");
+    expect(rawHint!).toContain(JSON.stringify(forwardSlash(TITLE_DOC)));
+  });
+
+  it("frontmatter_raw:true 返回逐字原文，未超限时 raw_omitted_chars=0 且无补取 hint", async () => {
+    const { client } = await setup();
+    const opened = await outline(client, TITLE_DOC, { frontmatter_raw: true });
+    const fm = (opened.payload as OutlinePayload).frontmatter!;
+    // 逐字原文，不含两侧分隔线；owner 是嵌套结构，键值挑不出，但原文带得回
+    expect(fm.raw).toBe("title: 部署手册\ndate: 2026-09-14\ntags: [ops, mcp]\ndraft: false\nowner:\n  name: 张三");
+    expect(fm.fields.owner).toBeUndefined();
+    expect(fm.raw_omitted_chars).toBe(0);
+    // 未超限 ⇒ 原文完整交付，无需补取提示（不应出现 frontmatter_raw 的补取调用）
+    const hints = opened.next_actions_hint ?? [];
+    expect(hints.some((h) => h.includes("frontmatter_raw=true"))).toBe(false);
+  });
+
+  it("frontmatter_raw:true 超字符上限：按行边界截断并报被切字符数；默认则报原文全长", async () => {
+    const { client } = await setup();
+    const full = readFileSync(HUGE_FM_DOC, "utf8").split("---")[1]!.trim();
+    // 默认：不返原文，丢失量 = 原文全长（远大于 4000）
+    const plain = await outline(client, HUGE_FM_DOC);
+    const plainFm = (plain.payload as OutlinePayload).frontmatter!;
+    expect(plainFm.raw).toBeUndefined();
+    expect(plainFm.raw_omitted_chars).toBe(full.length);
+    // true：返回截断后的原文，截断量 + 已给长度 = 原文全长
+    const opened = await outline(client, HUGE_FM_DOC, { frontmatter_raw: true });
+    const fm = (opened.payload as OutlinePayload).frontmatter!;
+    const raw = fm.raw!;
+    expect(raw.length).toBeLessThanOrEqual(CONFIG.frontmatterRawCharLimit);
+    // 丢失量就是丢失量：给回多少 + 欠多少 = 原文全长（布尔位做不到这件事）
+    expect(raw.length + fm.raw_omitted_chars).toBe(full.length);
+    expect(fm.raw_omitted_chars).toBeGreaterThan(0);
+    // 断口不落在半条键值上：末条必须是完整一行，且不以换行结尾
+    expect(raw.endsWith("\n")).toBe(false);
+    expect(raw.split("\n").pop()).toMatch(/^note_\d+: (?:细节){15}$/);
+    // 开头不丢：第一行仍是 title，Agent 不会因为截断丢掉主题线索
+    expect(raw.startsWith("title: 巨型frontmatter 信息区\n")).toBe(true);
+    expect(fm.fields.title).toBe("巨型frontmatter 信息区");
+    // 超限仍丢 ⇒ hint 含 frontmatter_raw=true 调用形态（本条只断言结构，不钉具体字节）
+    const hints = opened.next_actions_hint ?? [];
+    expect(hints.some((h) => h.includes("frontmatter_raw=true"))).toBe(true);
+  });
+
+  it("无 frontmatter 的文档：payload.frontmatter 在两种参数下都缺席（不是空壳）", async () => {
+    const { client } = await setup();
+    const [plain, withRaw] = await Promise.all([
+      outline(client, BIG_DOC),
+      outline(client, BIG_DOC, { frontmatter_raw: true }),
+    ]);
+    for (const opened of [plain, withRaw]) {
+      const payload = opened.payload as OutlinePayload;
+      expect("frontmatter" in payload).toBe(false);
+      expect("frontmatter" in payload.file_meta).toBe(false);
+    }
   });
 });
 

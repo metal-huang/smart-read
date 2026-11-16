@@ -358,3 +358,45 @@ describe("--case-sensitive 布尔开关", () => {
     );
   });
 });
+
+/** 布尔开关 --frontmatter-raw（2026-11-16，对应 MCP 的 frontmatter_raw） */
+describe("--frontmatter-raw 布尔开关", () => {
+  it("裸 --frontmatter-raw ⇒ outline 且 frontmatterRaw=true", () => {
+    expect(ok(["a.md", "--frontmatter-raw"])).toEqual({
+      action: "outline",
+      path: "a.md",
+      frontmatterRaw: true,
+    });
+  });
+
+  it("--frontmatter-raw=false 显式关闭 ⇒ frontmatterRaw=false", () => {
+    expect(ok(["a.md", "--frontmatter-raw=false"])).toMatchObject({ frontmatterRaw: false });
+  });
+
+  it("布尔开关不消费下一个 token：与 --outline-from-line/--doc-version 各自生效", () => {
+    expect(ok(["a.md", "--frontmatter-raw", "--outline-from-line", "50", "--doc-version", "abc123"])).toMatchObject({
+      outlineFromLine: 50,
+      docVersion: "abc123",
+      frontmatterRaw: true,
+    });
+  });
+
+  it("取值非 true/false ⇒ 拒绝并点名 boolean", () => {
+    expect(rejected(["a.md", "--frontmatter-raw=maybe"])).toContain("boolean flag");
+  });
+
+  it("重复旗标 ⇒ 拒绝", () => {
+    expect(rejected(["a.md", "--frontmatter-raw", "--frontmatter-raw"])).toContain(
+      "duplicate option: --frontmatter-raw",
+    );
+  });
+
+  it("不属于 section / search 动作 ⇒ 拒绝", () => {
+    expect(rejected(["a.md", "--line", "3", "--frontmatter-raw"])).toContain(
+      "--frontmatter-raw does not apply to the section action",
+    );
+    expect(rejected(["a.md", "--search", "q", "--frontmatter-raw"])).toContain(
+      "--frontmatter-raw does not apply to the search action",
+    );
+  });
+});

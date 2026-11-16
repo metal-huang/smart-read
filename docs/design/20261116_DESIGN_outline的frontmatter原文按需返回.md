@@ -1,6 +1,6 @@
 # DESIGN：outline 的 frontmatter 原文改为按需返回
 
-> 日期：2026-11-16 · 状态：**方向已拍板，设计待用户确认**
+> 日期：2026-11-16 · 状态：**用户已确认；实现记录见 [IMPL outline 的 frontmatter 原文按需返回](../tech/impl/20261116_IMPL_outline的frontmatter按需返回.md)**
 > 范围：`smart_read_outline` 响应里 `payload.frontmatter.raw` 的返回策略。不改解析、不改 section/search。
 
 ## 一、问题（2026-11-16 实测）

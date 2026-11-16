@@ -96,6 +96,10 @@ smart-read file.md "章节标题" -o out.md   # 写入文件而不是 stdout
   "payload_bytes": 1820,                    // 只量 JSON.stringify(payload) 的 UTF-8 字节，不是整份响应，也不是文件大小
   "payload": {
     "file_meta": { "path": "D:/repo/docs/prd.md", "format": "markdown", "size_bytes": 62345 },
+    "frontmatter": {
+      "fields": { "title": "PRD：SmartRead MCP", "draft": "false" },
+      "raw_omitted_chars": 412   // 默认不返回原文；此值等于文档头原文全长。传 frontmatter_raw=true 才回带 raw（仍受 4000 字符上限截断）
+    },
     "structure": {
       "total_sections": 30, "max_depth": 3,
       "truncated": false, "next_outline_from_line": null, "remaining_entries": 0,
@@ -198,11 +202,12 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 | `path` | 必填，目标 `.md` / `.markdown` 文件 |
 | `outline_from_line` | 可选续读游标，源文件 1-based 行号；从该处继续给目录 |
 | `doc_version` | 带 `outline_from_line` 时必填，原样回传上一窗的戳 |
+| `frontmatter_raw` | 可选布尔，默认 `false`。为 false 时 `payload.frontmatter.raw` 不返回、`raw_omitted_chars` 等于原文全长；为 true 时回带逐字原文（仍受 4000 字符上限截断） |
 
 - 目录一行一节：`title {start-end children_count size_bytes}`，可再跟 `[tags]`。`start/end` 是源文件真实行号，`children_count` 是直接子节数，`size_bytes` 是该节整棵子树的 UTF-8 字节数直印；tags 是正文超出标题的补充线索词。
 - `presentation.form`：`tree` = 未折叠、未瘦身的完整树呈现；`compact` = 导航成本过高时收掉正文首行追加；`flattened` = 有折叠或按段落组降级平铺。`folded_below_level` 给出默认折叠线，`children_count` 表达普通折叠省略的直接子节数；这些子节可用 `smart_read_section(section_line=..., depth=1)` 展开。例外是：只要某父节的直接子节清单会在 section 触顶截短，其全部直接子节无论多深都保留在 outline；后代仍逐父节判断，不整棵展开。实际折叠 notice 会说明这一例外。
 - 首窗 notices 解释目录行格式；续读窗不重复。目录超过整次响应 40 KB 或 2000 物理行任一预算时，`truncated=true` 并回 `next_outline_from_line` 与 `remaining_entries`，把游标和戳原样回传续读。
-- `file_meta` 给路径、格式与文件字节数；`frontmatter` 单独给文档头字段与原文截断信息。`structure_quality` 是**实验性特性，默认关闭**（2026-10-16）：需在配置文件里 `"structureQuality": { "enabled": true }` 显式开启，开启后给评分（`score`）、策略提示（`strategy_hint`）与四项文本指标。无标题文档回 `structure_level: "paragraphs"`，以 `(Paragraph group N)` 作为伪目录标题，不把它冒充真实章节。
+- `file_meta` 给路径、格式与文件字节数；`frontmatter` 单独给文档头。它恒返回 `fields`（顶层标量键值）。默认**不**回带逐字原文 `raw`，以省下每次 outline 的固定成本；此时 `raw_omitted_chars` 等于原文全长——你仍能据此看出文档头有多重、要不要再要。传 `frontmatter_raw=true` 才同时回带 `raw`（仍受 4000 字符上限截断），此时 `raw_omitted_chars` 报未交付的字符数（完整即 `0`）；只要有未交付部分，就会附一条可照抄的 `smart_read_outline(..., frontmatter_raw=true)` 提示。无文档头时 `payload.frontmatter` 在两种参数下都是 undefined。`structure_quality` 是**实验性特性，默认关闭**（2026-10-16）：需在配置文件里 `"structureQuality": { "enabled": true }` 显式开启，开启后给评分（`score`）、策略提示（`strategy_hint`）与四项文本指标。无标题文档回 `structure_level: "paragraphs"`，以 `(Paragraph group N)` 作为伪目录标题，不把它冒充真实章节。
 - `reading_guide`（裁定 34）是这份文档的用法判定，不是规模复述：首窗按文档规模印出**盈亏节数** `k* = floor(N×D / (D + N×E))`（`N` 节数、`D` 取 `file_meta.size_bytes`、`E` 单次调用除正文外的固定开销 2000 字节；结果下界为 1），并写明超过该节数后整读比逐节读更省。判定顺序：无结构（`structure_level=none`）只说直读是唯一选项 → 无标题（`paragraphs`）以 chunk 为单位给同一判据 → `k* < 8` 建议用内置读取器（目录已分页时改说「各节很小」，不再说「别翻页」）→ 其余给定位型指引（search 先行、目录行下钻）。成本判据只在首窗发；续读窗只留续读提示，到末窗为空串。
 
 ### 3.3 `smart_read_section`

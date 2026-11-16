@@ -591,3 +591,54 @@ describe("--case-sensitive 与 MCP 对照一致（2026-11-16）", () => {
     expect(r.stderr).toContain("does not apply to the outline action");
   });
 });
+
+/**
+ * `--frontmatter-raw` 与 MCP 对照一致（DESIGN 20261116）。
+ *
+ * CLI 只打印 `payload.structure.outline`，frontmatter 原文不在 stdout 上——所以「一致」的契约是：
+ * 同一 flag 下 CLI 的 stdout 与 MCP `handleOutline({frontmatter_raw:true})` 的 `structure.outline`
+ * 逐字相同，且 outline 文本不因该 flag 改变（原文只影响 payload.frontmatter，不碰目录）。
+ * 旗标是否真的透传到共享 handler 由 parseArgs 单测（cliArgs）与 server/router 契约测试负责。
+ */
+describe("--frontmatter-raw 与 MCP 对照一致（2026-11-16）", () => {
+  const FM_DOC = join(TMP, "frontmatter-cli.md");
+  const ensureFmDoc = () =>
+    writeFileSync(
+      FM_DOC,
+      ["---", "title: 部署手册", "date: 2026-09-14", "owner:", "  name: 张三", "---", "", "# 首节", "", "正文。"].join(
+        "\n",
+      ),
+      "utf8",
+    );
+
+  it("--frontmatter-raw 被 outline 接受，stdout 与 MCP frontmatter_raw=true 的 outline 文本逐字节一致", async () => {
+    ensureFmDoc();
+    const r = await runCliProcess([FM_DOC, "--frontmatter-raw"]);
+    expect(r.code).toBe(0);
+    const envelope = await handleOutline({ path: FM_DOC, frontmatter_raw: true }, mcpRuntime());
+    expectPayloadPlusOneNewline(r.stdout, payloadText(envelope, "structure", "outline"));
+  });
+
+  it("该 flag 不改变 outline 文本：与默认（不传）逐字节相同", async () => {
+    ensureFmDoc();
+    const withRaw = await runCliProcess([FM_DOC, "--frontmatter-raw"]);
+    const plain = await runCliProcess([FM_DOC]);
+    expect(withRaw.code).toBe(0);
+    expect(withRaw.stdout).toBe(plain.stdout);
+  });
+
+  it("--frontmatter-raw=false 等价缺省（可显式关闭）", async () => {
+    ensureFmDoc();
+    const off = await runCliProcess([FM_DOC, "--frontmatter-raw=false"]);
+    const plain = await runCliProcess([FM_DOC]);
+    expect(off.code).toBe(0);
+    expect(off.stdout).toBe(plain.stdout);
+  });
+
+  it("不属于 section 动作 ⇒ 用法错误退出码 2", async () => {
+    ensureFmDoc();
+    const r = await runCliProcess([FM_DOC, "--line", "8", "--frontmatter-raw"]);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain("does not apply to the section action");
+  });
+});

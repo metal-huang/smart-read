@@ -101,6 +101,15 @@ export function outlineHint(path: string): string {
 }
 
 /**
+ * frontmatter 原文按需返回的补取示例（DESIGN 20261116 §三-3）：
+ * 默认不交付原文、或原文超 4000 字符上限被切时，next_actions_hint 给一条能直接照抄的调用——
+ * path 就是正在读的这份文档（经 displayPath 反斜杠安全化），带 frontmatter_raw=true 即要全量原文。
+ */
+export function frontmatterRawHint(path: string): string {
+  return `To receive the frontmatter raw text, call smart_read_outline(path=${qPath(path)}, frontmatter_raw=true)`;
+}
+
+/**
  * 入口定位凭据是目录那一行（裁定 24），path 必填（2026-09-28 裁定 28）：hint 里的每个值都必须让
  * 调用能直接成功——path 就是正在读的这份文档（路径经 q() JSON 转义）。
  * 2026-10-06 裁定 32 §6.1/§6.2：入参名 `line` → `section_line`；`upto` 已删（照抄会吃 -32602），

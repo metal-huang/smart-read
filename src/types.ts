@@ -28,6 +28,14 @@ export interface OutlineArgs {
    * 戳不符则游标作废、in-band 响应包装让它从第一页重取。首页不需要（outline 是发戳方）。
    */
   doc_version?: string;
+  /**
+   * frontmatter 原文按需返回开关（DESIGN 20261116，可选布尔，默认 false）。
+   * 默认 false：payload.frontmatter 只给 fields，raw 不返回、raw_omitted_chars 报原文全长，
+   * 省下每次 outline 的固定成本（典型文档原文占 payload 大头）。
+   * true：返回 raw（仍受 CONFIG.frontmatterRawCharLimit 截断），raw_omitted_chars 报未交付字符数。
+   * 不改解析口径、不改 4000 上限、不改 section/search。
+   */
+  frontmatter_raw?: boolean;
 }
 
 /** smart_read_section 入参（PRD §3.1.2；path 必填——2026-09-28 裁定 28，焦点机制退役） */
