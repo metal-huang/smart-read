@@ -32,7 +32,7 @@
 
 ### 2.3 `raw_omitted_chars > 0` ⇒ 一条可照抄的补取 hint
 
-`outlineEnvelope` 内一次算出 `frontmatter` 出口，既进 `payload`，也据此决定 hint：`frontmatter !== undefined && frontmatter.raw_omitted_chars > 0` 时 push `frontmatterRawHint(p.absPath)`。这意味着：默认态（原文全长 > 0）与 true 超限态都会得到该 hint；true 未超限态（omitted=0）不会得到。hint 里 `path` 用本文档真实绝对路径（非伪造占位），照抄 `smart_read_outline(path="…", frontmatter_raw=true)` 即成功。
+`outlineEnvelope` 内一次算出 `frontmatter` 出口，既进 `payload`，也据此决定 hint：`frontmatter !== undefined && frontmatter.raw_omitted_chars > 0` 时才补提示。**（2026-11-16 `0939ceb` 改判：原实现不分态，统一 push `frontmatterRawHint`；现按是否已交付 `raw` 分两态）** 默认态（`raw` 未交付，原文全长 > 0）push `frontmatterRawHint`——`path` 用本文档真实绝对路径（非伪造占位），照抄 `smart_read_outline(path="…", frontmatter_raw=true)` 即成功；`true` 超限态（`raw` 已交付但仍 `raw_omitted_chars>0`）改 push `frontmatterTruncatedHint`——说明超 4000 上限按行边界截断、指引 `smart_read_section(section_line=1, …)` 按行号读文头零散行；`true` 未超限态（omitted=0）不补。
 
 ### 2.4 工具级描述不加句
 
@@ -91,12 +91,12 @@ DESIGN §五提「工具描述按需补一句」，但 AGENTS §2.1（裁定 33�
 | 默认 `raw_present` / `raw_omitted_chars` | false / 9259（= 原文全长） |
 | true `raw_present` / `raw` 长度 / `raw_omitted_chars` | true / 3984 / 5275（3984 + 5275 = 9259，超 4000 上限被切） |
 
-结论：默认响应的 payload 只有 true 的约 15%，浏览型任务省下绝大部分固定成本；本样本原文超 4000 上限，true 态按行边界截断（`raw` 3984 + 欠 5275 = 9259 全长），并附可照抄的 `frontmatter_raw=true` hint。「未超限 omitted=0」由 `tests/integration/m2-actions.test.ts` 的 `title-fidelity.md` 小样本覆盖（raw 逐字返回、`raw_omitted_chars=0`）。
+结论：默认响应的 payload 只有 true 的约 15%，浏览型任务省下绝大部分固定成本；本样本原文超 4000 上限，true 态按行边界截断（`raw` 3984 + 欠 5275 = 9259 全长）。补取 hint 分两态（见 §七 `0939ceb` 改判）：默认态附可照抄的 `frontmatter_raw=true` hint，true 超限态改给按行号读文头零散行的指引。「未超限 omitted=0」由 `tests/integration/m2-actions.test.ts` 的 `title-fidelity.md` 小样本覆盖（raw 逐字返回、`raw_omitted_chars=0`）。
 
 ## 五、测试与验证
 
 - 默认态：`payload.frontmatter` 无 `raw`、`fields` 照常、`raw_omitted_chars` = 原文全长；hint 含 `frontmatter_raw=true` 调用（m2-actions）。
-- true 态：`raw` 逐字返回、未超限 `raw_omitted_chars=0` 且无补取 hint；超 4000 字符按行边界截断、`raw.length + raw_omitted_chars === 原文全长`、hint 含 `frontmatter_raw=true`（m2-actions，构造 300 条键值样本）。
+- true 态：`raw` 逐字返回、未超限 `raw_omitted_chars=0` 且无补取 hint；超 4000 字符按行边界截断、`raw.length + raw_omitted_chars === 原文全长`，且此时 hint 不含 `frontmatter_raw=true` 而是按行号读文头零散行的指引（m2-actions，构造 300 条键值样本；hint 两态见 §七 `0939ceb`）。
 - 无 frontmatter：两种参数下 `payload.frontmatter` 均缺席（m2-actions，`big-doc.md`）。
 - 参数计数与描述闸：`tests/smoke/handshake.test.ts` 参数计数 16、16 处非空/无 CJK/契约、工具级双闸与参数级字节闸全绿。
 - CLI：`tests/unit/cliArgs.test.ts` 解析映射 + `tests/integration/cli-actions.test.ts` 与 MCP 对照一致。
@@ -107,9 +107,27 @@ DESIGN §五提「工具描述按需补一句」，但 AGENTS §2.1（裁定 33�
 ## 六、未验 / 边界
 
 - 未做浏览器/真实 Agent 端到端盲测（本仓无该执行面）；行为由单测与集成测试覆盖。
-- `frontmatter_raw=true` 且原文超 4000 字符时，`raw` 只给前段、`raw_omitted_chars>0` 仍会补一条 `frontmatter_raw=true` 的 hint——此时该调用不会拿到更多（原文已截断）。保留该 hint 是为「默认态取全量」这一主用途；对「已 true 仍超限」的场景，用户可改按行号读文头零散行，属设计 §三-3 已列的替代路径（本 IMPL 未为超限且已 true 的场景单设分支措辞，记档不改）。
+- `frontmatter_raw=true` 且原文超 4000 字符时，`raw` 只给前段、`raw_omitted_chars>0`；此时再传 `frontmatter_raw=true` 是空操作，故 hint 不再提示它，而是给按行号读文头零散行的指引（`smart_read_section(section_line=1, …)`）。**（2026-11-16 `0939ceb` 改判，原记「未为该场景单设分支措辞、记档不改」作废）**
 - CLI 的 `--frontmatter-raw` 不改变 stdout（原文不进终端），故其可观测性仅限「被接受且不改变目录文本」；旗标是否真透传由 parseArgs 单测与 `runOutline` 映射代码共同保证。
 
-## 七、独立对抗审查收口（待）
+## 七、独立对抗审查收口
 
-按四棒流程，本 IMPL 由第一棒实现代理产出，独立对抗审查与复核修复见后续追加章节。
+按四棒流程，本 IMPL 由第一棒实现代理产出，经独立对抗审查**放行：无 P0、无 P1**。两条 P2 均在主仓 `0939ceb` 修复后重新复核通过。
+
+两条 P2 处置（均已在 `0939ceb` 修复）：
+
+1. **两态补取 hint**：此前 `raw_omitted_chars > 0` 不分现场态，一律 push `frontmatter_raw=true` 的补取调用。问题在于「已传 `frontmatter_raw=true` 但原文超 4000 上限被截断」这一态：再传 true 是空操作，仍会截断，hint 却仍提示它，属误导。现按是否已交付 `raw` 分两态——未交付（默认 false）仍提示 `frontmatter_raw=true` 取全文；已交付但仍超限则改走 `frontmatterTruncatedHint`，说明超 4000 上限按行边界截断、指引改用 `smart_read_section(section_line=1, …)` 按行号读文头零散行拿其余部分。对应集成断言由「超限仍含 `frontmatter_raw=true`」改为「超限不含该调用 + 含按行号读取指引」，默认态另补一条含 `frontmatter_raw=true` 的断言。
+2. **旧口径回写**：`0939ceb` 同批回写两份早前文档（M2.5 token 经济 DESIGN 与其对应 IMPL）中与新口径不一致的表述，消除两处旧说法。
+
+审查独立复跑（2026-11-16，主仓 HEAD `0939ceb`，干净工作区）：
+
+- 定向测试：203 通过。
+- 全量测试：860 通过。
+- `npm run check:fast`：8/8 全绿。
+- 参数计数 16；`frontmatter_raw` 参数描述实测 480 字节（远在 1900 字节闸内）。
+- 重 frontmatter 文档（审查独立样本，与 §四 的 120 行样本不同，故数值不同）：默认 `payload_bytes` 875，`frontmatter_raw: true` 时 6087（默认约为 true 的 14%）。
+- 算术自洽：`raw.length + raw_omitted_chars === 原文全长`。
+- 截断边界 3999 / 4000 / 4001 字符处置均正确。
+- CLI 与 MCP 的 `structure.outline` stdout 逐字节一致。
+
+以上测试数为本次复跑快照（带日期与 HEAD）；易腐，后续以现跑为准。
