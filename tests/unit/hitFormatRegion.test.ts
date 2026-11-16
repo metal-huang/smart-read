@@ -143,3 +143,30 @@ describe("无 frontmatter 文档", () => {
     expect(text).not.toContain("[frontmatter]");
   });
 });
+
+describe("退化档：只有 frontmatter、无正文（有意取舍，非缺陷）", () => {
+  // DESIGN §三.1 退化档例外：无正文时 indexAsChunks 用 {1, lineCount} 单个 chunk 覆盖全文，frontmatter 行
+  // 归属该 chunk（structure_level=paragraphs）而非 PREAMBLE 桶，整份文件就是一个块、没有「章节内外」可分，
+  // 故【不印 [frontmatter]】。这是与 DESIGN §五「lineOwner 无该行才算无章节归属」一致的有意取舍。命中行仍属
+  // 该 chunk，照抄 section_line 可读回——仍是有效定位凭据。
+  const DOC_FM_ONLY = ["---", "title: 目标词only", "---"].join("\n");
+
+  it("命中行不印 [frontmatter]；frontmatter 区间仍记录；命中行仍是有效定位凭据", () => {
+    const parsed = parseStructure(DOC_FM_ONLY);
+    // 区间照常在解析产物里（内部字段），只是退化档不据此印标签
+    expect(parsed.frontmatterRange).toEqual({ startLine: 1, endLine: 3 });
+    const indexed = indexSections(parsed);
+    expect(indexed.structureLevel).toBe("paragraphs");
+    const idx = buildSearchIndex(indexed.roots, DOC_FM_ONLY, buildLineStarts(DOC_FM_ONLY));
+    // frontmatter 行归属单个 chunk，不是 PREAMBLE 桶
+    expect(idx.lineOwner.get(2)).toBe("chunk-1");
+    const { text } = formatHits([{ line: 2, docId: "chunk-1", score: 5, method: "exact" }], idx, {
+      ...OPTS,
+      frontmatterRange: parsed.frontmatterRange,
+    });
+    expect(text).toBe("2 exact: title: 目标词only");
+    expect(text).not.toContain("[frontmatter]");
+    // 命中行是该 chunk 内的行，section 可按 section_line=2 定位（有效定位）
+    expect(idx.lineOwner.has(2)).toBe(true);
+  });
+});

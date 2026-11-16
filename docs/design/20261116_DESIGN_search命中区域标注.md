@@ -36,10 +36,11 @@
 
 ## 三、契约
 
-1. 区域判定：
+1. 区域判定（**仅对正常结构文档**——存在标题、整份文件没有被降级成单个 chunk）：
    - 命中行落在 frontmatter 块内 → `[frontmatter]`。
    - 命中行在首个标题之前、且在 frontmatter 之外 → `[preamble]`。
    - 命中行归属于某章节 → 沿用现有锚点行，不印 `[section]` 标签（现有锚点已表达）。
+   - **退化档例外**：文档只有 frontmatter、无正文时，`indexAsChunks` 用 `{1, lineCount}` 单个 chunk 覆盖全文，frontmatter 行归属于该 chunk（`structure_level=paragraphs`），整份文件就是一个块、没有「章节内外」可分，**不印 `[frontmatter]`**；命中行仍可照抄下钻（section 返回该 chunk）。这是有意取舍，非缺陷——与 §五「`lineOwner` 无该行才算无章节归属」的判据一致（这些行确实有 chunk 属主）。
 2. 标签只是一行纯文本，不带行号、不是定位凭据；不要让它被误抄进 section 调用。
 3. 输出仍是纯文本（CLI）与 MCP 的 `payload.results` 文本；标签进入该文本，故 README/PRD 的 results 形态说明要同步。
 4. 不改 `total_hits` / `shown_hits` / `truncated` / 40KB 预算 / 聚焦取窗 / context。
@@ -58,7 +59,7 @@
 
 - 需要在解析产物里记录 frontmatter 块的**行区间**（当前 `ParsedDoc` 有 `frontmatterRaw` 但没有起止行）。在 `structureParser` 里从 yaml 节点的 `position` 取起止行，存进 ParsedDoc（内部字段，不进 payload）。
 - 命中渲染处（`src/search/hitFormat.ts` 附近）：在既有「按章节锚点分组」的逻辑里，为无 owner 的命中行按其行号落入 frontmatter 区间 / 其余前置区，输出 `[frontmatter]` / `[preamble]` 标签行。
-- 判据：`lineOwner` 无该行 → 无章节归属；再看是否落在 frontmatter 区间。
+- 判据：`lineOwner` 无该行 → 无章节归属；再看是否落在 frontmatter 区间。**退化档例外**：只有 frontmatter、无正文的文档被 `indexAsChunks` 用单个 chunk 覆盖全文，frontmatter 行有 chunk 属主 ⇒ 无归属判据不成立 ⇒ 不印 `[frontmatter]`（整份文件即一个块，无「章节内外」可分）。
 
 ## 六、验收
 

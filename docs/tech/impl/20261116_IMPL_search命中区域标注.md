@@ -30,6 +30,10 @@ frontmatter 块内与首标题前散行里的命中没有任何归属说明，�
      `lastRegion` 重置为 `null`，使「frontmatter→preamble→章节锚点→再回散行」的往返也能正确重印。
    - 标签行与锚点行一样计入该命中单元的**必保字节**（`mandatory`），照常走条数/字节双闸与「首单元防死锁」；
      标签不参与打分、不是定位凭据。
+   - **退化档约束（有意取舍，非缺陷）**：只有 frontmatter、无正文的文档被 `indexAsChunks` 用 `{1, lineCount}`
+     单个 chunk 覆盖全文，frontmatter 行归该 chunk（`structure_level=paragraphs`）而非 PREAMBLE 桶，故**不印
+     `[frontmatter]`**（整份文件就是一个块，没有「章节内外」可分）；命中行仍属该 chunk、照抄 `section_line` 可读回。
+     与 DESIGN §三.1/§五「`lineOwner` 无该行才算无章节归属」的判据一致。
 4. **router 透传**（`src/router.ts`）：`buildParsedDoc` 写入 `frontmatterRange`；`handleSearch` 的 `formatHits`
    选项带上它。召回、排序、聚焦取窗、`context`/`limit`、40 KB 预算、`total_hits`/`shown_hits`/`truncated` 全不变。
 
