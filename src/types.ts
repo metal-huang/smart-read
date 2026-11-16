@@ -255,6 +255,12 @@ export interface ParsedDoc {
   /** 文档头整段原文（设计 §6.1，2026-09-22 裁定）；出口处按字符上限截断后放进顶层 `frontmatter.raw`，切掉的数量报 `raw_omitted_chars`（裁定 19） */
   frontmatterRaw?: string;
   /**
+   * 文档头块在源文件里的行区间（1-based，含两侧 `---` 围栏），来自 structureParser 的 yaml 节点 position。
+   * **内部字段，不进 payload**：只给 search 命中渲染判 `[frontmatter]` 归属（DESIGN 20261116_search命中区域标注 §五）。
+   * 无 frontmatter（或空块）时为 undefined。
+   */
+  frontmatterRange?: { startLine: number; endLine: number };
+  /**
    * 非 UTF-8 解码声明（DESIGN 20261116 非UTF8编码处理 §七）：本次从字节解码时所用编码的英文 notice。
    * UTF-8（含 BOM）恒为 undefined（不加 notice）；UTF-16/GB18030/探测编码各带一句。随解析缓存保存
    * （同字节同编码，公告稳定），由 outline/section/search 三条响应回带——不新增 payload 字段。

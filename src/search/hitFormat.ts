@@ -8,7 +8,10 @@
  *   被丢区间印 `…[+N matches]…`（N=被丢命中次数，按实际码位吃预算）；上下文行维持行首取；
  * - 所属节变化时印锚点行 `## 标题 {起-止}`（run-length 分组，grep 多文件同款惯例；
  *   尾注只留行号对——子节数/规模是大纲"要不要展开"的决策依据，search 场景无此决策）；
- * - 降级文档（chunk）与首标题前的散行没有锚点可印，只给命中行，不硬凑；
+ * - 无章节归属的命中补一行区域标签（DESIGN 20261116）：落在 frontmatter 块内印 `[frontmatter]`，
+ *   落在首个标题前、frontmatter 之外印 `[preamble]`；同区连续命中只印一次、区域切换再印。
+ *   章节内命中沿用上面的锚点行，不印 `[section]`。标签是纯文本，不是定位凭据，不参与打分；
+ * - 降级文档（chunk）的命中不印任何区域标签，只给命中行，不硬凑；
  * - `context=N` 时命中行前后各 N 行按 grep 惯例以 `行号-原文` 给出；
  *   本身就是命中的行与已印过的行不重复当上下文印。
  *
@@ -26,6 +29,7 @@
 import { sliceLines } from "../pipeline/sectionIndexer.js";
 import { truncateHeading } from "../pipeline/outlineRender.js";
 import type { SearchHit, SearchIndex } from "./searchIndex.js";
+import { PREAMBLE_DOC_ID } from "./searchIndex.js";
 import { takeChars, cpLength, buildCpText, type CpText } from "./text.js";
 import { buildSnapEnv } from "./hitSnap.js";
 import { mergeGroups, singleWindow, multiSection, headTruncated } from "./hitWindow.js";
@@ -52,6 +56,12 @@ export interface HitFormatOptions {
    * 缺省时第③档无候选（前两档照常生效）。
    */
   wordStarts?: (text: string) => Set<number>;
+  /**
+   * frontmatter 块行区间（1-based，含围栏）——ParsedDoc 的内部字段透传：
+   * 命中行无章节归属且行号落在该区间内 ⇒ 印 `[frontmatter]`；否则印 `[preamble]`。
+   * 无 frontmatter 文档不传（undefined）⇒ 无归属命中恒 `[preamble]`。
+   */
+  frontmatterRange?: { startLine: number; endLine: number };
 }
 
 export interface FormattedHits {
@@ -77,6 +87,24 @@ interface FormatState {
   opts: HitFormatOptions;
   hitLines: Set<number>;
   printed: Set<number>;
+}
+
+/**
+ * 命中的区域归属（DESIGN 20261116）：`frontmatter` / `preamble` 两类无章节归属的区域会印标签行；
+ * `null` 表示命中属于某章节（由锚点行表达，或属于降级 chunk 桶，不印区域标签）。
+ */
+type Region = "frontmatter" | "preamble" | null;
+
+/**
+ * 命中行的区域归属。判据（DESIGN §五）：`lineOwner` 无该行 ⇒ 无章节归属。
+ * PREAMBLE 桶（id = 空串）正是"无章节归属"的桶——frontmatter 与首标题前散行都在里面；
+ * 降级 chunk 桶另行有 id，故 chunk 命中恒返回 null（本轮不做代码块/降级区域标签）。
+ * 再看行号是否落在 frontmatter 区间，是则 frontmatter，否则 preamble。
+ */
+function regionOf(s: FormatState, hit: SearchHit): Region {
+  if (hit.docId !== PREAMBLE_DOC_ID) return null;
+  const fm = s.opts.frontmatterRange;
+  return fm !== undefined && hit.line >= fm.startLine && hit.line <= fm.endLine ? "frontmatter" : "preamble";
 }
 
 function lineText(s: FormatState, n: number): string {
@@ -134,25 +162,37 @@ function contextRow(s: FormatState, n: number): string | null {
   return `${n}-${lineText(s, n)}`;
 }
 
-/** 一条命中的交付单元拆解：锚点（节变化时）+ 前文行 + 命中行 + 后文行（上下文行带行号供裁剪后回填） */
+/** 一条命中的交付单元拆解：锚点/区域标签（变化时）+ 前文行 + 命中行 + 后文行（上下文行带行号供裁剪后回填） */
 interface UnitParts {
   anchor: string | null;
+  /** 本命中要印的区域标签行（仅无章节归属且区域切换时非 null） */
+  regionLabel: string | null;
+  /** 本命中的区域归属，供调用方更新 run-length 状态（章节命中为 null，会重置状态） */
+  regionKey: Region;
   before: Array<{ n: number; row: string }>;
   hitLine: number;
   hitRow: string;
   after: Array<{ n: number; row: string }>;
 }
 
-function unitParts(s: FormatState, hit: SearchHit, lastAnchorDoc: string | null): UnitParts {
+function unitParts(s: FormatState, hit: SearchHit, lastAnchorDoc: string | null, lastRegion: Region): UnitParts {
   const lastLine = s.index.lineStarts.length;
   const from = Math.max(1, hit.line - s.opts.context);
   const to = Math.min(lastLine, hit.line + s.opts.context);
   const anchor = s.index.anchorable.get(hit.docId);
+  const regionKey = regionOf(s, hit);
   const parts: UnitParts = {
     anchor:
       anchor !== undefined && hit.docId !== lastAnchorDoc
         ? `${truncateHeading(anchor.title)} {${anchor.lineRange[0]}-${anchor.lineRange[1]}}`
         : null,
+    regionLabel:
+      regionKey !== null && regionKey !== lastRegion
+        ? regionKey === "frontmatter"
+          ? "[frontmatter]"
+          : "[preamble]"
+        : null,
+    regionKey,
     before: [],
     hitLine: hit.line,
     hitRow: `${hit.line} ${hit.method}: ${hitLineText(s, hit.line)}`,
@@ -184,12 +224,17 @@ export function formatHits(hits: SearchHit[], index: SearchIndex, opts: HitForma
   let bytes = 0;
   let shown = 0;
   let lastAnchorDoc: string | null = null;
+  // 区域 run-length 状态：跟上一条已交付命中的区域（章节命中为 null，会把状态重置，使随后的散行命中重印标签）
+  let lastRegion: Region = null;
   let contextLines = 0;
   let contextTrimmed = false;
 
   for (const hit of hits.slice(0, opts.maxHits)) {
-    const parts = unitParts(s, hit, lastAnchorDoc);
-    const mandatory = (parts.anchor !== null ? rowBytes(parts.anchor) : 0) + rowBytes(parts.hitRow);
+    const parts = unitParts(s, hit, lastAnchorDoc, lastRegion);
+    const mandatory =
+      (parts.anchor !== null ? rowBytes(parts.anchor) : 0) +
+      (parts.regionLabel !== null ? rowBytes(parts.regionLabel) : 0) +
+      rowBytes(parts.hitRow);
     // 命中行 + 锚点必须完整保住，装不下就到此为止（首单元除外——它们合计远小于闸，必然装得下）
     if (shown > 0 && bytes + mandatory > opts.maxBytes) break;
     // 上下文在剩余预算内按离命中行从近到远装（同距先前后后），等价于从外向内对称裁
@@ -211,6 +256,7 @@ export function formatHits(hits: SearchHit[], index: SearchIndex, opts: HitForma
     }
     contextLines += keep.size;
     if (parts.anchor !== null) out.push(parts.anchor);
+    if (parts.regionLabel !== null) out.push(parts.regionLabel);
     for (const r of parts.before) if (keep.has(r.n)) out.push(r.row);
     out.push(parts.hitRow);
     for (const r of parts.after) if (keep.has(r.n)) out.push(r.row);
@@ -220,6 +266,7 @@ export function formatHits(hits: SearchHit[], index: SearchIndex, opts: HitForma
     s.printed.add(hit.line);
     for (const n of keep) s.printed.add(n);
     lastAnchorDoc = hit.docId;
+    lastRegion = parts.regionKey;
   }
   return {
     text: out.join("\n"),

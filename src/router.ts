@@ -252,6 +252,8 @@ function buildParsedDoc(
     score,
     frontmatter: parse.frontmatter,
     frontmatterRaw: parse.frontmatterRaw,
+    // 内部字段（不进 payload）：search 命中渲染判 [frontmatter] 归属用（DESIGN 20261116 §五）
+    frontmatterRange: parse.frontmatterRange,
     // 非 UTF-8 解码公告随文档缓存：同字节同编码下稳定，三条响应共用（DESIGN 20261116 §七）
     encodingNotice,
     // 折叠后的呈现序列随文档版本缓存：翻页请求因此只付窗口成本（设计 §4.2-6）
@@ -1457,6 +1459,8 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
       terms,
       // 词边界用可插拔分词器定界（与 tags 同一策略实例）：多片段省略切点不切词
       wordStarts: (text) => wordStarts(rt.tagTokenizer, text),
+      // 区域标签归属（DESIGN 20261116）：ParsedDoc 内部字段透传，只为无章节归属的命中印 [frontmatter]/[preamble]
+      frontmatterRange: p.frontmatterRange,
     });
 
   const build = (formatted: FormattedHits): { input: EnvelopeInput; envelope: Envelope } => {

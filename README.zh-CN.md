@@ -149,7 +149,7 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 
 同名节有多处且无法靠行号唯一消歧时不猜，回候选清单让你补行号。
 
-**3）在文档里定位一个词：**`smart_read_search({ path: "docs/prd/....md", query: "反向 RAG", limit: 3 })`——search 的职责是**定位**不是阅读：返回 grep 式命中清单，一行一条 `行号 方式: 原文`、按相关度降序，所属节变化处印一行锚点（`## 标题 {起-止}`）。响应节选：
+**3）在文档里定位一个词：**`smart_read_search({ path: "docs/prd/....md", query: "反向 RAG", limit: 3 })`——search 的职责是**定位**不是阅读：返回 grep 式命中清单，一行一条 `行号 方式: 原文`、按相关度降序，所属节变化处印一行锚点（`## 标题 {起-止}`）。无章节归属的命中前面印一行区域标签——命中行落在 frontmatter 块内印 `[frontmatter]`，落在首个标题之前、frontmatter 之外印 `[preamble]`。响应节选：
 
 ```jsonc
 {
@@ -166,7 +166,7 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 }
 ```
 
-检索先跑 BM25 主层（中文按 bigram，索引另补 CJK 单字）；全文档零命中时才用英文编辑距离扩展，兜底层不扩 CJK。命中行的 `方式` 不是算法名，而是行级判读：`exact` = 该行含全部查询词、`partial` = 只含部分查询词、`fuzzy` = 英文拼写变体兜底命中。主层与兜底层不混合。命中行号本身就是定位凭据——`smart_read_section(path, section_line=23, doc_version=...)` 一次调用拿回那节正文与全局位置。默认只给命中行，要看前后文传 `context=N`（每条前后各 N 行，上限 50）；`limit` 上限 100、只往下调，与整次响应 40 KB 双闸先到先停。长命中行按命中点聚焦，省略处以 `…` 或 `…[+N matches]…` 呈现；出现时 notices 会解释。查无命中给空清单加换词建议，不报错；首标题前的散行（含 frontmatter 信息区）不印锚点，但命中行号照样能下钻——section 直接返回该区域整体原文（它不是章节，`section_id` 与 `section_path` 为 null）。
+检索先跑 BM25 主层（中文按 bigram，索引另补 CJK 单字）；全文档零命中时才用英文编辑距离扩展，兜底层不扩 CJK。命中行的 `方式` 不是算法名，而是行级判读：`exact` = 该行含全部查询词、`partial` = 只含部分查询词、`fuzzy` = 英文拼写变体兜底命中。主层与兜底层不混合。命中行号本身就是定位凭据——`smart_read_section(path, section_line=23, doc_version=...)` 一次调用拿回那节正文与全局位置。默认只给命中行，要看前后文传 `context=N`（每条前后各 N 行，上限 50）；`limit` 上限 100、只往下调，与整次响应 40 KB 双闸先到先停。长命中行按命中点聚焦，省略处以 `…` 或 `…[+N matches]…` 呈现；出现时 notices 会解释。查无命中给空清单加换词建议，不报错。无章节归属的命中不印锚点，改在其前印一行区域标签——命中行落在 frontmatter 块内印 `[frontmatter]`，落在首个标题前、frontmatter 之外印 `[preamble]`；同一区域连续命中只印一次、区域切换再印，标签是纯文本、不作定位凭据、不参与打分。它们的命中行号照样能下钻——section 直接返回该区域整体原文（它不是章节，`section_id` 与 `section_path` 为 null）。
 
 **4）没有结构的文档也照样给地图**（`structure_level` 换成 `paragraphs`，原因写在 `structure_level_reason`）：
 
@@ -244,7 +244,7 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 - `total_hits` 是全文档真实命中数，`shown_hits` 是本次交付数；条数与整次响应 40 KB 双闸先到先停。`truncated=true` 时 notices 区分是 limit/条数还是字节预算导致，不把“调大 limit”当作所有截断的通用建议。
 - 命中行格式为 `line method: text`。`exact` 表示该行含全部查询词，可用于确定性存在核对；`partial` 只含部分查询词；`fuzzy` 是英文拼写变体。存在非 exact 命中时 notices 解释三档，全 exact 不重复附加。
 - 长行围绕命中点聚焦，省略文本用 `…`，`…[+N matches]…` 表示该缺口还省略了 N 次命中；完整原文转 section 读取。`context_delivered` 恒定回带请求值、实际交付上下文行数和是否被预算裁减。
-- 命中行号可直接给 `section_line`；首标题前散行也能命中和下钻。空命中是成功的空清单，不是错误。
+- 命中行号可直接给 `section_line`；首标题前散行也能命中和下钻。无章节归属的命中前会印一行区域标签（`[frontmatter]` / `[preamble]`，同区连续命中只印一次、区域切换再印；命中行本身仍保持 `行号 方式: 原文` 格式一字不改）。空命中是成功的空清单，不是错误。
 
 ### 3.5 拒绝与降级路径
 

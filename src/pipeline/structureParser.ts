@@ -39,6 +39,12 @@ export interface ParseResult {
   frontmatter?: Record<string, string>; // 文档头顶层标量键值（§6.1 可选增量）
   /** 文档头整段原文（不含两侧分隔线）：开发者 2026-09-22 裁定连原文一起给，出口在 router */
   frontmatterRaw?: string;
+  /**
+   * 文档头块在源文件里的行区间（1-based，含两侧 `---` 围栏）：取 remark-frontmatter 的 yaml 节点
+   * position。DESIGN 20261116_search命中区域标注 §五 用它在 search 命中渲染里判 `[frontmatter]` 归属。
+   * 无 frontmatter（或空块）时为 undefined。
+   */
+  frontmatterRange?: Span;
   lineCount: number;
   sourceText: string;
 }
@@ -91,6 +97,7 @@ export function parseStructure(source: string): ParseResult {
   const paragraphs: Span[] = [];
   let frontmatter: Record<string, string> | undefined;
   let frontmatterRaw: string | undefined;
+  let frontmatterRange: Span | undefined;
 
   for (const node of tree.children) {
     const pos = node.position;
@@ -101,6 +108,8 @@ export function parseStructure(source: string): ParseResult {
       const raw = (node as { value: string }).value;
       frontmatter = readFrontmatter(raw);
       frontmatterRaw = raw;
+      // yaml 节点 position 覆盖两侧 `---` 围栏（实测 start=1、end=闭合围栏行），正是「frontmatter 块」的完整区间
+      frontmatterRange = { startLine: pos.start.line, endLine: pos.end.line };
     } else {
       blocks.push({
         startLine: pos.start.line,
@@ -131,6 +140,8 @@ export function parseStructure(source: string): ParseResult {
     paragraphs,
     ...(frontmatter && Object.keys(frontmatter).length > 0 ? { frontmatter } : {}),
     ...(frontmatterRaw && frontmatterRaw.trim().length > 0 ? { frontmatterRaw } : {}),
+    // 空块（`---\n---`）无内容可命中，只在整个块有实际原文时才记录区间，避免误报 [frontmatter]
+    ...(frontmatterRange && frontmatterRaw && frontmatterRaw.trim().length > 0 ? { frontmatterRange } : {}),
     lineCount: source.length === 0 ? 0 : source.split("\n").length,
     sourceText: source,
   };

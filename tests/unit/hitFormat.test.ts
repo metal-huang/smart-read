@@ -38,7 +38,7 @@ const fmt = (hits: SearchHit[], opts: Partial<HitFormatOptions> = {}) => formatH
 const payloadOf = (row: string): string => row.slice(row.indexOf(": ") + 2);
 
 describe("锚点 run-length 分组", () => {
-  it("节变化时印锚点；PREAMBLE 命中无锚点", () => {
+  it("节变化时印锚点；PREAMBLE 命中无锚点但印 [preamble] 区域标签", () => {
     const { text } = fmt([hit(6, 3), hit(4, 2), hit(9, 1.5), hit(1, 1)]);
     expect(text).toBe(
       [
@@ -48,6 +48,7 @@ describe("锚点 run-length 分组", () => {
         "4 exact: alpha body install",
         "# Gamma {8-9}",
         "9 exact: gamma body",
+        "[preamble]",
         "1 exact: 前言 lead paragraph",
       ].join("\n"),
     );

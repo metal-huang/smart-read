@@ -421,7 +421,9 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
     const p = searchPayload(envelope);
     expect(p.total_hits).toBe(onlyPreamble ? 1 : 2);
     if (!onlyPreamble) {
-      expect(p.results.split("\n")[0]).toBe("3 exact: zqxy: 甲乙丙");
+      // frontmatter 命中（行 3）现印区域标签行，其后才是命中行本身（DESIGN 20261116）
+      expect(p.results.split("\n")[0]).toBe("[frontmatter]");
+      expect(p.results).toContain("3 exact: zqxy: 甲乙丙");
       expect(p.results).toContain("# 正文 {6-8}");
     } else {
       expect(envelope.next_actions_hint?.some((h) => h.startsWith("smart_read_outline("))).toBe(false);
