@@ -110,6 +110,15 @@ export function frontmatterRawHint(path: string): string {
 }
 
 /**
+ * frontmatter 原文已交付但被 4000 上限截断时的补取指引（DESIGN 20261116 §三-3）。
+ * 此时再传 frontmatter_raw=true 是空操作（仍会截断），故改指按行号读文头零散行：
+ * 行号落在首标题前的文头零散行（含 frontmatter 信息区）时，section 直接返回该区域整体原文。
+ */
+export function frontmatterTruncatedHint(path: string, docVersion?: string): string {
+  return `The frontmatter raw text exceeds the 4000-character cap and was truncated at a line boundary. To read the rest, read the preamble verbatim with smart_read_section(section_line=1, path=${qPath(path)}${stamp(docVersion)}) — the frontmatter block is not a section.`;
+}
+
+/**
  * 入口定位凭据是目录那一行（裁定 24），path 必填（2026-09-28 裁定 28）：hint 里的每个值都必须让
  * 调用能直接成功——path 就是正在读的这份文档（路径经 q() JSON 转义）。
  * 2026-10-06 裁定 32 §6.1/§6.2：入参名 `line` → `section_line`；`upto` 已删（照抄会吃 -32602），

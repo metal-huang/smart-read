@@ -932,11 +932,12 @@ describe("§6b frontmatter 原文按需返回（DESIGN 20261116）", () => {
   it("frontmatter_raw:true 超字符上限：按行边界截断并报被切字符数；默认则报原文全长", async () => {
     const { client } = await setup();
     const full = readFileSync(HUGE_FM_DOC, "utf8").split("---")[1]!.trim();
-    // 默认：不返原文，丢失量 = 原文全长（远大于 4000）
+    // 默认：不返原文，丢失量 = 原文全长（远大于 4000）；且提示可传 frontmatter_raw=true 取全文
     const plain = await outline(client, HUGE_FM_DOC);
     const plainFm = (plain.payload as OutlinePayload).frontmatter!;
     expect(plainFm.raw).toBeUndefined();
     expect(plainFm.raw_omitted_chars).toBe(full.length);
+    expect((plain.next_actions_hint ?? []).some((h) => h.includes("frontmatter_raw=true"))).toBe(true);
     // true：返回截断后的原文，截断量 + 已给长度 = 原文全长
     const opened = await outline(client, HUGE_FM_DOC, { frontmatter_raw: true });
     const fm = (opened.payload as OutlinePayload).frontmatter!;
@@ -951,9 +952,14 @@ describe("§6b frontmatter 原文按需返回（DESIGN 20261116）", () => {
     // 开头不丢：第一行仍是 title，Agent 不会因为截断丢掉主题线索
     expect(raw.startsWith("title: 巨型frontmatter 信息区\n")).toBe(true);
     expect(fm.fields.title).toBe("巨型frontmatter 信息区");
-    // 超限仍丢 ⇒ hint 含 frontmatter_raw=true 调用形态（本条只断言结构，不钉具体字节）
+    // 已传 true 仍超限 ⇒ 再传 true 是空操作，hint 不得再出现 frontmatter_raw=true 的补取调用
     const hints = opened.next_actions_hint ?? [];
-    expect(hints.some((h) => h.includes("frontmatter_raw=true"))).toBe(true);
+    expect(hints.some((h) => h.includes("frontmatter_raw=true"))).toBe(false);
+    // 改为可执行指引：说明超 4000 上限按行截断，并指向按行号读文头零散行（section_line=1）
+    const truncatedHint = hints.find((h) => h.includes("4000"));
+    expect(truncatedHint).toBeTruthy();
+    expect(truncatedHint!).toContain("smart_read_section(section_line=1");
+    expect(truncatedHint!).toContain(JSON.stringify(forwardSlash(HUGE_FM_DOC)));
   });
 
   it("无 frontmatter 的文档：payload.frontmatter 在两种参数下都缺席（不是空壳）", async () => {

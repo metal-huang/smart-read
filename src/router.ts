@@ -14,6 +14,7 @@ import {
   buildEnvelope,
   displayPath,
   frontmatterRawHint,
+  frontmatterTruncatedHint,
   makeEnvelope,
   outlineHint,
   outlineHints,
@@ -487,11 +488,20 @@ function frontmatterField(
 }
 
 /**
- * raw_omitted_chars > 0 时补一条可照抄的 frontmatter_raw=true 调用（DESIGN 20261116 §三-3）。
+ * raw_omitted_chars > 0 时补一条补取指引（DESIGN 20261116 §三-3），按是否已交付 raw 分两态：
+ * - raw 未交付（默认 false）：提示可传 frontmatter_raw=true 取全文。
+ * - raw 已交付但仍有未交付（已传 true 且超 4000 上限被截断）：再传 true 是空操作，
+ *   改提示按行号读取文头零散行拿到其余部分。
  * 抽成独立函数，既复用已算好的 frontmatter 出口，也让 outlineEnvelope 保持在行长闸内。
  */
-function pushFrontmatterHint(hints: string[], path: string, fm: ReturnType<typeof frontmatterField>): void {
-  if (fm !== undefined && fm.raw_omitted_chars > 0) hints.push(frontmatterRawHint(path));
+function pushFrontmatterHint(
+  hints: string[],
+  path: string,
+  fm: ReturnType<typeof frontmatterField>,
+  docVersion: string | undefined,
+): void {
+  if (fm === undefined || fm.raw_omitted_chars <= 0) return;
+  hints.push(fm.raw !== undefined ? frontmatterTruncatedHint(path, docVersion) : frontmatterRawHint(path));
 }
 
 export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: PathAnchor = cwdAnchor): Promise<Envelope> {
@@ -693,7 +703,7 @@ function outlineEnvelope({
     hints.push(outlineFromLineHint(p.absPath, window.next_outline_from_line, docVersion));
   }
   // DESIGN 20261116 §三-3：原文有未交付部分（默认没给，或给了但超 4000 上限被切）时，给一条可照抄的补取调用
-  pushFrontmatterHint(hints, p.absPath, frontmatterField(p, frontmatterRaw));
+  pushFrontmatterHint(hints, p.absPath, frontmatterField(p, frontmatterRaw), docVersion);
   // 折叠场景下展开提示排最前（2026-10-09 盲测：排在后面时 Agent 无感，把它当"自己知道的套路"）——
   // 这是该场景里最反直觉、最需要心理占有率的一条
   if (rendered.presentation.folded_below_level !== null) hints.push(unfoldHint(p.absPath, docVersion));
