@@ -20,7 +20,7 @@ export interface DecodeOptions {
   choice: EncodingDetectorChoice;
 }
 
-export type BomEncoding = "UTF-8" | "UTF-16LE" | "UTF-16BE" | "UTF-32LE" | "UTF-32BE";
+type BomEncoding = "UTF-8" | "UTF-16LE" | "UTF-16BE" | "UTF-32LE" | "UTF-32BE";
 
 export interface BomHit {
   encoding: BomEncoding;
