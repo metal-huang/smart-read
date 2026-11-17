@@ -94,5 +94,5 @@ describe("降级档 outline 40KB 分页与续读（P2-1）", () => {
     // 每组起始行严格递增（无重复条目）
     const starts = entries.map((e) => e.line_range[0]);
     expect(new Set(starts).size).toBe(starts.length);
-  });
+  }, 30_000); // 大文件（≈8.6MB）解析 + 逐窗回放在共享高负载机上会超过默认 5s；本用例属重型集成，显式放宽
 });
