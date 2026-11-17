@@ -93,3 +93,25 @@ DESIGN §四-2 明确「不附固定教学样例（即现 `outlineHints` 的 sec
 - **跨模型独立审查（GLM，独立于实现方 DeepSeek）**：放行。无 P0、无 P1。
 - **1 条 P2（记档不改）**：`entries.length === 0` 的 `searchHint` 分支无直接实测。该分支与 section/search 教学样例同处一个 `if (includeHints)` 内，结构上受同一开关闸保护，风险极低，本轮不改。
 - **独立复跑**：审查侧独立复跑定向测试与 `npm run check:fast`，结论与实现方一致——默认省略样例、`include_hints: true` 逐字一致、功能型 hint 两态都在、section/search 零误伤、参数计数 17、工具级/参数级双闸全绿，全量测试通过（数量见 §五）。
+
+## 八、A/B 冷启动实测：去掉教学样例对调用成功率的影响（2026-11-17）
+
+用户要求用真实 Agent 验证「默认不发样例后，调用成功率是否受影响」。用 `bench/eval/cold-start.ts` 跑真实 Claude CLI agent，语料 `<local-corpus>`，9 个用例；A 臂=新版（默认无样例，HEAD `dc6bbf7`），B 臂=旧版（有样例，worktree `3088ab7`）。每臂 `--max-budget-usd=1.00 --timeout-ms=180000`，9/9 无超时无超预算，两臂均 exit 0。
+
+先验证自变量真实生效：同一用例 outline 响应的 `next_actions_hint`，B 臂含两条教学样例（section+search），A 臂只剩功能 hint、两条样例缺失——证明 `include_hints` 默认 false 确已生效。
+
+结果（9 用例）：
+
+| 指标 | A 新版（无样例） | B 旧版（有样例） |
+| --- | --- | --- |
+| 首次调用合法率 firstCallLegal | 9/9 | 9/9 |
+| 首次命中证据节 firstSectionHit | 9/9 | 9/9 |
+| 链路可用 chainUsable | 9/9 | 9/9 |
+| 结果成功 resultSuccess | 9/9 | 9/9 |
+| 平均调用次数 | 3.00 | 2.89 |
+
+**结论**：本次未观察到成功率下降——四类指标两臂均 100%，真实 Agent 拿到无样例响应仍 100% 首次调对、命中证据、答出；唯一差异是调用次数（旧版合计少 1 次）。
+
+**证据边界（务必如实）**：n=9、每臂单次、无重复，样本极小，单题翻转即 11 个百分点；只能说「本次未观测到下降」，不能断言两臂等价，也不能外推到其他语料/模型/长文档。「结果成功」按 Claude CLI result 成功产出答案计，非语义判分；最接近答案正确性的代理是 `firstSectionHit`/`evidenceHit`，两臂均 9/9。
+
+产物见 `bench/out/cold-start-2026-11-17T13-08-00-959Z/`（新版）与 `bench/out/cold-start-2026-11-17T13-10-11-782Z-oldhints/`（旧版，`bench/out/` 属 gitignore）。
