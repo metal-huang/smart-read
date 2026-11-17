@@ -395,6 +395,19 @@ describe("section children 共享双闸纯函数", () => {
     });
   });
 
+  it("两闸同时撞：同一 child 让字节与码元都越线时标 both，不硬报 bytes（P2-2）", () => {
+    // 单个 emoji 标题：码点 ≈ m、字节 ≈ 4m。取 m = 码元闸，则码点略超 12000、字节 ≈48000 超 36000，两闸同时越线
+    const both = child("🚀".repeat(CONFIG.sectionChildrenMaxCodepoints));
+    expect(Buffer.byteLength(JSON.stringify([both]), "utf8")).toBeGreaterThan(CONFIG.sectionChildrenMaxBytes);
+    expect(Array.from(JSON.stringify([both])).length).toBeGreaterThan(CONFIG.sectionChildrenMaxCodepoints);
+    expect(capSectionChildren([both])).toMatchObject({
+      children: [],
+      total: 1,
+      truncated: true,
+      limitedBy: "both",
+    });
+  });
+
   it("试算统一 omitted=false，实际响应保留 true，且真实数组不越试算闸", () => {
     const source = Array.from({ length: 51 }, (_, i) => ({ ...child(`c${i}`, i + 1), omitted: i % 2 === 0 }));
     const window = capSectionChildren(source);

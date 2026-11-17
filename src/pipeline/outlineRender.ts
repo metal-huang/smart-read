@@ -53,12 +53,17 @@ export interface SectionChildrenWindow<T extends SectionChildWire = SectionChild
   children: T[];
   total: number;
   truncated: boolean;
-  limitedBy: "count" | "bytes" | "codepoints" | null;
+  /**
+   * 试算时先撞的闸：`both` = 同一条 child 让字节与码元同时越线（两闸在同一加法处一起触顶，
+   * 无从区分先后，如实标 both，不硬报 bytes）。
+   */
+  limitedBy: "count" | "bytes" | "codepoints" | "both" | null;
 }
 
 /**
- * section 与 outline 共用的直接子节三闸（2026-11-17 起 children 预算改字节 + 码元双闸）：
+ * section 与 outline 共用的直接子节多闸（2026-11-17 起 children 预算改字节 + 码元双闸）：
  * 按文档序逐条试加，条数、实际出网数组的 UTF-8 字节或 Unicode 码点先超即停（先撞先停）。
+ * 字节与码元各自计量后判定「实际先撞的那个」，两者同时越线时标 `both`。
  * 试算恒把 omitted 置 false（不短于 true 的 JSON 形态），实际交付仍保留调用方传入的真值。
  */
 export function capSectionChildren<T extends SectionChildWire>(children: readonly T[]): SectionChildrenWindow<T> {
@@ -73,12 +78,10 @@ export function capSectionChildren<T extends SectionChildWire>(children: readonl
     const conservative = { ...child, omitted: false };
     const trial = [...measured, conservative];
     const serialized = JSON.stringify(trial);
-    if (Buffer.byteLength(serialized, "utf8") > CONFIG.sectionChildrenMaxBytes) {
-      limitedBy = "bytes";
-      break;
-    }
-    if (Array.from(serialized).length > CONFIG.sectionChildrenMaxCodepoints) {
-      limitedBy = "codepoints";
+    const bytesOver = Buffer.byteLength(serialized, "utf8") > CONFIG.sectionChildrenMaxBytes;
+    const codepointsOver = Array.from(serialized).length > CONFIG.sectionChildrenMaxCodepoints;
+    if (bytesOver || codepointsOver) {
+      limitedBy = bytesOver && codepointsOver ? "both" : bytesOver ? "bytes" : "codepoints";
       break;
     }
     delivered.push(child);

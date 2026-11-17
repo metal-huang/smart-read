@@ -270,13 +270,15 @@ function resolveContentBudget(depth: number, explicit: ContentBudget | undefined
     : { maxBytes: CONFIG.sectionByteBudget, maxCodepoints: CONFIG.sectionByteBudgetMaxCodepoints };
 }
 
-/** children 清单截短的先撞闸文案（notice 用）：按 count / codepoints / bytes 三态取名 */
+/** children 清单截短的先撞闸文案（notice 用）：count / codepoints / bytes / both 四态取名 */
 function childrenGateLabel(limitedBy: string | null): string {
   switch (limitedBy) {
     case "count":
       return `the ${CONFIG.sectionChildrenMaxCount}-child count limit`;
     case "codepoints":
       return `the ${CONFIG.sectionChildrenMaxCodepoints}-codepoint Unicode budget`;
+    case "both":
+      return `the ${CONFIG.sectionChildrenMaxBytes}-byte and ${CONFIG.sectionChildrenMaxCodepoints}-codepoint budgets (both hit at once)`;
     default:
       return `the ${CONFIG.sectionChildrenMaxBytes}-byte UTF-8 JSON budget`;
   }
