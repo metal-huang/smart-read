@@ -87,3 +87,9 @@ DESIGN §四-2 明确「不附固定教学样例（即现 `outlineHints` 的 sec
 - 不删、不改任何 hint 内容；`include_hints: true` 时样例逐字与今天一致。
 - 不改首窗 format notice。
 - 不加任何跨调用状态、不动 CLI。
+
+## 七、审查收口（2026-11-17）
+
+- **跨模型独立审查（GLM，独立于实现方 DeepSeek）**：放行。无 P0、无 P1。
+- **1 条 P2（记档不改）**：`entries.length === 0` 的 `searchHint` 分支无直接实测。该分支与 section/search 教学样例同处一个 `if (includeHints)` 内，结构上受同一开关闸保护，风险极低，本轮不改。
+- **独立复跑**：审查侧独立复跑定向测试与 `npm run check:fast`，结论与实现方一致——默认省略样例、`include_hints: true` 逐字一致、功能型 hint 两态都在、section/search 零误伤、参数计数 17、工具级/参数级双闸全绿，全量测试通过（数量见 §五）。

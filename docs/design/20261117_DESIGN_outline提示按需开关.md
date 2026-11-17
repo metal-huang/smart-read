@@ -1,6 +1,7 @@
 # DESIGN：outline 教学样例改为按需开关 include_hints
 
-> 日期：2026-11-17 · 状态：**方向已拍板，设计待用户确认**
+> **交付状态：已完结，定稿日期 2026-11-17。** 查证：`git log 3088ab7..9c446ca`、定向测试、`npm run check:fast`。
+> 日期：2026-11-17 · 状态：**已实现并审查收口（2026-11-17）**
 > 范围：`smart_read_outline` 新增一个布尔参数，控制是否附固定教学样例。不动功能型 hint、不动 section/search。
 > 落地记录见 [IMPL outline 提示按需开关](../tech/impl/20261117_IMPL_outline提示按需开关.md)（2026-11-17 实现）。
 
