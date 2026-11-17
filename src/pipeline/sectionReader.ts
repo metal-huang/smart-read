@@ -136,15 +136,24 @@ function assemblePieces(
 }
 
 /**
- * 预算 → 切点（E1 2026-10-08 字节口径，取代折算 token 时代的"样本密度法"）：
- * 字节总量一次精确算出（O(窗长)），密度 = 总字节/总字符是**全局精确值**（不再是样本估算），
- * 比例法定候选切点后对候选前缀做至多 2 次精确字节计量校正——每次计量规模都是预算量级，
- * 与文档大小无关。截断误差只剩"切点前缀 vs 全局密度的局部波动"，至多一次校正内收敛。
+ * 内容预算双闸（2026-11-17）：字节 + 码元。装得下 = 字节 ≤ maxBytes 且 码元 ≤ maxCodepoints，任一超即超预算。
+ * 字节与码元是两把独立的尺：中文 3 字节/码元、西文 1 字节/码元，单字节闸会让中文可读量只有西文三分之一。
  */
-const MAX_CORRECTIONS = 2;
+export interface ContentBudget {
+  maxBytes: number;
+  maxCodepoints: number;
+}
+
+/** 单码点的 UTF-8 字节数（1/2/3/4），用于增量计量，免去逐字符 Buffer.byteLength 的开销 */
+function utf8BytesOfCodePoint(cp: number): number {
+  if (cp <= 0x7f) return 1;
+  if (cp <= 0x7ff) return 2;
+  if (cp <= 0xffff) return 3;
+  return 4;
+}
 
 interface WindowFit {
-  /** 预算内可交付的字符数（未做段落边界回退前的硬切点） */
+  /** 预算内可交付的 code unit 数（未做段落边界回退前的硬切点；offset 语义即 String.slice 的 code unit 偏移） */
   cutChars: number;
   truncated: boolean;
   /** 整窗字节（精确值） */
@@ -153,21 +162,39 @@ interface WindowFit {
   cutBytes: number;
 }
 
-function fitWindow(window: string, budget: number): WindowFit {
-  const chars = window.length;
+/**
+ * 预算 → 切点（2026-11-17 双闸）：从头按 Unicode 码点正向累加，字节或码元任一将越上限即停，
+ * 返回码点对齐的 code unit 切点。正向累加的迭代次数受"预算量级"约束（最多约 maxCodepoints 个码点），
+ * 与文档大小无关——超大 window 也只扫到触顶处即停；窗内总量一次精确算出（O(窗长)，C 层计量）。
+ */
+function fitWindow(window: string, budget: ContentBudget): WindowFit {
   const windowBytes = Buffer.byteLength(window, "utf8");
-  if (windowBytes <= budget) {
-    return { cutChars: chars, truncated: false, windowBytes, cutBytes: windowBytes };
+  let cutChars = 0;
+  let cutBytes = 0;
+  let codepoints = 0;
+  let exceeded = false;
+  for (const ch of window) {
+    const cp = ch.codePointAt(0)!;
+    const b = utf8BytesOfCodePoint(cp);
+    if (codepoints + 1 > budget.maxCodepoints || cutBytes + b > budget.maxBytes) {
+      exceeded = true;
+      break;
+    }
+    codepoints++;
+    cutBytes += b;
+    cutChars += ch.length; // 代理对占 2 个 code unit，累加即得码点对齐的偏移
   }
-
-  const density = windowBytes / chars; // 字节/字符，全局精确
-  let cut = Math.min(chars, Math.max(1, Math.floor(budget / density)));
-  let bytes = Buffer.byteLength(window.slice(0, cut), "utf8");
-  for (let i = 0; i < MAX_CORRECTIONS && bytes > budget && cut > 1; i++) {
-    cut = Math.max(1, Math.floor(cut * (budget / bytes)));
-    bytes = Buffer.byteLength(window.slice(0, cut), "utf8");
+  if (!exceeded) {
+    return { cutChars, truncated: false, windowBytes, cutBytes: windowBytes };
   }
-  return { cutChars: cut, truncated: cut < chars, windowBytes, cutBytes: bytes };
+  if (cutChars === 0) {
+    // 首个码点就超任一闸：仍交付这一个完整码点。预算过冲至多 1 码点，但续读游标必须前进（否则死循环），
+    // 且切点落在码点边界、不劈开代理对（取代旧实现事后修补孤立代理项的做法）。
+    const cp = window.codePointAt(0)!;
+    cutChars = cp > 0xffff ? 2 : 1;
+    cutBytes = utf8BytesOfCodePoint(cp);
+  }
+  return { cutChars, truncated: cutChars < window.length, windowBytes, cutBytes };
 }
 
 const HIGH_SURROGATE_MIN = 0xd800;
@@ -182,10 +209,10 @@ export interface TruncationResult {
 }
 
 /**
- * §5.2 截断流程：预算字节上限内向前找最近段间隔（段落边界，LF 为 "\n\n"、CRLF 为 "\r\n\r\n"）；
- * 找不到则硬切（码点对齐：切点落在代理对中间时前进 1 个 code unit）。
+ * §5.2 截断流程：字节与码元双闸内向前找最近段间隔（段落边界，LF 为 "\n\n"、CRLF 为 "\r\n\r\n"）；
+ * 找不到则硬切（切点已由 fitWindow 落在码点边界，回头再码点对齐一次以防段落边界落在代理对中间）。
  */
-export function truncateAtBudget(full: string, offset: number, budget: number): TruncationResult {
+export function truncateAtBudget(full: string, offset: number, budget: ContentBudget): TruncationResult {
   const window = full.slice(offset);
   if (window.length === 0) {
     return { content: "", truncated: false, deliveredEnd: 0, contentBytes: 0, remainingBytes: 0 };
@@ -233,6 +260,29 @@ export function truncateAtBudget(full: string, offset: number, budget: number): 
 }
 
 /**
+ * 解析本次使用的内容预算：router 显式传入（40KB 回校时收紧字节）优先；
+ * 否则按 depth 取配置里的字节 + 码元双闸。
+ */
+function resolveContentBudget(depth: number, explicit: ContentBudget | undefined): ContentBudget {
+  if (explicit) return explicit;
+  return depth > 0
+    ? { maxBytes: CONFIG.depthByteBudget, maxCodepoints: CONFIG.depthByteBudgetMaxCodepoints }
+    : { maxBytes: CONFIG.sectionByteBudget, maxCodepoints: CONFIG.sectionByteBudgetMaxCodepoints };
+}
+
+/** children 清单截短的先撞闸文案（notice 用）：按 count / codepoints / bytes 三态取名 */
+function childrenGateLabel(limitedBy: string | null): string {
+  switch (limitedBy) {
+    case "count":
+      return `the ${CONFIG.sectionChildrenMaxCount}-child count limit`;
+    case "codepoints":
+      return `the ${CONFIG.sectionChildrenMaxCodepoints}-codepoint Unicode budget`;
+    default:
+      return `the ${CONFIG.sectionChildrenMaxBytes}-byte UTF-8 JSON budget`;
+  }
+}
+
+/**
  * read_section 主入口。返回 payload；"已到节末尾"等非致命情形由 notices 承载（router 侧拼响应包装）。
  */
 export function readSection(
@@ -242,10 +292,11 @@ export function readSection(
   lineStarts: number[],
   depth: number,
   contentOffset: number | undefined,
-  contentBudgetBytes?: number,
+  contentBudget?: ContentBudget,
 ): { payload: ReadSectionPayload; notices: string[] } {
-  // 默认预算不变；router 在最终 JSON 超闸时用更小预算重建整份 payload（含 omitted 与续读游标）。
-  const budget = contentBudgetBytes ?? (depth > 0 ? CONFIG.depthByteBudget : CONFIG.sectionByteBudget);
+  // 默认双闸预算；router 在最终 JSON 超 40KB 闸时用更小的字节预算重建整份 payload（码元闸保持配置值），
+  // 因为整响应闸是字节口径，收紧字节预算即可收敛。
+  const budget = resolveContentBudget(depth, contentBudget);
   const { full, pieces } = assemblePieces(node, depth, source, lineStarts);
 
   const notices: string[] = [];
@@ -295,10 +346,7 @@ export function readSection(
   const childrenWindow = capSectionChildren(allChildrenWire);
   const childrenWire = childrenWindow.children;
   if (childrenWindow.truncated) {
-    const gate =
-      childrenWindow.limitedBy === "count"
-        ? `the ${CONFIG.sectionChildrenMaxCount}-child count limit`
-        : `the ${CONFIG.sectionChildrenMaxBytes}-byte UTF-8 JSON budget`;
+    const gate = childrenGateLabel(childrenWindow.limitedBy);
     notices.push(
       `Section children list truncated: delivered ${childrenWire.length} of ${childrenWindow.total} direct children in document order; ${gate} stopped the prefix. Use the smart_read_outline hint from this section's start line to recover every direct child`,
     );
@@ -379,7 +427,10 @@ export function readPreamble(
   if (contentOffset !== undefined && contentOffset >= full.length) {
     notices.push("Already at the end; no content remains");
   } else {
-    const r = truncateAtBudget(full, contentOffset ?? 0, CONFIG.sectionByteBudget);
+    const r = truncateAtBudget(full, contentOffset ?? 0, {
+      maxBytes: CONFIG.sectionByteBudget,
+      maxCodepoints: CONFIG.sectionByteBudgetMaxCodepoints,
+    });
     content = r.content;
     truncated = r.truncated;
     contentBytes = r.contentBytes;

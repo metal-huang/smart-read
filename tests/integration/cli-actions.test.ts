@@ -343,9 +343,9 @@ describe("stdout 只放内容、诊断走 stderr", () => {
   });
 
   it("section 截断时把续读 offset 报到 stderr，退出码仍为 0", async () => {
-    // 造一份单节超 sectionByteBudget(6000B) 的文档
+    // 造一份单节超 sectionByteBudget（18000 字节 / 6000 码元）的文档
     const big = join(TMP, "big-section.md");
-    const body = Array.from({ length: 200 }, (_, i) => `第 ${i + 1} 段正文，用于把这一节撑过单节预算。`).join("\n\n");
+    const body = Array.from({ length: 400 }, (_, i) => `第 ${i + 1} 段正文，用于把这一节撑过单节预算。`).join("\n\n");
     writeFileSync(big, `# 巨节\n\n${body}\n`, "utf8");
     const r = await runCliProcess([big]);
     expect(r.code).toBe(0);

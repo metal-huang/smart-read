@@ -49,10 +49,10 @@ const PREAMBLE_BODY = ["frontmatter 信息区第一段。", "", "散行第二段
 // 与 MAIN_BODY 逐字同内容、仅行尾换 \r\n（2026-10-06 P0-3：CRLF 段间隔 \r\n\r\n 曾永不命中）
 const CRLF_BODY = MAIN_BODY.replace(/\n/g, "\r\n");
 
-// 台账 P2-10：本节直接内容超一跳预算且 sfl 落进子节时，子节定位凭据 hint 不得被续读 hint 挤掉。
-// 布局：1 # 巨节 / 3-121 共 60 段直接内容（超预算必截断）/ 123 ## 子节X / 124 子节X内容
+// 台账 P2-10：本节直接内容超一跳预算（18000B / 6000 码元）且 sfl 落进子节时，子节定位凭据 hint 不得被续读 hint 挤掉。
+// 布局：1 # 巨节 / 3-121 共 60 段直接内容（每段 ≥130 字，超预算必截断）/ 123 ## 子节X / 124 子节X内容
 const GIANT_FILLER = "这是一段用于撑大篇幅的测试文本，包含足够多的中文常用字，以便触发单节 token 预算截断逻辑，编号";
-const GIANT_BODY = `# 巨节\n\n${Array.from({ length: 60 }, (_, i) => `${GIANT_FILLER}${i}。`).join("\n\n")}\n\n## 子节X\n子节X内容。\n`;
+const GIANT_BODY = `# 巨节\n\n${Array.from({ length: 60 }, (_, i) => `${GIANT_FILLER}${i}。${"填充字".repeat(30)}`).join("\n\n")}\n\n## 子节X\n子节X内容。\n`;
 
 async function setup() {
   // 默认给一个不存在的配置文件路径：用例绝不能受开发者本人的 ~/.smartread/config.json 影响

@@ -4,7 +4,7 @@
 
 给 Agent 用的**结构感知渐进式阅读工具**：先给目录，再按你点的那一节给正文，或用 search 先定位再下钻。方向与 RAG 相反——不在写入时切好块存进库，而是**读取时按文档结构现切**，所以没有任何向量库、没有网络调用、没有落盘缓存（解析缓存只在内存里）。分发出去的也只有一个文件：依赖全部打进产物、零运行时依赖，装它不会在你机器上展开一棵依赖树。
 
-每次响应只交付当前需要的目录窗口、章节片段或命中清单；规模与截断都用 UTF-8 字节数和真实游标表达，不靠 token 估算。
+每次响应只交付当前需要的目录窗口、章节片段或命中清单；**内容预算按 UTF-8 字节与 Unicode 码元双闸（先撞先停）**，整响应预算仍是单字节 40 KB，规模与截断都用真实游标表达，不靠 token 估算。
 
 ```
 smart_read_outline ──目录（一行一节）──▶ 你挑一行
@@ -133,7 +133,7 @@ smart-read file.md "章节标题" > out.md   # 用 shell 重定向存文件
 
 **2）取那一节的正文：**`smart_read_section({ path: "docs/prd/....md", section_line: 11, doc_version: "<第 1 步回带的戳>" })`——或者只把标题抄回来 `smart_read_section({ path: "docs/prd/....md", heading: "### 1.1 要解决的问题", doc_version: "..." })`，标题与行号至少给一个，两个都给时以标题定位、行号当核对。**要从这里学两句**：目录那一行里不含文档坐标，所以 **`path` 必填**——它就是这次读哪份文档的锚；**`doc_version` 同必填**——它就是"你手里坐标取自哪个版本"的戳，outline/search 响应回带，照抄即可。完整字符串 `"unverified"` 是唯一的跳过比对写法，响应随后回带真实戳。真实戳对不上时本次调用直接失败，请重取目录拿当前版本的戳重试。
 
-返回 `content`（含标题行原文）、`section_id`、`line_range`、`section_path`、`breadcrumb`、受双闸约束的 `children` 前缀与字节统计。正文超过单节预算（`sectionByteBudget`，默认 6000 字节）就切在段落边界并给 `next_content_offset`，回传即续读；子节导航清单若被截短，则由 `children_outline_from_line` 转 outline 恢复，两类截断信号各管各的。
+返回 `content`（含标题行原文）、`section_id`、`line_range`、`section_path`、`breadcrumb`、受多闸约束的 `children` 前缀与字节统计。正文超过单节内容预算（默认 **6000 码元或 18000 UTF-8 字节，先撞先停**）就切在段落边界并给 `next_content_offset`，回传即续读；子节导航清单若被截短，则由 `children_outline_from_line` 转 outline 恢复，两类截断信号各管各的。
 
 **版本戳与坐标是两件事，不能混为一谈：**
 
@@ -226,7 +226,7 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 - `content_offset` 与 `start_from_line` 同给时前者优先。`start_from_line` 落进子节时 notices 给子节凭据，落出本节时业务失败；从节中开始时 notices 明确节首之前未交付。
 - `truncated=true` 时必有 `next_content_offset`；到末尾后游标为 null，继续从末尾请求不会伪造剩余内容。
 - 主要 payload：`content`、`content_bytes`（本次实际交付）、`direct_bytes`（本节自身直接内容全量，depth=0 的读取对象）、`subtree_bytes`（含全部后代的全量子树）、`line_range`、`section_path`、`children`、`breadcrumb`。`children[].omitted=true` 表示该子节内容本次未交付或未完整交付，不表示子节不存在。
-- `children` 是按文档序排列的确定性前缀，`JSON.stringify(children)` 的条数与 UTF-8 字节分别封顶 50 和 12000，先到先停。`children_total` 与 `children_truncated` 恒定回带；截短时 `children_outline_from_line` 等于父节起始行，并给可照抄的 `smart_read_outline` hint，经既有分页找全直接子节，否则该行为 null。文头零散行依次回 `[]`、0、false、null。正文 `truncated` / `remaining_bytes` / `next_content_offset` 仍只描述 content；两类截断同时发生时，两类续读 hint 都保留。
+- `children` 是按文档序排列的确定性前缀，`JSON.stringify(children)` 的条数、Unicode 码元与 UTF-8 字节分别封顶 50、12000、36000，先到先停。`children_total` 与 `children_truncated` 恒定回带；截短时 `children_outline_from_line` 等于父节起始行，并给可照抄的 `smart_read_outline` hint，经既有分页找全直接子节，否则该行为 null。文头零散行依次回 `[]`、0、false、null。正文 `truncated` / `remaining_bytes` / `next_content_offset` 仍只描述 content；两类截断同时发生时，两类续读 hint 都保留。
 - `breadcrumb.parent/prev/next` 都是 `{line, upto, title}`：`line` 可抄给 `section_line`，`upto` 只供导航、不是入参，`title` 是不带 ATX 井号的纯标题；`siblings_total` 是同级总数。
 - 标题截断分两把尺：outline/search 锚点标题为 2000 码位；section 的 `children[].title`、breadcrumb 标题和 `section_path` 各组件为 200 码位，`section_path` 整链另有 2000 码位上限。截断带英文可见后缀，实际发生时 notices 说明；`section_id` 只供交叉引用，不作调用入口。
 
@@ -268,8 +268,8 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 | :--- | :--- |
 | 一窗目录给多少 | 双闸先到先停：**整次响应 ≤ 40 KB** + **目录 ≤ 2000 物理行** |
 | 多大的目录开始只给骨架 | 条目数越过 80 → 默认只铺开前 2 层；会在 section 截短子节清单的父节，其全部直接子节例外保留，逐父节判断 |
-| 一次 section 列多少直接子节 | 文档序前缀，**≤50 条**且 **≤12000 UTF-8 字节**，先到先停；截短后经 outline 恢复 |
-| 一节正文多少字节后截断续读 | 6000；`depth` 展开总预算 16000 |
+| 一次 section 列多少直接子节 | 文档序前缀，**≤50 条**、**≤12000 码元**且 **≤36000 UTF-8 字节**，先到先停；截短后经 outline 恢复 |
+| 一节正文多少后截断续读 | **18000 UTF-8 字节或 6000 码元**，先撞先停；`depth` 展开总 **48000 字节或 16000 码元**（仍受 40 KB 整响应闸约束） |
 | 一次搜索给多少命中 | **≤ 100 条**（`limit` 只往下调）与**整次响应 ≤ 40 KB** 双闸先到先停；前后文 `context` 上限 50 |
 | 缓存活多久 | 解析缓存 5 分钟 TTL + 64 MiB 字节闸；无会话概念，缓存是进程里唯一的共享态 |
 

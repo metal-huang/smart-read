@@ -31,8 +31,12 @@ describe("depth 描述公开单次正文预算数字", () => {
     const depth = (section!.inputSchema.properties as Record<string, { description: string }>).depth;
     expect(typeof depth.description).toBe("string");
 
-    expect(depth.description).toContain(`about ${CONFIG.sectionByteBudget} UTF-8 bytes of direct content`);
-    expect(depth.description).toContain(`about ${CONFIG.depthByteBudget} UTF-8 bytes`);
+    expect(depth.description).toContain(
+      `at most ${CONFIG.sectionByteBudgetMaxCodepoints} codepoints / ${CONFIG.sectionByteBudget} bytes of direct content`,
+    );
+    expect(depth.description).toContain(
+      `${CONFIG.depthByteBudgetMaxCodepoints} codepoints / ${CONFIG.depthByteBudget} bytes`,
+    );
     expect(depth.description).toContain("next_content_offset");
 
     await client.close();

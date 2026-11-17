@@ -49,9 +49,11 @@ function writeDocs(): void {
   const body = (i: number) =>
     Array.from({ length: 10 }, (_, k) => `第 ${i}-${k} 行正文，用于撑起单节字节数`).join("\n");
   /**
-   * 一个段落组 ≈ 1.6KB：块自身 ≥ degradedChunkByteBudget 的一半 ⇒ 每段独占一组（组预算 3000B），
-   * 于是 chunk 数 = 段落数，才可能把目录条目堆到越过 40KB 首窗字节闸。
+   * 降级块：1600 字中文（≈4800B / 1600 码元）。双闸（9000B / 3000 码元）下两块即超组预算 ⇒ 每块独占一组，
+   * chunk 数≈段落数，才能把目录条目堆到足够多。
    */
+  const proseBigChunk = (i: number) => `第 ${i} 段：${"散文内容".repeat(400)}`;
+  /** 小段落：用于验证大篇幅降级文档在新分块预算下的收敛与首窗容量。 */
   const proseChunk = (i: number) => `第 ${i} 段：${"散文内容".repeat(133)}`;
   writeFileSync(LARGE_DOC, Array.from({ length: 100 }, (_, i) => `## 节 ${i}\n\n${body(i)}\n`).join("\n"), "utf8");
   writeFileSync(SMALL_DOC, Array.from({ length: 4 }, (_, i) => `## 小 ${i}\n\n短。\n`).join("\n"), "utf8");
@@ -60,9 +62,9 @@ function writeDocs(): void {
     Array.from({ length: 60 }, (_, i) => `第 ${i} 段散文内容，没有标题。${"填充".repeat(20)}`).join("\n\n"),
     "utf8",
   );
-  // 30 组 / D≈48KB ⇒ k* ≈ 13，越过 8，走「先 search 定位」档
-  writeFileSync(PROSE_LARGE_DOC, Array.from({ length: 30 }, (_, i) => proseChunk(i)).join("\n\n"), "utf8");
-  // 1150 组、每组独占 ⇒ 目录 ≈ 38KB，越过首窗 40KB 字节闸 ⇒ pagingNote 非空（实测见 IMPL）
+  // 30 个独占块 ⇒ 30 组、D 远大于信封 ⇒ k* 越过 8，走「先 search 定位」档
+  writeFileSync(PROSE_LARGE_DOC, Array.from({ length: 30 }, (_, i) => proseBigChunk(i)).join("\n\n"), "utf8");
+  // 1150 个小段落：新分块预算下约合成 230 组，首窗远未触 40KB ⇒ 不分页（2026-11-17 分块预算翻三倍后的行为）
   writeFileSync(PROSE_PAGED_DOC, Array.from({ length: 1150 }, (_, i) => proseChunk(i)).join("\n\n"), "utf8");
   writeFileSync(PAGED_DOC, Array.from({ length: 4100 }, (_, i) => `## P${i}\n\nx\n`).join("\n"), "utf8");
   writeFileSync(TINY_PROSE_DOC, "只有一个短段落。", "utf8");
@@ -151,7 +153,7 @@ describe("reading_guide 成本判据（裁定 34）", () => {
     const k = expectedBreakEven(payload);
 
     expect(payload.reading_guide).toContain("No heading structure");
-    expect(payload.reading_guide).toContain(`about ${k} chunks`);
+    expect(payload.reading_guide).toContain(`about ${k} chunk${k === 1 ? "" : "s"}`);
     expect(payload.reading_guide).not.toContain("sections of this file");
   });
 
@@ -265,18 +267,17 @@ describe("无标题档并入 k* 分档（2026-11-14）", () => {
     expect(guide).not.toContain("sections of this file");
   });
 
-  it("目录已分页时不出现「别翻页」类措辞，且保留段落组说明", async () => {
+  it("大篇幅降级文档在新分块预算下目录装得下首窗（不再触 40KB 分页）", async () => {
     const client = await setup();
     const opened = await call(client, "smart_read_outline", { path: PROSE_PAGED_DOC });
     const payload = opened.payload as GuidePayload;
     const guide = payload.reading_guide;
 
     expect(opened.structure_level).toBe("paragraphs");
-    expect(payload.structure.truncated).toBe(true);
-    expect(guide).not.toContain("Too small to page through");
-    expect(guide).not.toContain("don't page");
+    // 2026-11-17 分块预算翻三倍后，2MB 以内的纯散文目录已装得进首窗，不再分页
+    expect(payload.structure.truncated).toBe(false);
     expect(guide).toContain("No heading structure; content is grouped into paragraph chunks");
-    expect(guide).toContain("outline entries remain");
+    expect(guide).not.toContain("outline entries remain");
   });
 
   it("有大纲文档两档文案逐字未变（含成本句与空格）", async () => {

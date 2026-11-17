@@ -185,7 +185,7 @@ beforeAll(() => {
   );
   writeFileSync(
     CHUNKS_DOC,
-    Array.from({ length: 120 }, (_, i) => `这是第 ${i + 1} 句散文，没有标题结构。`).join("\n\n"),
+    Array.from({ length: 600 }, (_, i) => `这是第 ${i + 1} 句散文，没有标题结构。`).join("\n\n"),
     "utf8",
   );
   writeFileSync(WHOLE_DOC, WHOLE_BODY, "utf8");

@@ -48,7 +48,7 @@ import {
   type OutlineWindow,
 } from "./pipeline/outlineRender.js";
 import { scoreStructure } from "./pipeline/structureScorer.js";
-import { readPreamble, readSection, type ReadSectionPayload } from "./pipeline/sectionReader.js";
+import { readPreamble, readSection, type ContentBudget, type ReadSectionPayload } from "./pipeline/sectionReader.js";
 import { buildSearchIndex, runSearch } from "./search/searchIndex.js";
 import { fuzzyExpandable } from "./search/bm25.js";
 import { formatHits, type FormattedHits } from "./search/hitFormat.js";
@@ -761,6 +761,17 @@ function outlineEnvelope({
   return { input, envelope: buildEnvelope(input) };
 }
 
+/**
+ * depth=0 单跳是否装不下某节的直接内容（2026-11-17 双闸）：字节或码元任一超预算即会截断，需提示 sfl 中点入场。
+ * 先看已缓存的 directBytes（够大直接判）；字节未超再按码点数复核——此时直接内容 ≤ 字节闸，
+ * 切片与码点计数成本有界（仅对首个命中的属主节各一次）。
+ */
+function directContentExceedsOneCallBudget(p: ParsedDoc, node: IndexedNode): boolean {
+  if (node.meta.directBytes > CONFIG.sectionByteBudget) return true;
+  const text = sliceLines(p.source, p.lineStarts, node.lineRange[0], node.meta.directEndLine);
+  return Array.from(text).length > CONFIG.sectionByteBudgetMaxCodepoints;
+}
+
 /** 行号 → 章节：落在哪一节就取哪一节，多层嵌套时取最深的那一节（裁定 20 的"锚点"语义） */
 function sectionAtLine(roots: IndexedNode[], line: number): IndexedNode | undefined {
   let best: IndexedNode | undefined;
@@ -1158,7 +1169,7 @@ function sectionResponseHints(context: SectionCandidateContext, payload: ReadSec
   return hints;
 }
 
-function buildSectionCandidate(contentBudgetBytes: number, context: SectionCandidateContext) {
+function buildSectionCandidate(contentBudget: ContentBudget, context: SectionCandidateContext) {
   const { p, node, docVersion, depth, effectiveOffset, cacheHit, parseMs } = context;
   const { payload, notices } = readSection(
     node,
@@ -1167,7 +1178,7 @@ function buildSectionCandidate(contentBudgetBytes: number, context: SectionCandi
     p.lineStarts,
     depth,
     effectiveOffset,
-    contentBudgetBytes,
+    contentBudget,
   );
   const input = sectionEnvelopeInput(p, {
     docVersion,
@@ -1400,10 +1411,15 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     anchorNotice: opened.notice,
   };
 
-  // 原始 UTF-8 预算不包含 JSON 转义与响应包装。只有最终序列化超闸时才收紧正文并重建整份 payload；
+  // 原始 UTF-8 预算不包含 JSON 转义与响应包装。只有最终序列化超 40KB 闸时才收紧正文并重建整份 payload；
   // children 前缀不再裁，避免与 outline 的共享截短判定分叉。候选一律纯构造，最终响应只记一次遥测。
+  // 2026-11-17：正文预算改双闸。整响应闸是字节口径，故回校只收紧字节上限，码元上限保持配置值不动——
+  // 字节收紧只会更早触顶，码元闸始终是上界，不影响收敛。
+  const contentCpCap = depth > 0 ? CONFIG.depthByteBudgetMaxCodepoints : CONFIG.sectionByteBudgetMaxCodepoints;
   let contentBudget: number = depth > 0 ? CONFIG.depthByteBudget : CONFIG.sectionByteBudget;
-  let candidate = buildSectionCandidate(contentBudget, candidateContext);
+  const buildCandidate = (): ReturnType<typeof buildSectionCandidate> =>
+    buildSectionCandidate({ maxBytes: contentBudget, maxCodepoints: contentCpCap }, candidateContext);
+  let candidate = buildCandidate();
   const responseBytes = (): number => Buffer.byteLength(JSON.stringify(candidate.envelope), "utf8");
   for (let round = 0; round < 8 && responseBytes() > CONFIG.outlineWindowMaxBytes; round++) {
     if (candidate.payload.content_bytes <= 1 || contentBudget <= 1) break;
@@ -1413,11 +1429,11 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     const scaled = Math.max(1, Math.floor(candidate.payload.content_bytes * (allowedSerialized / serializedContent)));
     const nextBudget = Math.max(1, Math.min(contentBudget - 1, candidate.payload.content_bytes - 1, scaled));
     contentBudget = nextBudget;
-    candidate = buildSectionCandidate(contentBudget, candidateContext);
+    candidate = buildCandidate();
   }
   if (responseBytes() > CONFIG.outlineWindowMaxBytes && contentBudget > 1) {
     contentBudget = 1;
-    candidate = buildSectionCandidate(contentBudget, candidateContext);
+    candidate = buildCandidate();
   }
   if (responseBytes() > CONFIG.outlineWindowMaxBytes) {
     // 固定包装自身已耗尽其余额度时不能静默越闸，也不能丢正文后给不前进的游标；退回可诊断的业务失败。
@@ -1488,7 +1504,7 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
       // 反而截头丢标题行，普通 section(line=N) 本可整节给全
       const owner = p.search.anchorable.get(hits[0].docId);
       hints.push(
-        owner !== undefined && owner.meta.directBytes > CONFIG.sectionByteBudget
+        owner !== undefined && directContentExceedsOneCallBudget(p, owner)
           ? sectionStartHint(p.absPath, hits[0].line, docVersion)
           : sectionLineHint(p.absPath, hits[0].line, docVersion),
       );

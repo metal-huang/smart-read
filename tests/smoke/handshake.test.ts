@@ -325,11 +325,11 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool])) as Record<string, Tool>;
     expect(byName.smart_read_outline.description).toContain(`fold below ${CONFIG.outlineFoldKeepLevels} levels`);
     expect(byName.smart_read_section.description).toContain(
-      `capped at ${CONFIG.sectionChildrenMaxCount} entries or ${CONFIG.sectionChildrenMaxBytes} UTF-8 bytes`,
+      `capped at ${CONFIG.sectionChildrenMaxCount} entries, ${CONFIG.sectionChildrenMaxCodepoints} codepoints, or ${CONFIG.sectionChildrenMaxBytes} UTF-8 bytes`,
     );
     const depth = (byName.smart_read_section.inputSchema.properties as Record<string, { description: string }>).depth;
     expect(depth.description).toContain(
-      `${CONFIG.sectionChildrenMaxCount}-entry and ${CONFIG.sectionChildrenMaxBytes}-byte caps`,
+      `${CONFIG.sectionChildrenMaxCount}-entry, ${CONFIG.sectionChildrenMaxCodepoints}-codepoint, and ${CONFIG.sectionChildrenMaxBytes}-byte caps`,
     );
   });
 

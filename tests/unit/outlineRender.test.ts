@@ -352,20 +352,47 @@ describe("section children 共享双闸纯函数", () => {
     omitted: false,
   });
 
-  it("字节恰等于 12000 可交付，再超 1B 即截短", () => {
-    const baseBytes = Buffer.byteLength(JSON.stringify([child("")]), "utf8");
-    const exact = child("x".repeat(CONFIG.sectionChildrenMaxBytes - baseBytes));
-    expect(Buffer.byteLength(JSON.stringify([exact]), "utf8")).toBe(CONFIG.sectionChildrenMaxBytes);
-    expect(capSectionChildren([exact])).toMatchObject({
-      children: [exact],
+  it("字节闸先撞：多字节（emoji）标题按 UTF-8 字节截短，码元仍在上限内", () => {
+    const emptyBytes = Buffer.byteLength(JSON.stringify([child("")]), "utf8");
+    // emoji 每码点 4 字节；求最大可交付 emoji 数 m（UTF-8 字节恰好 ≤ 闸）
+    const m = Math.floor((CONFIG.sectionChildrenMaxBytes - emptyBytes) / 4);
+    const ok = child("🚀".repeat(m));
+    expect(Buffer.byteLength(JSON.stringify([ok]), "utf8")).toBeLessThanOrEqual(CONFIG.sectionChildrenMaxBytes);
+    expect(Array.from(JSON.stringify([ok])).length).toBeLessThanOrEqual(CONFIG.sectionChildrenMaxCodepoints);
+    expect(capSectionChildren([ok])).toMatchObject({
+      children: [ok],
       total: 1,
       truncated: false,
       limitedBy: null,
     });
 
-    const over = { ...exact, title: `${exact.title}x` };
-    expect(Buffer.byteLength(JSON.stringify([over]), "utf8")).toBe(CONFIG.sectionChildrenMaxBytes + 1);
+    const over = child("🚀".repeat(m + 1));
+    expect(Buffer.byteLength(JSON.stringify([over]), "utf8")).toBeGreaterThan(CONFIG.sectionChildrenMaxBytes);
+    expect(Array.from(JSON.stringify([over])).length).toBeLessThanOrEqual(CONFIG.sectionChildrenMaxCodepoints);
     expect(capSectionChildren([over])).toMatchObject({ children: [], total: 1, truncated: true, limitedBy: "bytes" });
+  });
+
+  it("码元闸先撞：纯 ASCII 标题按 Unicode 码点截短，字节仍在上限内", () => {
+    const emptyCps = Array.from(JSON.stringify([child("")])).length;
+    const m = CONFIG.sectionChildrenMaxCodepoints - emptyCps; // 追加 m 个 ASCII 码点，使总数恰为码元闸
+    const ok = child("x".repeat(m));
+    expect(Array.from(JSON.stringify([ok])).length).toBe(CONFIG.sectionChildrenMaxCodepoints);
+    expect(Buffer.byteLength(JSON.stringify([ok]), "utf8")).toBeLessThanOrEqual(CONFIG.sectionChildrenMaxBytes);
+    expect(capSectionChildren([ok])).toMatchObject({
+      children: [ok],
+      total: 1,
+      truncated: false,
+      limitedBy: null,
+    });
+
+    const over = child("x".repeat(m + 1));
+    expect(Array.from(JSON.stringify([over])).length).toBe(CONFIG.sectionChildrenMaxCodepoints + 1);
+    expect(capSectionChildren([over])).toMatchObject({
+      children: [],
+      total: 1,
+      truncated: true,
+      limitedBy: "codepoints",
+    });
   });
 
   it("试算统一 omitted=false，实际响应保留 true，且真实数组不越试算闸", () => {
@@ -382,20 +409,20 @@ describe("section children 共享双闸纯函数", () => {
     );
   });
 
-  it("已接收前缀也按 omitted=false 试算：1B 差不得让 section/outline 判定分叉", () => {
+  it("已接收前缀也按 omitted=false 试算：1 码点差不得让 section/outline 判定分叉", () => {
     const next = child("next", 2);
     const emptyFirst = { ...child("", 1), omitted: true };
-    const conservativeBytes = Buffer.byteLength(JSON.stringify([{ ...emptyFirst, omitted: false }, next]), "utf8");
-    const first = { ...emptyFirst, title: "x".repeat(CONFIG.sectionChildrenMaxBytes + 1 - conservativeBytes) };
-    expect(Buffer.byteLength(JSON.stringify([{ ...first, omitted: false }, next]), "utf8")).toBe(
-      CONFIG.sectionChildrenMaxBytes + 1,
+    const conservativeCps = Array.from(JSON.stringify([{ ...emptyFirst, omitted: false }, next])).length;
+    const first = { ...emptyFirst, title: "x".repeat(CONFIG.sectionChildrenMaxCodepoints + 1 - conservativeCps) };
+    expect(Array.from(JSON.stringify([{ ...first, omitted: false }, next])).length).toBe(
+      CONFIG.sectionChildrenMaxCodepoints + 1,
     );
-    expect(Buffer.byteLength(JSON.stringify([first, next]), "utf8")).toBe(CONFIG.sectionChildrenMaxBytes);
+    expect(Array.from(JSON.stringify([first, next])).length).toBe(CONFIG.sectionChildrenMaxCodepoints);
     expect(capSectionChildren([first, next])).toMatchObject({
       children: [first],
       total: 2,
       truncated: true,
-      limitedBy: "bytes",
+      limitedBy: "codepoints",
     });
   });
 });

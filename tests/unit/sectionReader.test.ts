@@ -117,9 +117,10 @@ describe("E 组：同级邻位与兄弟规模无关（设计 §7.1）", () => {
 });
 
 describe("预算截断与续读闭环", () => {
-  // 单节 >6000 字节（sectionByteBudget）：每段带独立编号避免内容重复，120 段远超预算
+  // 单节体量远超 18000 字节 / 6000 码元双闸（sectionByteBudget）：每段带独立编号避免内容重复，
+  // 200 段中文（约 9400 码元 / 28000 字节）两口径都超预算
   const para = "这是一段用于撑大篇幅的测试文本，包含足够多的中文常用字，以便触发单节字节预算截断逻辑，编号";
-  const giantSource = `# 巨型节\n\n${Array.from({ length: 120 }, (_, i) => `${para}${i}。`).join("\n\n")}\n`;
+  const giantSource = `# 巨型节\n\n${Array.from({ length: 200 }, (_, i) => `${para}${i}。`).join("\n\n")}\n`;
 
   it("超过 sectionByteBudget → truncated=true 且在段落边界收尾", () => {
     const { index, lineStarts } = setup(giantSource);
@@ -208,7 +209,7 @@ describe("预算截断与续读闭环", () => {
 
 describe("字节账本自洽（设计 §3.2-4/5 减法；E1 起字节精确计量，账本应恒等而非近似）", () => {
   const para = "这是一段用于撑大篇幅的测试文本，包含足够多的中文常用字，以便触发单节字节预算截断逻辑，编号";
-  const giantSource = `# 巨型节\n\n${Array.from({ length: 120 }, (_, i) => `${para}${i}。`).join("\n\n")}\n`;
+  const giantSource = `# 巨型节\n\n${Array.from({ length: 400 }, (_, i) => `${para}${i}。`).join("\n\n")}\n`;
 
   function expectPagedByteAccounting(
     full: string,
@@ -265,7 +266,7 @@ describe("字节账本自洽（设计 §3.2-4/5 减法；E1 起字节精确计�
   });
 
   it("多字节硬切路径的逐页交付与剩余字节账目精确", () => {
-    const source = `# 硬切\n${"🚀".repeat(2000)}\n`;
+    const source = `# 硬切\n${"🚀".repeat(6000)}\n`;
     const { index, lineStarts } = setup(source);
     const node = index.get("s-硬切")!;
     const full = sliceLines(source, lineStarts, node.lineRange[0], node.meta.directEndLine);
@@ -276,12 +277,12 @@ describe("字节账本自洽（设计 §3.2-4/5 减法；E1 起字节精确计�
 describe("代理对（码点对齐）", () => {
   it("硬切落在 emoji 中间 → 前进对齐，返回串不含孤立代理项，续读可拼接", () => {
     const text = "🚀".repeat(200); // 无 \n\n，强制硬切路径
-    const r = truncateAtBudget(text, 0, 1);
+    const r = truncateAtBudget(text, 0, { maxBytes: 1, maxCodepoints: 1 });
     expect(r.truncated).toBe(true);
     const last = r.content.charCodeAt(r.content.length - 1);
     // 末 code unit 不是孤立的高代理项
     expect(last < 0xd800 || last > 0xdbff).toBe(true);
-    const rest = truncateAtBudget(text, r.deliveredEnd, 1);
+    const rest = truncateAtBudget(text, r.deliveredEnd, { maxBytes: 1, maxCodepoints: 1 });
     expect(text.slice(0, r.deliveredEnd) + text.slice(r.deliveredEnd, r.deliveredEnd + rest.deliveredEnd)).toBe(
       text.slice(0, r.deliveredEnd + rest.deliveredEnd),
     );

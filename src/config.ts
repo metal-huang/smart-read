@@ -1,14 +1,19 @@
 /** 全局阈值常量（单一来源）。各值的产品语义见 PRD，算法依据见设计文档 §6。 */
 export const CONFIG = {
   /**
-   * Q1 单节截断阈值（E1 2026-10-08：字节口径，原 sectionTokenBudget=3000 折算 token 退役——
-   * token 随分词器漂移报不准，字节精确可数）。标定按最坏情形内容（中文 UTF-8 恒 3 字节/字、
-   * 折算 1.5 token/字 ⇒ 2 字节/token）：6000 字节 ⇒ 中文恰 3000 字节折算 token，西文更少——
-   * 任何内容都不超发旧 3000 token 语义。推导与校准记录 IMPL。
+   * Q1 单节截断阈值（E1 2026-10-08 字节口径；**2026-11-17 起改双闸：字节 + 码元，先撞先停**）。
+   * 字节闸 18000、码元闸 6000（=旧字节值）。中文 3 字节/字 ⇒ 6000 码元恰 18000 字节，两口径同点触顶；
+   * 西文 1 字节/字符 ⇒ 码元闸 6000 与旧字节 6000 等价，单次可读量不变。标定依据沿用 E1（最坏情形
+   * 中文 3 字节/字）。装得下 = 字节 ≤ 字节闸 且 码元 ≤ 码元闸，任一超即截断。设计见
+   * docs/design/20261117_DESIGN_响应预算双重闸.md，实测交付量见对应 IMPL。
    */
-  sectionByteBudget: 6_000,
-  /** Q2 depth 展开总预算（字节口径，标定同 sectionByteBudget：8000 token × 2 字节/token） */
-  depthByteBudget: 16_000,
+  sectionByteBudget: 18_000,
+  /** sectionByteBudget 的配对码元闸（Unicode 码点，for...of 计数，非 UTF-16 码元）：与字节闸先撞先停 */
+  sectionByteBudgetMaxCodepoints: 6_000,
+  /** Q2 depth 展开总预算（2026-11-17 双闸：字节闸 48000 = 16000×3，码元闸 16000 = 旧字节值，先撞先停） */
+  depthByteBudget: 48_000,
+  /** depthByteBudget 的配对码元闸（Unicode 码点）；48000 字节单独超 40KB 整响应闸，实际受其约束（设计 §四-4） */
+  depthByteBudgetMaxCodepoints: 16_000,
   /**
    * 裁定 24：`heading` 歧义或查无时，一条回复里最多列几个候选节。
    * 5 是"人能一次扫完、又不至于把整份目录塞进失败响应包装"的取值。
@@ -75,10 +80,13 @@ export const CONFIG = {
   sectionChildrenMaxCount: 50,
   /**
    * section 直接子节导航清单的字节闸：量 JSON.stringify(children) 的 UTF-8 字节。
-   * 与条数闸先到先停；试算统一 omitted=false，使 outline 的折叠例外与正文交付状态无关。
-   * 12000 与 depth 正文预算 16000 并存时，仍给 40960 整响应闸内的包装、路径、面包屑与提示留余量。
+   * 2026-11-17 双闸：字节闸 36000（=12000×3）、码元闸 12000（=旧字节值），与条数闸及彼此先到先停；
+   * 试算统一 omitted=false，使 outline 的折叠例外与正文交付状态无关。
+   * 36000 单独超 40960 整响应闸，不可能单次全额交付，实际受 40KB 约束（设计 §四-4）。
    */
-  sectionChildrenMaxBytes: 12_000,
+  sectionChildrenMaxBytes: 36_000,
+  /** sectionChildrenMaxBytes 的配对码元闸（Unicode 码点）：children JSON 的码点数上限，任一超即截短 */
+  sectionChildrenMaxCodepoints: 12_000,
   /**
    * section_id 单个 slug 段的码位限长（2026-10-09 台账 P1-11）：id 由标题派生，不限长则
    * 6000 码位标题带出 18 KB 的 id（payload.section_id 与 children[].section_id 双双回带）。
@@ -110,9 +118,12 @@ export const CONFIG = {
   outlineCompactOverheadRatio: 0.5,
   /**
    * 降级模式一个段落组的启发式字节预算（设计 §5.2-2；E1 2026-10-08 换字节口径：1500 token × 2）。
-   * 刻意小于 sectionByteBudget：组预算只管"封组"，读它时还有截断与标题/面包屑开销。
+   * 2026-11-17 双闸：字节闸 9000（=3000×3）、码元闸 3000（=旧字节值），先撞先停。刻意小于 sectionByteBudget
+   * 的对应字节闸：组预算只管"封组"，读它时还有截断与标题/面包屑开销。
    */
-  degradedChunkByteBudget: 3_000,
+  degradedChunkByteBudget: 9_000,
+  /** degradedChunkByteBudget 的配对码元闸（Unicode 码点）：段落组累计码点数上限，任一超即封组 */
+  degradedChunkByteBudgetMaxCodepoints: 3_000,
   /**
    * 单次 section 调用除正文外的固定开销（裁定 34，2026-10-15）：用于 outline 回带的盈亏节数
    * k* = N×D / (D + N×E)。实测依据为 174 次 section 响应的逐字段拆解（children 755 + hint 491 +

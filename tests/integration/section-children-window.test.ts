@@ -112,7 +112,8 @@ beforeAll(async () => {
     `# long titles\n\n${Array.from({ length: 50 }, (_, i) => `## ${"长".repeat(600)}-${i}\n\nbody\n`).join("\n")}`,
     "utf8",
   );
-  writeFileSync(DOCS.dual, `# dual\n\n${"甲".repeat(8000)}\n\n${shortChildren(70)}`, "utf8");
+  // 正文远超 depth 双闸（48000B / 16000 码元）⇒ depth=1 也截断；70 个短子节走条数闸。两类截断同时出现
+  writeFileSync(DOCS.dual, `# dual\n\n${"甲".repeat(20000)}\n\n${shortChildren(70)}`, "utf8");
   const deepChildren = Array.from({ length: 51 }, (_, i) => `#### deep-child-${i}\n\nbody\n`);
   const fillers = Array.from({ length: 30 }, (_, i) => `# filler-${i}\n\nbody\n`);
   writeFileSync(
@@ -203,7 +204,7 @@ describe("1000 个短直接子节", () => {
 });
 
 describe("双闸边界与普通行为", () => {
-  it("50 个长标题在条数未到 50 时由字节闸截短", async () => {
+  it("50 个长标题在条数未到 50 时由双闸截短（中文标题先撞码元闸）", async () => {
     const { envelope, bytes } = await section(DOCS.long, { section_line: 1 });
     const payload = envelope.payload as SectionPayload;
     expect(bytes).toBeLessThanOrEqual(CONFIG.outlineWindowMaxBytes);
@@ -213,7 +214,10 @@ describe("双闸边界与普通行为", () => {
     expect(Buffer.byteLength(JSON.stringify(payload.children), "utf8")).toBeLessThanOrEqual(
       CONFIG.sectionChildrenMaxBytes,
     );
-    expect(envelope.notices?.some((n) => n.includes(`${CONFIG.sectionChildrenMaxBytes}-byte`))).toBe(true);
+    expect(Array.from(JSON.stringify(payload.children)).length).toBeLessThanOrEqual(
+      CONFIG.sectionChildrenMaxCodepoints,
+    );
+    expect(envelope.notices?.some((n) => n.includes(`${CONFIG.sectionChildrenMaxCodepoints}-codepoint`))).toBe(true);
   });
 
   it("恰好 50 个短子节不截短；普通少子节无截短 notice/hint", async () => {
@@ -297,15 +301,10 @@ describe("最终序列化回校与跳级恢复", () => {
     const source = readFileSync(DOCS.escaped, "utf8");
     const parsed = parseStructure(source);
     const { roots, index } = indexSections(parsed);
-    const expected = readSection(
-      roots[0],
-      index,
-      source,
-      buildLineStarts(source),
-      1,
-      undefined,
-      Number.MAX_SAFE_INTEGER,
-    ).payload.content;
+    const expected = readSection(roots[0], index, source, buildLineStarts(source), 1, undefined, {
+      maxBytes: Number.MAX_SAFE_INTEGER,
+      maxCodepoints: Number.MAX_SAFE_INTEGER,
+    }).payload.content;
 
     let offset = 0;
     let assembled = "";

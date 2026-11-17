@@ -289,6 +289,7 @@ function indexAsChunks(parse: ParseResult, lineStarts: number[]): IndexResult {
 /**
  * 按文档序累加根级块封组（设计 §5.2-2/3）：累计成本达预算即封组，**绝不在块内部切**（反模式 4）。
  * 单块自身超预算 ⇒ 独占一组，读它走既有 content_offset 续读闭环，无需额外机制。
+ * 2026-11-17 双闸：字节与码元任一先撞即封组；两口径的判定收进局部谓词，保持封组主循环低复杂度。
  * 成本用启发式估算（设计 §3.2：解析路径不引入 BPE）；组预算取读预算的一半，吸收启发式的失准方向
  * 与响应包装开销，使正常组一跳读完（取值理由见 IMPL M2.5 C 组）。
  */
@@ -296,32 +297,44 @@ function groupBlocks(parse: ParseResult, lineStarts: number[]): Span[] {
   const groups: Span[] = [];
   let start = -1; // -1 = 无进行中的组
   let end = 0;
-  let cost = 0;
+  let cost = 0; // 组累计字节
+  let cpCost = 0; // 组累计码点
+  const byteCap = CONFIG.degradedChunkByteBudget;
+  const cpCap = CONFIG.degradedChunkByteBudgetMaxCodepoints;
   const close = (): void => {
     if (start !== -1) groups.push({ startLine: start, endLine: end });
     start = -1;
     cost = 0;
+    cpCost = 0;
+  };
+  /** 当前组累计 + 新块是否仍装得下双闸（字节与码元任一将越线即装不下） */
+  const stillFits = (blockCost: number, blockCp: number): boolean =>
+    cost + blockCost <= byteCap && cpCost + blockCp <= cpCap;
+  /** 单块自身是否已超任一闸（超则独占一组） */
+  const oversized = (blockCost: number, blockCp: number): boolean => blockCost >= byteCap || blockCp >= cpCap;
+  const absorbBreak = (block: ParseResult["blocks"][number]): void => {
+    // 分隔线不作为分组边界：有进行中的组则吸收；刚封组则并入上一组尾部（免得独占出一组只有 `---` 的空洞）
+    if (start === -1 && groups.length > 0) groups[groups.length - 1].endLine = block.endLine;
+    else {
+      if (start === -1) start = block.startLine;
+      end = Math.max(end, block.endLine);
+    }
   };
 
   for (const block of parse.blocks) {
     if (block.thematicBreak) {
-      // 分隔线不作为分组边界：有进行中的组则吸收；刚封组则并入上一组尾部（免得独占出一组只有 `---` 的空洞）
-      if (start === -1 && groups.length > 0) groups[groups.length - 1].endLine = block.endLine;
-      else {
-        if (start === -1) start = block.startLine;
-        end = Math.max(end, block.endLine);
-      }
+      absorbBreak(block);
       continue;
     }
-    const blockCost = Buffer.byteLength(
-      sliceLines(parse.sourceText, lineStarts, block.startLine, block.endLine),
-      "utf8",
-    );
-    if (start !== -1 && cost + blockCost > CONFIG.degradedChunkByteBudget) close();
+    const blockText = sliceLines(parse.sourceText, lineStarts, block.startLine, block.endLine);
+    const blockCost = Buffer.byteLength(blockText, "utf8");
+    const blockCp = Array.from(blockText).length;
+    if (start !== -1 && !stillFits(blockCost, blockCp)) close();
     if (start === -1) start = block.startLine;
     end = Math.max(end, block.endLine);
     cost += blockCost;
-    if (blockCost >= CONFIG.degradedChunkByteBudget) close(); // 超预算块独占一组
+    cpCost += blockCp;
+    if (oversized(blockCost, blockCp)) close(); // 超任一预算块独占一组
   }
   close();
   return groups;
