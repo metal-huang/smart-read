@@ -141,7 +141,11 @@ async function assertHintForwardSlash(docPath: string): Promise<void> {
   await Promise.all([server.connect(st), client.connect(ct)]);
 
   // Windows 上 docPath 是反斜杠绝对路径：合法转义送入，业务链路与正斜杠等价，必须出正常响应包装
-  const result = await client.callTool({ name: "smart_read_outline", arguments: { path: docPath } });
+  // 教学样例默认不附（DESIGN 20261117）；本用例验证 hint 内 path 的正斜杠印刷，显式 include_hints=true
+  const result = await client.callTool({
+    name: "smart_read_outline",
+    arguments: { path: docPath, include_hints: true },
+  });
   const env = JSON.parse(
     (result.content as Array<{ type: string; text: string }>).find((c) => c.type === "text")!.text,
   ) as Envelope;

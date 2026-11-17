@@ -68,6 +68,7 @@ const PARAMETER_CONTRACTS: Record<string, Record<string, readonly RegExp[]>> = {
     ],
     doc_version: [/required with outline_from_line/i, /pass it verbatim/i, /mismatch invalidates the cursor/i],
     frontmatter_raw: [/optional boolean, default false/i, /omits raw/i, /still capped at 4000 characters/i],
+    include_hints: [/optional boolean, default false/i, /omits the fixed teaching samples/i],
   },
   smart_read_section: {
     heading: [
@@ -174,7 +175,7 @@ function expectDescriptionBudgets(tools: Tool[]): void {
       parameterCount++;
     }
   }
-  expect(parameterCount).toBe(16);
+  expect(parameterCount).toBe(17);
 }
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
@@ -254,7 +255,8 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     expect(requiredOf("smart_read_outline")).toEqual(["path"]);
     // 裁定 22⑤：续读游标改名换语义——就是源文件行号，从 1 数；裁定 30：续读时 doc_version 必填（首页发戳不收戳）；
     // 裁定 31：session_id 从 wire 删除（全面无状态化）
-    expect(propsOf("smart_read_outline")).toEqual(["path", "outline_from_line", "doc_version", "frontmatter_raw"]);
+    const outlineProps = propsOf("smart_read_outline");
+    expect(outlineProps).toEqual(["path", "outline_from_line", "doc_version", "frontmatter_raw", "include_hints"]);
 
     // 裁定 24：入口定位凭据是目录那一行本身（"heading 与 line 至少给一个"是跨字段规则，走 refine 而不是
     // required 列表）；2026-09-28 裁定 28：path 提为必填——焦点机制退役，缺 path 走 -32602 而非响应包装；
@@ -294,7 +296,7 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     }
   });
 
-  it("16 处参数 description 非空、无 CJK，并实质承载 A.4 填参契约", async () => {
+  it("17 处参数 description 非空、无 CJK，并实质承载 A.4 填参契约", async () => {
     const { client } = await setup();
     const { tools } = await client.listTools();
     const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool])) as Record<string, Tool>;
@@ -316,7 +318,7 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
         checked++;
       }
     }
-    expect(checked).toBe(16);
+    expect(checked).toBe(17);
   });
 
   it("model-visible 的 children 与折叠预算值随 CONFIG 同步", async () => {
@@ -529,7 +531,8 @@ describe("未知工具名", () => {
 describe("S5/S6 outline 冒烟（裁定 31：无状态化，响应包装不再回带 session_id）", () => {
   it("outline 返回合法响应包装：mode 字段存在、版本戳回带、hint 指向真工具名", async () => {
     const { client } = await setup();
-    const envelope = await outline(client);
+    // 教学样例默认不附（DESIGN 20261117）；本条验证样例本身，显式 include_hints=true
+    const envelope = await outline(client, { include_hints: true });
     expect("session_id" in envelope).toBe(false);
     expect(envelope.structure_level).toBe("full");
     expect(typeof envelope.payload_bytes).toBe("number");

@@ -36,6 +36,13 @@ export interface OutlineArgs {
    * 不改解析口径、不改 4000 上限、不改 section/search。
    */
   frontmatter_raw?: boolean;
+  /**
+   * 教学样例按需开关（DESIGN 20261117，可选布尔，默认 false）。
+   * false（默认）：next_actions_hint 不附固定教学样例（section 样例与 search 样例、entries 为空时的 searchHint）；
+   * 功能型 hint（续读游标、frontmatter 补取、折叠展开）无条件保留；功能 hint 都没有时整体省略。
+   * true：附两条教学样例，逐字与开关前一致。不改 hint 内容、不带跨调用状态、只作用于 outline。
+   */
+  include_hints?: boolean;
 }
 
 /** smart_read_section 入参（PRD §3.1.2；path 必填——2026-09-28 裁定 28，焦点机制退役） */

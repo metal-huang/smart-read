@@ -103,7 +103,8 @@ describe("hint 回放：outline 一族", () => {
 
   it("目录首窗的下钻 hint（section_line/depth）原样回放成功", async () => {
     const client = await setup();
-    const first = await call(client, "smart_read_outline", { path: BIG_OUTLINE_DOC });
+    // 下钻样例默认不附（DESIGN 20261117），显式打开 include_hints 验证它可原样回放
+    const first = await call(client, "smart_read_outline", { path: BIG_OUTLINE_DOC, include_hints: true });
     const drill = (first.next_actions_hint ?? []).find((h) => h.startsWith("smart_read_section("));
     expect(drill).toBeDefined();
     const rs = await replay(client, drill!);

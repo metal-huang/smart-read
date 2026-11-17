@@ -34,7 +34,7 @@ const TOOLS: Array<{
 }> = [
   {
     name: "smart_read_outline",
-    description: `For ANY Markdown (.md/.markdown) file, use this BEFORE the built-in file reader — including short files. Returns a token-efficient outline: a tiny fraction of the full text for the first window, then drill into only the sections you need via smart_read_section (copy a line's heading or its start line). For locating content without reading, use smart_read_search directly. Only skip this if the task requires verbatim full-text reading (full translation, proofreading, audit) — read the file directly. path anchors the document (anchors carry no document identity); doc_version on continuation is the CAS stamp from the previous response (verbatim; mismatch = call fails — re-fetch the outline, never retry with stale coordinates). Responses carry structure_level (full/paragraphs/none — an informational grade, not a failure), continuation cursor when truncated, and doc_version for concurrency checks. Large outlines fold below ${CONFIG.outlineFoldKeepLevels} levels, except that every direct child of a parent whose section child list would be capped remains present at any depth; descendants are decided per parent. Parameter details are in the schema; situational guidance arrives in response notices and hints. Full contract: project README §3.`,
+    description: `For ANY Markdown (.md/.markdown) file, use this BEFORE the built-in file reader — including short files. Returns a token-efficient outline: a tiny fraction of the full text for the first window, then drill into only the sections you need via smart_read_section (copy a line's heading or its start line). For locating content without reading, use smart_read_search directly. Only skip this if the task requires verbatim full-text reading (full translation, proofreading, audit) — read the file directly. path anchors the document (anchors carry no document identity); doc_version on continuation is the CAS stamp from the previous response (verbatim; mismatch = call fails — re-fetch the outline, never retry with stale coordinates). Responses carry structure_level (full/paragraphs/none — an informational grade, not a failure), continuation cursor when truncated, and doc_version for concurrency checks. Teaching call samples are omitted from next_actions_hint by default; pass include_hints=true to append copyable smart_read_section and smart_read_search examples. Large outlines fold below ${CONFIG.outlineFoldKeepLevels} levels, except that every direct child of a parent whose section child list would be capped remains present at any depth; descendants are decided per parent. Parameter details are in the schema; situational guidance arrives in response notices and hints. Full contract: project README §3.`,
     properties: {
       path: {
         type: "string",
@@ -57,6 +57,12 @@ const TOOLS: Array<{
         description:
           "Optional boolean, default false. When false, payload.frontmatter omits raw (only fields are returned) and raw_omitted_chars equals the full frontmatter length, saving the fixed per-outline cost. Set true to also return the verbatim frontmatter raw text, still capped at 4000 characters; raw_omitted_chars then reports the characters not delivered (0 when under the cap). fields are always returned, and documents without frontmatter leave payload.frontmatter undefined either way.",
       },
+      include_hints: {
+        type: "boolean",
+        default: false,
+        description:
+          "Optional boolean, default false. When false (default), next_actions_hint omits the fixed teaching samples (a smart_read_section drill-down sample and a smart_read_search sample, plus the search sample when the outline window has no entries); functional hints are always kept (continuation cursor when truncated, frontmatter retrieval, and fold expansion), and next_actions_hint is omitted entirely when no hint remains. Set true to also append the copyable teaching samples verbatim.",
+      },
     },
     required: ["path"],
     argsSchema: z
@@ -65,6 +71,7 @@ const TOOLS: Array<{
         outline_from_line: z.number().int().min(1).optional(),
         doc_version: z.string().min(1, "doc_version must not be empty").optional(),
         frontmatter_raw: z.boolean().optional(),
+        include_hints: z.boolean().optional(),
       })
       .strict()
       .refine((a) => a.outline_from_line === undefined || a.doc_version !== undefined, {

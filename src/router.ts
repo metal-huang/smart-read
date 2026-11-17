@@ -532,6 +532,8 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
   const isFirstWindow = args.outline_from_line === undefined;
   // DESIGN 20261116：frontmatter 原文按需返回，参数缺省 false（省下每次 outline 的固定成本）
   const includeFrontmatterRaw = args.frontmatter_raw === true;
+  // DESIGN 20261117：教学样例按需开关，参数缺省 false（默认不附，省固定教学成本）
+  const includeHints = args.include_hints === true;
   const build = (window: OutlineWindow, fromLine: number | undefined, envelopeOnly = false) =>
     outlineEnvelope({
       docVersion,
@@ -544,6 +546,7 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
       parseMs,
       envelopeOnly,
       frontmatterRaw: includeFrontmatterRaw,
+      includeHints,
     });
   // 主闸量的是**整次响应**的字节（裁定 22），而响应包装其余部分（frontmatter 信息区原文、评分、指南、hint）不随窗口变：
   // 撞闸时把这部分真实开销从字节闸里扣掉、重装一次。2026-09-26 审查返修：截断态翻转本身会多长
@@ -645,6 +648,8 @@ interface OutlineResponseInput {
   envelopeOnly?: boolean;
   /** DESIGN 20261116：true 时交付 frontmatter 原文（受 4000 字符上限截断），false 只给 fields */
   frontmatterRaw?: boolean;
+  /** DESIGN 20261117：true 时附两条固定教学样例（section + search）；false（默认）不附 */
+  includeHints?: boolean;
 }
 
 function outlineEnvelope({
@@ -658,6 +663,7 @@ function outlineEnvelope({
   parseMs,
   envelopeOnly = false,
   frontmatterRaw = false,
+  includeHints = false,
 }: OutlineResponseInput): { input: EnvelopeInput; envelope: Envelope } {
   const rendered = p.outline;
   const degraded = p.structureLevel === "paragraphs";
@@ -709,11 +715,15 @@ function outlineEnvelope({
   // 折叠场景下展开提示排最前（2026-10-09 盲测：排在后面时 Agent 无感，把它当"自己知道的套路"）——
   // 这是该场景里最反直觉、最需要心理占有率的一条
   if (rendered.presentation.folded_below_level !== null) hints.push(unfoldHint(p.absPath, docVersion));
-  hints.push(
-    ...(window.entries.length > 0
-      ? outlineHints(p.absPath, window.entries[0].line_range, docVersion)
-      : [searchHint(p.absPath)]),
-  );
+  // DESIGN 20261117：教学样例按需开关。功能型 hint（续读游标、frontmatter 补取、折叠展开）无条件保留；
+  // 只有 include_hints=true 才附两条固定教学样例（section + search）。entries 为空时的 searchHint 同属教学样例。
+  if (includeHints) {
+    hints.push(
+      ...(window.entries.length > 0
+        ? outlineHints(p.absPath, window.entries[0].line_range, docVersion)
+        : [searchHint(p.absPath)]),
+    );
+  }
 
   const notices: string[] = [];
   // 非 UTF-8 解码公告（DESIGN 20261116 §七）：同一文档所有窗口一致，随文档缓存；UTF-8 无此条
@@ -747,7 +757,8 @@ function outlineEnvelope({
     structureLevel: p.structureLevel,
     structureLevelReason: p.structureLevelReason,
     payload,
-    nextActionsHint: hints,
+    // DESIGN 20261117：关了教学样例且无功能 hint 时，next_actions_hint 整体省略（省到底），不回流空数组
+    nextActionsHint: hints.length > 0 ? hints : undefined,
     notices: notices.length > 0 ? notices : undefined,
     truncated: window.truncated,
     cacheHit,
