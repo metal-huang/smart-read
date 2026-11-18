@@ -86,6 +86,9 @@ const outlineText = (e: Envelope): string =>
 const searchHits = (e: Envelope): number => (e.payload as { total_hits?: number }).total_hits ?? 0;
 const notices = (e: Envelope): string[] => e.notices ?? [];
 const hasNotice = (e: Envelope, needle: string): boolean => notices(e).some((n) => n.includes(needle));
+/** DESIGN 20261118：outline 的 file_meta.encoding（小写规范化，恒定出现） */
+const fileMetaEncoding = (e: Envelope): string | undefined =>
+  (e.payload as { file_meta?: { encoding?: string } }).file_meta?.encoding;
 
 beforeAll(() => {
   mkdirSync(TMP, { recursive: true });
@@ -115,6 +118,8 @@ describe("GBK 默认（off）：三工具都按 GB18030 正确解码并带 notic
     expect(outlineText(outline)).toContain("标题");
     expect(hasNotice(outline, "decoded as GB18030")).toBe(true);
     expect(hasNotice(outline, "chardet")).toBe(true);
+    // DESIGN 20261118：默认 off，GBK 按 GB18030 解码 ⇒ file_meta.encoding 小写为 gb18030，且与 notice 不矛盾
+    expect(fileMetaEncoding(outline)).toBe("gb18030");
 
     const section = await call(client, "smart_read_section", {
       path: DOCS.gbk,
@@ -139,6 +144,8 @@ describe("Big5 / Shift-JIS 默认（off）：GB18030 解（语义错）但如实
     expect(outline.error).toBeUndefined();
     expect(hasNotice(outline, "decoded as GB18030")).toBe(true);
     expect(hasNotice(outline, "install the optional chardet package")).toBe(true);
+    // 默认 off 下 Big5 也是按 GB18030 解码，encoding 如实反映解码实际采用的编码
+    expect(fileMetaEncoding(outline)).toBe("gb18030");
   });
 
   it("Shift-JIS 默认走 GB18030，notice 提示选配", async () => {
@@ -154,6 +161,8 @@ describe("假探针 + encodingDetector=auto：按检测编码正确解码并带�
     const { client } = await setup(AUTO_CONFIG, fakeDetector("Big5", 0.99));
     const outline = await call(client, "smart_read_outline", { path: DOCS.big5 });
     expect(outlineText(outline)).toContain("標題");
+    // 假探针 Big5 可信 + 高置信 ⇒ 按 Big5 解码，encoding 小写为 big5
+    expect(fileMetaEncoding(outline)).toBe("big5");
     const section = await call(client, "smart_read_section", {
       path: DOCS.big5,
       section_line: 1,
@@ -168,6 +177,7 @@ describe("假探针 + encodingDetector=auto：按检测编码正确解码并带�
     const { client } = await setup(AUTO_CONFIG, fakeDetector("Shift_JIS", 0.85));
     const outline = await call(client, "smart_read_outline", { path: DOCS.sjis });
     expect(outlineText(outline)).toContain("見出し");
+    expect(fileMetaEncoding(outline)).toBe("shift_jis");
     const section = await call(client, "smart_read_section", {
       path: DOCS.sjis,
       section_line: 1,
@@ -184,6 +194,7 @@ describe("UTF-16（带 BOM）：正确解码且带 notice（不再被判二进�
     const outline = await call(client, "smart_read_outline", { path: DOCS.u16le });
     expect(outline.error).toBeUndefined();
     expect(hasNotice(outline, "File decoded from UTF-16LE")).toBe(true);
+    expect(fileMetaEncoding(outline)).toBe("utf-16le");
     const section = await call(client, "smart_read_section", {
       path: DOCS.u16le,
       section_line: 1,
@@ -196,6 +207,7 @@ describe("UTF-16（带 BOM）：正确解码且带 notice（不再被判二进�
     const { client } = await setup(ABSENT_CONFIG);
     const outline = await call(client, "smart_read_outline", { path: DOCS.u16be });
     expect(hasNotice(outline, "File decoded from UTF-16BE")).toBe(true);
+    expect(fileMetaEncoding(outline)).toBe("utf-16be");
     const section = await call(client, "smart_read_section", {
       path: DOCS.u16be,
       section_line: 1,
@@ -249,6 +261,8 @@ describe("UTF-8 逐字节一致且无编码 notice", () => {
     const { client } = await setup(ABSENT_CONFIG);
     const outline = await call(client, "smart_read_outline", { path: DOCS.utf8 });
     expect(outlineText(outline)).toContain("Hello");
+    // 恒定出现：UTF-8 文件也有 encoding 字段，值为小写 utf-8
+    expect(fileMetaEncoding(outline)).toBe("utf-8");
     const section = await call(client, "smart_read_section", {
       path: DOCS.utf8,
       section_line: 1,
@@ -289,5 +303,30 @@ describe("encodingDetector=chardet 但未安装：回退 GB18030 仍正确解（
     expect(outline.error).toBeUndefined();
     expect(outlineText(outline)).toContain("标题");
     expect(hasNotice(outline, "install the optional chardet package")).toBe(true);
+    expect(fileMetaEncoding(outline)).toBe("gb18030");
+  });
+});
+
+describe("DESIGN 20261118：encoding 只进 outline 的 file_meta，section/search payload 键集不变", () => {
+  it("outline 恒有 file_meta.encoding；section/search 顶层 payload 无 encoding", async () => {
+    const { client } = await setup(ABSENT_CONFIG);
+    const outline = await call(client, "smart_read_outline", { path: DOCS.utf8 });
+    const fileMeta = (outline.payload as { file_meta: Record<string, unknown> }).file_meta;
+    expect("encoding" in fileMeta).toBe(true);
+    expect(fileMeta.encoding).toBe("utf-8");
+
+    const section = await call(client, "smart_read_section", {
+      path: DOCS.utf8,
+      section_line: 1,
+      doc_version: outline.doc_version,
+    });
+    expect(section.error).toBeUndefined();
+    expect("encoding" in (section.payload as Record<string, unknown>)).toBe(false);
+    expect("file_meta" in (section.payload as Record<string, unknown>)).toBe(false);
+
+    const search = await call(client, "smart_read_search", { path: DOCS.utf8, query: "Hello" });
+    expect(search.error).toBeUndefined();
+    expect("encoding" in (search.payload as Record<string, unknown>)).toBe(false);
+    expect("file_meta" in (search.payload as Record<string, unknown>)).toBe(false);
   });
 });

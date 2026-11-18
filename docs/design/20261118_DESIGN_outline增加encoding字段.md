@@ -43,3 +43,7 @@
 4. section/search payload 不变。
 5. `npm run check`、`check:perf`、`check:full` 全绿；跨模型独立审查后收口。
 6. README/PRD 若描述 file_meta 则同步加 encoding。
+
+## 六、落地
+
+实现记录见 [IMPL outline 增加 encoding 字段](../tech/impl/20261118_IMPL_outline增加encoding字段.md)。

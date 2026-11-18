@@ -195,7 +195,7 @@ function decodeLoadedBytes(
   bytes: Buffer,
   absPath: string,
   rt: Runtime,
-): { ok: true; text: string; notice?: string } | { ok: false; reason: string } {
+): { ok: true; text: string; encoding: string; notice?: string } | { ok: false; reason: string } {
   if (!sniffBom(bytes)) {
     const sniffed = detect(absPath, bytes);
     if (!sniffed.ok) return { ok: false, reason: sniffed.reason };
@@ -205,7 +205,8 @@ function decodeLoadedBytes(
     choice: rt.policy.convenience.encodingDetector,
   });
   if (!decoded.ok) return { ok: false, reason: `${decoded.reason}: ${displayPath(absPath)}` };
-  return { ok: true, text: decoded.text, notice: decoded.notice };
+  // decoded.encoding 透传给 ParsedDoc：outline 的 file_meta.encoding 用它（DESIGN 20261118），不新增解码逻辑
+  return { ok: true, text: decoded.text, encoding: decoded.encoding, notice: decoded.notice };
 }
 
 /** 解析一份文档 → 进程级共享的解析产物（设计 §3.2-2：全文 BPE 只在这里付一次） */
@@ -220,6 +221,7 @@ function buildParsedDoc(
   firstLineChars: number,
   tagTokenizer: Runtime["tagTokenizer"],
   scoreEnabled: boolean,
+  encoding: string,
   encodingNotice?: string,
 ): { doc: ParsedDoc; parseMs: number } {
   const t0 = performance.now();
@@ -254,6 +256,8 @@ function buildParsedDoc(
     frontmatterRaw: parse.frontmatterRaw,
     // 内部字段（不进 payload）：search 命中渲染判 [frontmatter] 归属用（DESIGN 20261116 §五）
     frontmatterRange: parse.frontmatterRange,
+    // 解码实际采用的编码，小写规范化（DESIGN 20261118）：outline 的 file_meta.encoding 用它，随解析缓存保存
+    encoding: encoding.toLowerCase(),
     // 非 UTF-8 解码公告随文档缓存：同字节同编码下稳定，三条响应共用（DESIGN 20261116 §七）
     encodingNotice,
     // 折叠后的呈现序列随文档版本缓存：翻页请求因此只付窗口成本（设计 §4.2-6）
@@ -439,6 +443,7 @@ async function loadDocByPath(
       rt.policy.convenience.outlineFirstLineChars,
       rt.tagTokenizer,
       rt.policy.convenience.structureQualityEnabled,
+      decoded.encoding,
       decoded.notice,
     );
     parsed = built.doc;
@@ -681,6 +686,8 @@ function outlineEnvelope({
     file_meta: {
       path: p.absPath,
       format: "markdown",
+      // DESIGN 20261118：解码实际采用的编码，小写规范化，恒定出现（UTF-8 也为 "utf-8"）。只作用于 outline
+      encoding: p.encoding,
       // E1 2026-10-08：原 total_tokens_estimate 删除——字节口径下它就是 size_bytes（同一把尺），
       // 保留即重复字段。全文规模看 size_bytes（stat 的真实字节数）。
       size_bytes: p.sizeBytes,

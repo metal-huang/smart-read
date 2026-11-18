@@ -268,6 +268,12 @@ export interface ParsedDoc {
    */
   frontmatterRange?: { startLine: number; endLine: number };
   /**
+   * 本次从字节解码时实际采用的编码，小写规范化（DESIGN 20261118 outline 增加 encoding 字段）：
+   * 复用到 decodeBytes 已回带的 encoding，不新增解码逻辑。UTF-8 文件同样有值（"utf-8"）。
+   * 只用于 outline 的 file_meta.encoding；section/search payload 不带它。
+   */
+  encoding: string;
+  /**
    * 非 UTF-8 解码声明（DESIGN 20261116 非UTF8编码处理 §七）：本次从字节解码时所用编码的英文 notice。
    * UTF-8（含 BOM）恒为 undefined（不加 notice）；UTF-16/GB18030/探测编码各带一句。随解析缓存保存
    * （同字节同编码，公告稳定），由 outline/section/search 三条响应回带——不新增 payload 字段。

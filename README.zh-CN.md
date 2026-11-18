@@ -95,7 +95,7 @@ smart-read file.md "章节标题" > out.md   # 用 shell 重定向存文件
   "structure_level": "full",   // 结构提取程度：full=章节树可用 / paragraphs=无标题结构按段落分组 / none=没有任何结构
   "payload_bytes": 1820,                    // 只量 JSON.stringify(payload) 的 UTF-8 字节，不是整份响应，也不是文件大小
   "payload": {
-    "file_meta": { "path": "D:/repo/docs/prd.md", "format": "markdown", "size_bytes": 62345 },
+    "file_meta": { "path": "D:/repo/docs/prd.md", "format": "markdown", "encoding": "utf-8", "size_bytes": 62345 },
     "frontmatter": {
       "fields": { "title": "PRD：SmartRead MCP", "draft": "false" },
       "raw_omitted_chars": 412   // 默认不返回原文；此值等于文档头原文全长。传 frontmatter_raw=true 才回带 raw（仍受 4000 字符上限截断）
@@ -208,7 +208,7 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 - 目录一行一节：`title {start-end children_count size_bytes}`，可再跟 `[tags]`。`start/end` 是源文件真实行号，`children_count` 是直接子节数，`size_bytes` 是该节整棵子树的 UTF-8 字节数直印；tags 是正文超出标题的补充线索词。
 - `presentation.form`：`tree` = 未折叠、未瘦身的完整树呈现；`compact` = 导航成本过高时收掉正文首行追加；`flattened` = 有折叠或按段落组降级平铺。`folded_below_level` 给出默认折叠线，`children_count` 表达普通折叠省略的直接子节数；这些子节可用 `smart_read_section(section_line=..., depth=1)` 展开。例外是：只要某父节的直接子节清单会在 section 触顶截短，其全部直接子节无论多深都保留在 outline；后代仍逐父节判断，不整棵展开。实际折叠 notice 会说明这一例外。
 - 首窗 notices 解释目录行格式；续读窗不重复。目录超过整次响应 40 KB 或 2000 物理行任一预算时，`truncated=true` 并回 `next_outline_from_line` 与 `remaining_entries`，把游标和戳原样回传续读。
-- `file_meta` 给路径、格式与文件字节数；`frontmatter` 单独给文档头。它恒返回 `fields`（顶层标量键值）。默认**不**回带逐字原文 `raw`，以省下每次 outline 的固定成本；此时 `raw_omitted_chars` 等于原文全长——你仍能据此看出文档头有多重、要不要再要。传 `frontmatter_raw=true` 才同时回带 `raw`（仍受 4000 字符上限截断），此时 `raw_omitted_chars` 报未交付的字符数（完整即 `0`）；只要有未交付部分，就会附一条可照抄的 `smart_read_outline(..., frontmatter_raw=true)` 提示。无文档头时 `payload.frontmatter` 在两种参数下都是 undefined。`structure_quality` 是**实验性特性，默认关闭**（2026-10-16）：需在配置文件里 `"structureQuality": { "enabled": true }` 显式开启，开启后给评分（`score`）、策略提示（`strategy_hint`）与四项文本指标。无标题文档回 `structure_level: "paragraphs"`，以 `(Paragraph group N)` 作为伪目录标题，不把它冒充真实章节。
+- `file_meta` 给路径、格式、解码实际采用的编码（`encoding`，恒定出现且小写；UTF-8 文件为 `utf-8`）与文件字节数；`frontmatter` 单独给文档头。它恒返回 `fields`（顶层标量键值）。默认**不**回带逐字原文 `raw`，以省下每次 outline 的固定成本；此时 `raw_omitted_chars` 等于原文全长——你仍能据此看出文档头有多重、要不要再要。传 `frontmatter_raw=true` 才同时回带 `raw`（仍受 4000 字符上限截断），此时 `raw_omitted_chars` 报未交付的字符数（完整即 `0`）；只要有未交付部分，就会附一条可照抄的 `smart_read_outline(..., frontmatter_raw=true)` 提示。无文档头时 `payload.frontmatter` 在两种参数下都是 undefined。`structure_quality` 是**实验性特性，默认关闭**（2026-10-16）：需在配置文件里 `"structureQuality": { "enabled": true }` 显式开启，开启后给评分（`score`）、策略提示（`strategy_hint`）与四项文本指标。无标题文档回 `structure_level: "paragraphs"`，以 `(Paragraph group N)` 作为伪目录标题，不把它冒充真实章节。
 - `next_actions_hint` 只给可直接照抄的下一步调用。默认**不附固定教学样例**（`smart_read_section` 下钻样例与 `smart_read_search` 样例），冷启动改由工具描述与 server instructions 承担，省下每次 outline 重复付的固定教学成本。功能型 hint 无条件保留：截断时的续读游标、frontmatter 原文未交付时的补取提示、折叠时的展开提示；都不适用时 `next_actions_hint` 整体省略。传 `include_hints=true` 才逐字追加两条教学样例（2026-11-17）。
 - `reading_guide`（裁定 34）是这份文档的用法判定，不是规模复述：首窗按文档规模印出**盈亏节数** `k* = floor(N×D / (D + N×E))`（`N` 节数、`D` 取 `file_meta.size_bytes`、`E` 单次调用除正文外的固定开销 2000 字节；结果下界为 1），并写明超过该节数后整读比逐节读更省。判定顺序：无结构（`structure_level=none`）只说直读是唯一选项 → 无标题（`paragraphs`）以 chunk 为单位给同一判据 → `k* < 8` 建议用内置读取器（目录已分页时改说「各节很小」，不再说「别翻页」）→ 其余给定位型指引（search 先行、目录行下钻）。成本判据只在首窗发；续读窗只留续读提示，到末窗为空串。
 
@@ -301,7 +301,7 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 - **既非 UTF-8 也非 GB18030**：业务失败，绝不返回乱码。
 - **UTF-32 明确拒读**：以 UTF-32 BOM（`FF FE 00 00` LE 或 `00 00 FE FF` BE）开头的文件按不支持的编码拒读——只支持 UTF-8/UTF-16，请另存为 UTF-8。
 
-三个工具（`outline` / `section` / `search`）带同一份按文档的编码 notice；走现有 `notices` 通道，不新增 payload 字段。
+三个工具（`outline` / `section` / `search`）带同一份按文档的编码 notice；走现有 `notices` 通道。此外 `smart_read_outline` 把解码实际采用的编码作为稳定机器可读字段放进 `payload.file_meta.encoding`（恒定出现、小写，UTF-8 文件为 `utf-8`）；`section`/`search` 的 payload 不加该字段。
 
 **开关：正文首行进不进目录（默认关）**
 
