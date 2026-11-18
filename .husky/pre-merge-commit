@@ -1,0 +1,6 @@
+#!/usr/bin/env sh
+# pre-merge-commit：专为合并提交补的钩子。git 在 merge 时优先调用 pre-merge-commit，
+# 没有它就直接提交、不回落 pre-commit——`git merge --no-ff` 的合并提交因此整套检查一项不跑。
+# 这里复用与 pre-commit 等价的检查（默认档；--staged 看的是合并后已进暂存区的整棵树），
+# 堵住合并提交跳过门禁的缺口。pre-commit 本身仍管普通提交。
+node gate/check.mjs --staged
