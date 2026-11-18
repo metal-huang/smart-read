@@ -1,6 +1,6 @@
 # DESIGN：outline 的 file_meta 增加 encoding 字段
 
-> 日期：2026-11-18 · 状态：**方向已拍板，设计待用户确认**
+> 日期：2026-11-18 · 状态：**已完结，定稿日期 2026-11-18**——已实现并审查收口；查证 `git log 733e722..b76e2a2`、定向测试 `tests/integration/encoding-detection.test.ts`、`npm run check:fast`。
 > 范围：只给 outline 的 `payload.file_meta` 增加一个稳定字段 `encoding`。不加 cost_tier / cost_drivers。
 
 ## 一、背景与取舍

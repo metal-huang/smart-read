@@ -77,3 +77,11 @@
 - 真实 `chardet` 探测到的 `GBK` 会得到 `gbk`（白名单直印名 `GBK` 小写），非 `gb18030`；默认 `off` 下 GBK 文件走 GB18030 回退才得 `gb18030`。这是「解码实际采用的编码」语义的应有结果，不是缺陷。
 - 二进制 / PDF / ZIP 等被魔数嗅探拒读的文件不产生 `ParsedDoc`，无 `encoding`（失败响应不带 `file_meta`）。
 - 本字段不参与 `payload_bytes` 之外的任何预算口径与 `reading_guide` 计算。
+
+## 七、审查收口
+
+> 收口日期：2026-11-18
+
+- **跨模型审查**：由 GLM 独立执行（独立于实现模型 DeepSeek），结论**放行**，**无 P0/P1**。
+- **P2（唯一一条）**：设计稿头部需补交付状态行（原写「设计待用户确认」）。处置：本次收口已在 DESIGN 头部加交付状态行（已完结、定稿日期 2026-11-18），并把「设计待用户确认」改为已实现、审查收口。
+- **审查独立复跑**：GLM 自行复跑定向测试 `tests/integration/encoding-detection.test.ts` 与 `npm run check:fast`，结果与本记录一致（全绿）；并复核实测映射 UTF-8→utf-8、GBK→gb18030、UTF-16LE/BE→utf-16le/utf-16be、假探针 Big5→big5，section/search 键集不变，非 UTF-8 时 encodingNotice 保留且与 encoding 不矛盾，二进制拒读无 file_meta。
