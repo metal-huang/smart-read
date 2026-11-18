@@ -88,6 +88,21 @@ export const CONFIG = {
   /** sectionChildrenMaxBytes 的配对码元闸（Unicode 码点）：children JSON 的码点数上限，任一超即截短 */
   sectionChildrenMaxCodepoints: 12_000,
   /**
+   * paragraph_map（2026-11-18 平铺超长节段落线索菜单，DESIGN 方案乙）：只在该节被预算截断且**无真子节**时
+   * 才附在 section payload 上。下面是菜单自身的四个闸（有子节靠 children 导航，不发菜单）。
+   *
+   * - 采样条数上限 20：段落更多时按文档序均匀采样并保首尾（设计 §四）。
+   * - 菜单 JSON 编码字节上限 2048：计入 40KB 整响应闸，超限时降采样条数直到达标（设计 §五）。
+   * - 单段最小规模 40 UTF-8 字节：极短碎段不单独成条，避免菜单被碎段淹没。真实语料标定（README×2 +
+   *   PRD + 3 篇 design/impl，共 506 段）：p10=64B，<40B 仅 3.4%（碎段）；生成语料里成片的 24B 合成短行
+   *   正是要排除的碎段。标定依据见 IMPL。
+   * - clue 码位上限 20（与 searchTagChars 同值，超限按词边界截断 + 可见省略）。
+   */
+  paragraphMapMaxSamples: 20,
+  paragraphMapMaxBytes: 2_048,
+  paragraphMapMinParagraphBytes: 40,
+  paragraphMapClueMaxChars: 20,
+  /**
    * section_id 单个 slug 段的码位限长（2026-10-09 台账 P1-11）：id 由标题派生，不限长则
    * 6000 码位标题带出 18 KB 的 id（payload.section_id 与 children[].section_id 双双回带）。
    * id 只作交叉引用、不作入口（定位凭据是标题+行号），截断不带标记；同前缀撞名由既有

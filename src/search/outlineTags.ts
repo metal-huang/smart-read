@@ -154,6 +154,45 @@ const CJK_FUNCTION_WORDS = new Set([
   "一点",
 ]);
 
+/** 词级候选过滤上下文（df 比率过滤 ② 需要；缺省 = 不做 df 过滤，供单段落本地词频复用） */
+export interface WordFilterContext {
+  /** 词 → 出现在几个桶（SearchIndex.wordDocFreq）；缺省 = 不跑 df 比率过滤 */
+  wordDocFreq?: ReadonlyMap<string, number>;
+  /** 桶总数（SearchIndex.docs.length）；与 wordDocFreq 同时给才跑 df 比率过滤 */
+  docCount?: number;
+}
+
+/** 形态类过滤：码位长度 <2 与纯数字串（对 tag/clue 均无表意能力） */
+function failsShapeFilter(term: string): boolean {
+  if (Array.from(term).length < 2) return true;
+  return /^\d+$/.test(term);
+}
+
+/** 词汇类过滤：英文停用词小表与 CJK 整词虚词黑名单 */
+function failsLexicalFilter(term: string): boolean {
+  return STOPWORDS.has(term) || CJK_FUNCTION_WORDS.has(term);
+}
+
+/** df 比率过滤：遍布各节的词没有区分度；桶太少（<4）时比率失真，这道停用（缺 df 材料时跳过） */
+function failsDfFilter(term: string, ctx: WordFilterContext): boolean {
+  const { wordDocFreq, docCount } = ctx;
+  return (
+    wordDocFreq !== undefined &&
+    docCount !== undefined &&
+    docCount >= 4 &&
+    (wordDocFreq.get(term) ?? 0) / docCount > STOP_DF_RATIO
+  );
+}
+
+/**
+ * 词级候选五道过滤链（裁定 T5/T6，title echo 扣除 ⓪ 由调用方先做）：
+ * ①英文停用词 ②df 比率 >0.5（桶太少 <4 时失真，跳过）③码位长度 <2 ④纯数字串 ⑤CJK 整词虚词黑名单。
+ * 抽成单一来源：大纲 tags 与 paragraph_map 的「词频 top 词」线索共用同一套口径，不各写一份。
+ */
+export function isWordCandidate(term: string, ctx: WordFilterContext = {}): boolean {
+  return !failsShapeFilter(term) && !failsLexicalFilter(term) && !failsDfFilter(term, ctx);
+}
+
 export function sectionTags(
   doc: SearchSectionDoc,
   wordDocFreq: ReadonlyMap<string, number>,
@@ -163,14 +202,10 @@ export function sectionTags(
   exclude?: ReadonlySet<string>,
 ): string[] {
   const candidates: Array<[string, number]> = [];
+  const ctx: WordFilterContext = { wordDocFreq, docCount };
   for (const [term, count] of doc.wordTf) {
     if (exclude?.has(term)) continue; // ⓪ 先扣后滤
-    const chars = Array.from(term);
-    if (chars.length < 2) continue;
-    if (STOPWORDS.has(term)) continue;
-    if (/^\d+$/.test(term)) continue;
-    if (CJK_FUNCTION_WORDS.has(term)) continue;
-    if (docCount >= 4 && (wordDocFreq.get(term) ?? 0) / docCount > STOP_DF_RATIO) continue;
+    if (!isWordCandidate(term, ctx)) continue;
     candidates.push([term, count]);
   }
   // 词频降序 → 同频按 df 降序（更有全文档代表性的靠前）→ 码元字典序（跨环境确定性，不用 localeCompare）

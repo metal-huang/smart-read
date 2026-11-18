@@ -30,6 +30,7 @@ function fakeParsed(absPath: string, mtimeMs: number, weightBytes = 1024): Parse
     totalBytes: 0,
     roots: [],
     index: new Map(),
+    paragraphSpans: [],
     lineStarts: [0],
     outline: EMPTY_OUTLINE,
     search: buildSearchIndex([], "", [0]),

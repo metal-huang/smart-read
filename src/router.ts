@@ -49,18 +49,20 @@ import {
 } from "./pipeline/outlineRender.js";
 import { scoreStructure } from "./pipeline/structureScorer.js";
 import { readPreamble, readSection, type ContentBudget, type ReadSectionPayload } from "./pipeline/sectionReader.js";
+import { buildParagraphMap } from "./pipeline/paragraphMap.js";
 import { buildSearchIndex, runSearch } from "./search/searchIndex.js";
 import { parseQuerySyntax } from "./search/querySyntax.js";
 import { fuzzyExpandable } from "./search/bm25.js";
 import { formatHits, type FormattedHits } from "./search/hitFormat.js";
 import { buildAllTags } from "./search/outlineTags.js";
-import { wordStarts } from "./search/wordTokenizer.js";
+import { wordStarts, type WordTokenizer } from "./search/wordTokenizer.js";
 import { tokenize } from "./search/tokenizer.js";
 import {
   UNVERIFIED_DOC_VERSION,
   type Envelope,
   type IndexedNode,
   type OutlineArgs,
+  type ParagraphMap,
   type ParsedDoc,
   type SearchArgs,
   type SectionArgs,
@@ -71,6 +73,13 @@ import {
 /** 只说明本次未比对、使用的是当前磁盘文件。正文是否交付由 error 或 payload 表达，这里不得声称已返回文件。 */
 const UNVERIFIED_VERSION_NOTICE =
   "doc_version was the explicit unverified sentinel, so this call did not compare versions and used the file now on disk. Pass this response's doc_version back verbatim next time";
+
+/**
+ * 有 paragraph_map 时附的防误读 notice（DESIGN §四）：说明 clue 是从各段原文逐字摘出的片段，
+ * 按 bold/link/first-sentence/top-word 优先级取第一个，**不是摘要**，仅供定位；判断段落内容以正文为准。
+ */
+const PARAGRAPH_MAP_NOTICE =
+  "paragraph_map lists one locator per paragraph in this section: each clue is a verbatim snippet taken from that paragraph's own text (a bold phrase, link text, first sentence, or top word, in that priority order). These clues are NOT summaries; use them only to locate a paragraph, and read the delivered body to judge what a paragraph actually says";
 
 /** 嵌套深度（根为 1），wire 的 structure.max_depth。与条目的 `level`（标题井号级）不同源 */
 function maxTreeDepth(nodes: IndexedNode[]): number {
@@ -253,6 +262,7 @@ function buildParsedDoc(
     totalBytes,
     roots: indexed.roots,
     index: indexed.index,
+    paragraphSpans: parse.paragraphs,
     lineStarts,
     score,
     frontmatter: parse.frontmatter,
@@ -1151,6 +1161,11 @@ interface SectionCandidateContext {
   cacheHit: boolean;
   parseMs?: number;
   anchorNotice?: string;
+  /** paragraph_map 词频兜底用的词级切词器（复用 Runtime.tagTokenizer，与 tags 同一策略） */
+  tokenizer: WordTokenizer;
+  /** 词频过滤 ② 的文档级 df 材料（SearchIndex 已有，直接引用不算新开销） */
+  wordDocFreq: ReadonlyMap<string, number>;
+  docCount: number;
 }
 
 function sectionBaseHints(context: SectionCandidateContext, payload: ReadSectionPayload): string[] {
@@ -1192,15 +1207,39 @@ function sectionResponseHints(context: SectionCandidateContext, payload: ReadSec
 
 function buildSectionCandidate(contentBudget: ContentBudget, context: SectionCandidateContext) {
   const { p, node, docVersion, depth, effectiveOffset, cacheHit, parseMs } = context;
-  const { payload, notices } = readSection(
-    node,
-    p.index,
-    p.source,
-    p.lineStarts,
-    depth,
-    effectiveOffset,
-    contentBudget,
-  );
+  const read = readSection(node, p.index, p.source, p.lineStarts, depth, effectiveOffset, contentBudget);
+  const notices = [...read.notices];
+  let payload = read.payload;
+
+  // 平铺超长节段落线索菜单（2026-11-18 DESIGN 方案乙）：仅在本节被预算截断且**无真子节**时附上。
+  // 降级段落组（chunk）本身就是按段落封的组、菜单无增量信息，不发。有子节的节靠 children 导航。
+  // 段落边界取文档解析期的根级段落区间，只对被采样段落各解析一次小切片；同一文档版本下按 section_id 记忆。
+  if (payload.truncated && node.children.length === 0 && !node.meta.isChunk) {
+    const cache = (p.paragraphMapCache ??= new Map<string, ParagraphMap | undefined>());
+    if (!cache.has(node.id)) {
+      cache.set(
+        node.id,
+        buildParagraphMap(
+          p.source,
+          p.lineStarts,
+          {
+            startLine: node.lineRange[0],
+            endLine: node.meta.directEndLine,
+            tokenizer: context.tokenizer,
+            wordDocFreq: context.wordDocFreq,
+            docCount: context.docCount,
+          },
+          p.paragraphSpans,
+        ),
+      );
+    }
+    const paragraphMap = cache.get(node.id);
+    if (paragraphMap) {
+      payload = { ...payload, paragraph_map: paragraphMap };
+      notices.push(PARAGRAPH_MAP_NOTICE);
+    }
+  }
+
   const input = sectionEnvelopeInput(p, {
     docVersion,
     payload,
@@ -1430,6 +1469,9 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     cacheHit,
     parseMs,
     anchorNotice: opened.notice,
+    tokenizer: rt.tagTokenizer,
+    wordDocFreq: p.search.wordDocFreq,
+    docCount: p.search.docs.length,
   };
 
   // 原始 UTF-8 预算不包含 JSON 转义与响应包装。只有最终序列化超 40KB 闸时才收紧正文并重建整份 payload；

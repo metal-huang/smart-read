@@ -46,7 +46,10 @@ const TIME_BASELINE: Record<MetricId, number> = {
   "structured.outline_hot_ms": 50,
   // 2026-11-17 用户拍板重钉（2→4）：响应预算双闸后巨型节首跳每段读约 3 倍内容（18000B vs 6000B），
   // 首跳从 ~2ms 升到 ~3ms（base 3067644 恒 2ms、本分支 2–3ms 跨刻度），属设计内成本；留缓冲上限=4×1.3=5.2ms
-  "giant.hop1_ms": 4,
+  // 2026-11-18 再钉（4→6）：平铺超长节截断新增 paragraph_map，巨型节首跳需按本节根级段落区间采样并逐条摘 clue
+  // （DESIGN 方案乙）。这是设计内成本、非退化：整节 mdast 重解析已被避免（改走文档解析期段落区间 + 只解析被采样
+  // 段落），实测首跳 4–6ms；续读跳命中按节记忆、保持 ~1ms（hop2 基线不动）。缓冲上限=6×1.3=7.8ms。
+  "giant.hop1_ms": 6,
   "giant.hop2_ms": 1,
   // 2026-10-09 tags 词切重钉（60→105，实测中位 104/106）：同上，词切遍历降级 chunk 桶全文
   "prose.degraded_outline_cold_ms": 105,

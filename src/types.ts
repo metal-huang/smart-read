@@ -264,6 +264,19 @@ export interface ParsedDoc {
   roots: IndexedNode[];
   /** M2：section_id → 节点索引 */
   index: Map<string, IndexedNode>;
+  /**
+   * 全文档根级段落区间（来自首次 `parseStructure` 的 `paragraphs`，1-based 含两端）：paragraph_map
+   * 直接在此过滤本节直接内容范围内的段落，不再为整节重解析 mdast——巨型平铺节（如 bench 的巨型节）
+   * 整节重解析会把 section 首跳从毫秒级拖到上百毫秒（性能守卫实测）。只对采样出的少数段落各解析一次
+   * 小切片取行内信号，成本与节规模无关。仅供 paragraph_map 用，不进 wire。
+   */
+  paragraphSpans: Array<{ startLine: number; endLine: number }>;
+  /**
+   * paragraph_map 的进程内惰性备忘（键 = section_id）：同一文档版本下同一节只重解析一次，
+   * 续读跳（content_offset）直接命中，避免每跳都付一次构造成本。随 ParsedDoc 版本失效，
+   * `undefined` 值表示该节无可成条段落（也缓存，避免反复判定）。
+   */
+  paragraphMapCache?: Map<string, ParagraphMap | undefined>;
   /** 行号 → 源串偏移表（O(1) 行切片） */
   lineStarts: number[];
   /** 结构质量评分（overview 的 structure_quality，解析时现算随缓存） */
@@ -304,6 +317,29 @@ export interface ParsedDoc {
   weightBytes: number;
   /** 缓存簿记：最后一次被访问的时刻，空闲 TTL 与 LRU 都由它驱动（一个条目 ≡ 一份产物） */
   lastAccess: number;
+}
+
+/**
+ * 平铺超长节的段落线索菜单（2026-11-18 DESIGN 方案乙）。
+ * 只在 section 响应 truncated=true 且本节无真子节时出现；有子节的节靠 `children` 导航，不发此菜单。
+ * 每段一条，`clue` 是该段原文里**真实存在的逐字片段**（不是语义摘要）：按信号源优先级取第一个命中——
+ * 段内加粗短语、链接锚文本、首句、该段词频 top 词；仅供定位，判断段落内容以正文为准。
+ */
+export interface ParagraphMapEntry {
+  /** 该段起始源行号（1-based，可直接抄进 `start_from_line`） */
+  start_line: number;
+  /** 该段原文的 UTF-8 字节数 */
+  size_bytes: number;
+  /** 从该段原文逐字摘出的线索片段（≤ paragraphMapClueMaxChars 码位，超限按词边界截断并可见省略） */
+  clue: string;
+}
+
+export interface ParagraphMap {
+  /** 本节通过最小规模过滤后的段落真实总数 */
+  total_paragraphs: number;
+  /** 本次实际给出的条数（受采样上限与字节闸约束，可能小于 total_paragraphs） */
+  sampled: number;
+  paragraphs: ParagraphMapEntry[];
 }
 
 /**

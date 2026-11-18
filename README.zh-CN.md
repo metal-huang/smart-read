@@ -133,7 +133,7 @@ smart-read file.md "章节标题" > out.md   # 用 shell 重定向存文件
 
 **2）取那一节的正文：**`smart_read_section({ path: "docs/prd/....md", section_line: 11, doc_version: "<第 1 步回带的戳>" })`——或者只把标题抄回来 `smart_read_section({ path: "docs/prd/....md", heading: "### 1.1 要解决的问题", doc_version: "..." })`，标题与行号至少给一个，两个都给时以标题定位、行号当核对。**要从这里学两句**：目录那一行里不含文档坐标，所以 **`path` 必填**——它就是这次读哪份文档的锚；**`doc_version` 同必填**——它就是"你手里坐标取自哪个版本"的戳，outline/search 响应回带，照抄即可。完整字符串 `"unverified"` 是唯一的跳过比对写法，响应随后回带真实戳。真实戳对不上时本次调用直接失败，请重取目录拿当前版本的戳重试。
 
-返回 `content`（含标题行原文）、`section_id`、`line_range`、`section_path`、`breadcrumb`、受多闸约束的 `children` 前缀与字节统计。正文超过单节内容预算（默认 **6000 码元或 18000 UTF-8 字节，先撞先停**）就切在段落边界并给 `next_content_offset`，回传即续读；子节导航清单若被截短，则由 `children_outline_from_line` 转 outline 恢复，两类截断信号各管各的。
+返回 `content`（含标题行原文）、`section_id`、`line_range`、`section_path`、`breadcrumb`、受多闸约束的 `children` 前缀与字节统计。正文超过单节内容预算（默认 **6000 码元或 18000 UTF-8 字节，先撞先停**）就切在段落边界并给 `next_content_offset`，回传即续读；子节导航清单若被截短，则由 `children_outline_from_line` 转 outline 恢复，两类截断信号各管各的。**平铺（无子节）超长节**被截断时，payload 还会带一份 `paragraph_map` 段落线索菜单（见 §3.3）：每段一条 `{start_line, size_bytes, clue}`，可用 `start_from_line` 直接跳段、不必盲翻页。每个 `clue` 都是从该段原文逐字摘出的片段（加粗短语 / 链接文字 / 首句 / 高频词），**不是摘要**；它只用来定位，判断某段讲什么以正文为准。
 
 **版本戳与坐标是两件事，不能混为一谈：**
 
@@ -229,6 +229,7 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 - `truncated=true` 时必有 `next_content_offset`；到末尾后游标为 null，继续从末尾请求不会伪造剩余内容。
 - 主要 payload：`content`、`content_bytes`（本次实际交付）、`direct_bytes`（本节自身直接内容全量，depth=0 的读取对象）、`subtree_bytes`（含全部后代的全量子树）、`line_range`、`section_path`、`children`、`breadcrumb`。`children[].omitted=true` 表示该子节内容本次未交付或未完整交付，不表示子节不存在。
 - `children` 是按文档序排列的确定性前缀，`JSON.stringify(children)` 的条数、Unicode 码元与 UTF-8 字节分别封顶 50、12000、36000，先到先停。`children_total` 与 `children_truncated` 恒定回带；截短时 `children_outline_from_line` 等于父节起始行，并给可照抄的 `smart_read_outline` hint，经既有分页找全直接子节，否则该行为 null。文头零散行依次回 `[]`、0、false、null。正文 `truncated` / `remaining_bytes` / `next_content_offset` 仍只描述 content；两类截断同时发生时，两类续读 hint 都保留。
+- `paragraph_map` **仅当**本节正文被截断**且无真子节**（平铺节）时出现；有子节的节靠 `children` 导航、文头零散行恒不带。结构为 `{ total_paragraphs, sampled, paragraphs: [{ start_line, size_bytes, clue }] }`：`total_paragraphs` 是本节自身超过最小规模阈值的段落总数；最多给 20 条——超出时按文档序均匀采样并保首尾，`sampled` 如实报实际条数。每个 `clue`（≤20 码位，超限按词边界截断并带可见 `…（省 N 字）` 标记）都是从该段原文逐字摘出的片段，按优先级取第一个：加粗短语、链接锚文本、首句、该段高频词——它**不是摘要**、仅供定位，判断段落内容以正文为准。菜单自身封顶 2048 UTF-8 字节（超限降采样至达标），并计入 40KB 整响应闸；把 `start_line` 抄进 `start_from_line` 即可跳段。
 - `breadcrumb.parent/prev/next` 都是 `{line, upto, title}`：`line` 可抄给 `section_line`，`upto` 只供导航、不是入参，`title` 是不带 ATX 井号的纯标题；`siblings_total` 是同级总数。
 - 标题截断分两把尺：outline/search 锚点标题为 2000 码位；section 的 `children[].title`、breadcrumb 标题和 `section_path` 各组件为 200 码位，`section_path` 整链另有 2000 码位上限。截断带英文可见后缀，实际发生时 notices 说明；`section_id` 只供交叉引用，不作调用入口。
 

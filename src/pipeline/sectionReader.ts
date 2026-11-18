@@ -5,7 +5,7 @@
 import { CONFIG } from "../config.js";
 import { capSectionChildren, truncateHeading, type SectionChildWire } from "./outlineRender.js";
 import { sliceLines } from "./sectionIndexer.js";
-import type { IndexedNode, SectionHandle } from "../types.js";
+import type { IndexedNode, ParagraphMap, SectionHandle } from "../types.js";
 
 export interface ReadSectionPayload {
   /** 内容寻址的章节标识：入口已换成行号（裁定 20），本字段仅供交叉引用与"同节续读"；文头零散行读取（裁定① 2026-09-27）不是章节，为 null */
@@ -36,6 +36,11 @@ export interface ReadSectionPayload {
   children_truncated: boolean;
   /** 清单截短时 = 目标节起始行，供现有 outline 恢复；否则 null */
   children_outline_from_line: number | null;
+  /**
+   * 平铺超长节段落线索菜单（2026-11-18 DESIGN 方案乙）：仅当本节响应 truncated=true 且无真子节时出现，
+   * 由 router 在读后按需重解析本节直接内容区间构造后挂上；有子节的节与文头零散行不带此字段。
+   */
+  paragraph_map?: ParagraphMap;
   /**
    * 同级只给邻位与总数（设计 §7.1 E 裁定）：字段数恒定，不随兄弟节数增长。
    * 裁定 25（2026-09-27）：parent/prev/next 从 section_id 换成可抄定位凭据——拿着 id 调不了 section，
