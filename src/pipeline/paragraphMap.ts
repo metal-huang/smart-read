@@ -109,7 +109,9 @@ function capClue(text: string, tokenizer: WordTokenizer, maxChars: number): stri
   return `${kept}…（省 ${omitted} 字）`;
 }
 
-/** 词频 top 词（末位兜底）：复用 outlineTags 的五道词级过滤链；取原大小写子串，保证逐字命中 */
+/** 词频 top 词（末位兜底）：复用 outlineTags 的五道词级过滤链；取原大小写子串，保证逐字命中。
+ *  逐候选定位并**校验切片小写后与候选词严格相等**——`raw.toLowerCase()` 遇 İ（U+0130 小写展开成 2 码元）
+ *  会改变长度，直接按小写下标切片会产出错位碎片；校验不成立就跳到下一候选，保证输出是源段连续且正确的子串。 */
 function topWordClue(raw: string, plain: string, tokenizer: WordTokenizer, ctx: WordFilterContext): string | undefined {
   const counts = new Map<string, number>();
   for (const word of tokenizer.words(plain)) {
@@ -124,11 +126,14 @@ function topWordClue(raw: string, plain: string, tokenizer: WordTokenizer, ctx: 
       (ctx.wordDocFreq?.get(b[0]) ?? 0) - (ctx.wordDocFreq?.get(a[0]) ?? 0) ||
       (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0),
   );
-  const top = ranked[0];
-  if (!top) return undefined;
-  const term = top[0];
-  const at = raw.toLowerCase().indexOf(term);
-  return at < 0 ? undefined : raw.slice(at, at + term.length);
+  const lowerRaw = raw.toLowerCase();
+  for (const [term] of ranked) {
+    const at = lowerRaw.indexOf(term);
+    if (at < 0) continue;
+    const result = raw.slice(at, at + term.length);
+    if (result.toLowerCase() === term) return result;
+  }
+  return undefined;
 }
 
 /** 行内标记字符预判：不含则不可能是 strong/link，可跳过该段解析（纯文本段落占多数，是巨型节的主要成本） */

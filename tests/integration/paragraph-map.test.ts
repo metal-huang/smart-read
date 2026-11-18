@@ -247,3 +247,27 @@ describe("clue 码位封顶：词边界截断 + 可见省略 + 标省字数，�
     expect(omitted).toBe(Array.from(boldText).length - Array.from(base).length);
   });
 });
+
+describe("词频兜底遇 İ（U+0130 小写展开变长）不错位", () => {
+  // İ 小写为 "i"+U+0307（2 码元），raw.toLowerCase() 与 raw 下标错位；旧实现直接按小写下标切片会产出
+  // "tanbul " 这类词中断片。修复后逐候选校验切片小写后等于候选词，错位即跳下一候选/回落，输出仍是连续子串。
+  const src = ["# 标题", "", "İstanbul 缓存 İstanbul 策略 İstanbul 退避 İstanbul 网关", ""].join("\n");
+  const pm = buildParagraphMap(
+    src,
+    buildLineStarts(src),
+    { startLine: 1, endLine: src.split("\n").length, tokenizer: tok },
+    parseStructure(src).paragraphs,
+  )!;
+  const clue = pm.paragraphs[0].clue;
+
+  it("clue 不是错位碎片，且是源段连续子串", () => {
+    expect(clue.startsWith("tanbul")).toBe(false);
+    assertVerbatim(clue, src);
+  });
+
+  it("回落取该段原文前缀（以 İstanbul 起头）而非词中断片", () => {
+    const base = clue.replace(/…（省 \d+ 字）$/u, "");
+    expect(base.startsWith("İstanbul")).toBe(true);
+    expect(src.includes(base)).toBe(true);
+  });
+});
