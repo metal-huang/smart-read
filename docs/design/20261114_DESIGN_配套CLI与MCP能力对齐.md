@@ -143,3 +143,7 @@ smart-read file.md "Section Name" > out.md
 3. 同步 README（英文主档与中文副档）的 CLI 用法一节、PRD 交付面口径、AGENTS §2.2 的 CLI 只读说明。
 4. 新建 IMPL，回填本 DESIGN 指针。
 5. 独立审查、收口、台账归档。
+
+## 十、2026-11-18 追加：对齐补两参 + 漂移守卫
+
+2026-11-18 追加：MCP 后续新增了 outline 的 `include_hints` 与 search 的 `rank` 两个入参，CLI 侧按「参数与 MCP 入参一致，能复用直接复用」的立项口径补齐对应旗标：`--include-hints`（布尔开关，对应 `include_hints`）与 `--rank <bm25|structure>`（取值旗标，严格枚举对应 `rank` 的 `z.enum`），并把两值原样透传给同一 handler。为防此类缺口再次出现，新增漂移守卫 `tests/integration/cli-mcp-parity.test.ts`：用 `tools/list` 取三工具参数面，断言每个入参都有 CLI 形态映射、且每个非位置旗标都能被 CLI 解析器接受——MCP 将来加参而 CLI 未加会直接变红。落地记录见 [IMPL §十三](../tech/impl/20261114_IMPL_配套CLI与MCP能力对齐.md)。

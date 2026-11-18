@@ -73,7 +73,7 @@ smart-read file.md "章节标题" > out.md   # 用 shell 重定向存文件
 | 位置参数标题，或 `--line` | `smart_read_section` |
 | `--search` | `smart_read_search` |
 
-参数名沿用 MCP 入参：`--depth`、`--content-offset`、`--start-from-line`（section）与 `--context`、`--limit`（search）。
+参数名沿用 MCP 入参：`--depth`、`--content-offset`、`--start-from-line`（section）；`--context`、`--limit`、`--rank bm25|structure`（search）；以及 `--include-hints`（outline，透传给同一 handler；但 hint 本身不打印到 stdout，CLI 只输出目录文本）。
 
 **输出是纯文本，不是 JSON。** CLI 剥掉 JSON 外壳，打印的就是 MCP payload 里那段文本——目录行保留 `{起-止 子节数 规模}` 尾注与 `[tags]`，section 输出是该节正文原文，search 输出是原样的命中清单。stdout 上不出现 `structure_level`、`doc_version`、`payload_bytes`、hint 或 notice；那些字段在 MCP 里的作用是让一份响应同时表达成败、并发校验与降级，而 CLI 用退出码与 stderr 表达同样的事。没有 `--json` 模式——需要结构化字段就用 MCP。
 

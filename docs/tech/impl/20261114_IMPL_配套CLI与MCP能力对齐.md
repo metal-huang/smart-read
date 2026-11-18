@@ -632,3 +632,15 @@ shell 重定向等价性由测试钉住：取 stdout 全部字节写入文件，
   - `8907dd3` 清理残留注释；把「shell 重定向等价」测试改为 fd 直传文件真跑；把「不产生文件」测试改为递归快照 + 哈希断言。
 - **复核**：Kimi 跨模型复核放行，无 P0/P1；提 3 条 P2，已全部修复（细节见 §十、§十一 两轮记录）。
 - **结论**：CLI 与 MCP server 均不落盘（本地遥测例外不变，见 §7.8）。
+
+## 十三、2026-11-18 对齐补两参 + 漂移守卫
+
+- **起因**：MCP 侧后续新增了 `smart_read_outline` 的 `include_hints`（20261117 教学样例开关）与 `smart_read_search` 的 `rank`（20261118 检索增强）两个入参，CLI 没跟上——CLI 缺 `--include-hints` 与 `--rank`，违反「参数与 MCP 入参一致」的对齐口径。
+- **落地**（只补 CLI 参数解析 + 透传 + 守卫测试，MCP 侧、工具集、参数、响应、业务逻辑一字未改）：
+  - `src/cli/args.ts`：`FlagKey` / `FLAG_TO_KEY` / `KEY_TO_FLAG` / `USAGE` 增 `--include-hints`（布尔，进 `BOOLEAN_FLAGS`）与 `--rank`（取值，进 `STRING_FLAGS`、`ALLOWED_FLAGS.search`）；`CliOptions` 的 outline 分支加 `includeHints?`、search 分支加 `rank?: "bm25" | "structure"`；`readRank` 按 MCP 的 `z.enum(["bm25","structure"])` 严格校验，非法值按用法错误退出 2 并印用户打的 `--rank`。
+  - `src/cli/main.ts`：`runOutline` 把 `includeHints` 透传为 `include_hints`，`runSearch` 把 `rank` 透传为 `rank`。
+  - `tests/integration/cli-mcp-parity.test.ts`（新）：漂移守卫。走 `InMemoryTransport` + `tools/list` 取三工具 `properties`，声明 MCP 入参→CLI 形态映射（`path`/`heading` 位置参数、`query`→`--search`、`section_line`→`--line`，其余同名 `--kebab-case`）；断言 ①每个工具的每个 property 都有映射、且映射无多余键；②每个非位置旗标都能被 `parseArgs` 接受。
+  - `tests/unit/cliArgs.test.ts`：补 `--include-hints` 布尔开关与 `--rank` 取值旗标的解析/拒绝面（非法值、缺值、重复、跨动作）。
+  - `tests/integration/cli-actions.test.ts`：补两参端到端——`--include-hints` 与 MCP `include_hints=true` 的 outline 文本逐字节一致且不改变 stdout 目录；`--rank structure` 与 MCP `rank=structure` 逐字节一致，并用「深节在前、浅节在后」的正则用例证明 structure 顺序（按节深度）与 bm25 顺序（按行号）确实不同。
+- **漂移守卫实测**（2026-11-18）：把 `--rank` 从 `FLAG_TO_KEY` 临时删掉后跑 `cli-mcp-parity.test.ts`，②号断言变红并报 `入参 "rank"→"--rank" 的 CLI 未认该旗标（parseArgs 拒绝）：unknown option: --rank`；恢复后全绿。证明守卫能拦住「MCP 有参而 CLI 没实现」的漂移。
+- **检查**：`npx vitest run`（cli 相关 + `cli-mcp-parity`）全绿；`npm run check`、`npm run check:full` 全绿。

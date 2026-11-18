@@ -73,7 +73,7 @@ smart-read file.md "Section Name" > out.md   # save to a file via shell redirect
 | a heading, or `--line` | `smart_read_section` |
 | `--search` | `smart_read_search` |
 
-Parameter names follow the MCP inputs: `--depth`, `--content-offset`, `--start-from-line` (section) and `--context`, `--limit` (search).
+Parameter names follow the MCP inputs: `--depth`, `--content-offset`, `--start-from-line` (section); `--context`, `--limit`, `--rank bm25|structure` (search); and `--include-hints` (outline; forwarded to the same handler, though hints themselves are not printed to stdout — the CLI prints only the outline text).
 
 **Output is plain text, not JSON.** The CLI strips the JSON envelope and prints the same text the MCP payload carries — outline rows keep their `{start-end children size}` trailer and `[tags]`, section output is the section body verbatim, and search output is the hit list as-is. No `structure_level`, `doc_version`, `payload_bytes`, hints or notices appear on stdout; those exist so one MCP response can express success, concurrency and degradation at once, whereas the CLI expresses the same things through the exit code and stderr. There is no `--json` mode — use MCP when you need structured fields.
 

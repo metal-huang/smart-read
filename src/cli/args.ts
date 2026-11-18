@@ -11,6 +11,8 @@
  * `--outline-from-line` / `--doc-version` 与入参同名同义；`--case-sensitive` 是布尔开关，
  * 对应 MCP 的 `case_sensitive`（出现即为 true，缺省 false＝原行为）。
  * `--frontmatter-raw` 同样是布尔开关，对应 MCP 的 `frontmatter_raw`（出现即 true，缺省 false＝只给 fields）。
+ * `--include-hints` 是布尔开关，对应 MCP 的 `include_hints`（出现即 true，缺省 false＝不附教学样例）。
+ * `--rank <bm25|structure>` 是取值旗标，对应 MCP 的 `rank`（只认枚举两值，缺省 bm25）。
  *
  * 校验口径与 MCP 的 zod strict 一致（DESIGN §5.2：两边参数语义不漂移）：
  * - 未知旗标、重复旗标、不属于当前动作的旗标一律拒——静默忽略或取最后一个是最典型的手滑来源；
@@ -38,8 +40,8 @@ import { CONFIG } from "../config.js";
 export const USAGE = [
   "usage: smart-read <file.md> [heading] [--line N] [--search QUERY]",
   "                  [--depth N] [--content-offset N] [--start-from-line N]",
-  "                  [--context N] [--limit N] [--case-sensitive]",
-  "                  [--outline-from-line N --doc-version STAMP] [--frontmatter-raw]",
+  "                  [--context N] [--limit N] [--case-sensitive] [--rank bm25|structure]",
+  "                  [--outline-from-line N --doc-version STAMP] [--frontmatter-raw] [--include-hints]",
 ].join("\n");
 
 /** 三个动作，与 MCP 三工具一一对应 */
@@ -56,6 +58,7 @@ export type CliOptions =
       outlineFromLine?: number;
       docVersion?: string;
       frontmatterRaw?: boolean;
+      includeHints?: boolean;
     }
   | {
       action: "section";
@@ -73,6 +76,7 @@ export type CliOptions =
       limit?: number;
       context?: number;
       caseSensitive?: boolean;
+      rank?: "bm25" | "structure";
     };
 
 export type ParseResult = { ok: true; options: CliOptions } | { ok: false; message: string };
@@ -89,7 +93,9 @@ type FlagKey =
   | "caseSensitive"
   | "outlineFromLine"
   | "docVersion"
-  | "frontmatterRaw";
+  | "frontmatterRaw"
+  | "includeHints"
+  | "rank";
 
 /**
  * 用 Map 而不是对象字面量：对象字面量会沿原型链命中 `--__proto__`、`--constructor`、`--toString`
@@ -104,9 +110,11 @@ const FLAG_TO_KEY = new Map<string, FlagKey>([
   ["--context", "context"],
   ["--limit", "limit"],
   ["--case-sensitive", "caseSensitive"],
+  ["--rank", "rank"],
   ["--outline-from-line", "outlineFromLine"],
   ["--doc-version", "docVersion"],
   ["--frontmatter-raw", "frontmatterRaw"],
+  ["--include-hints", "includeHints"],
 ]);
 
 /** 反向表只服务报错文案：错误里必须印用户真打出来的那个旗标，不是内部键 */
@@ -119,19 +127,21 @@ const KEY_TO_FLAG: Record<FlagKey, string> = {
   context: "--context",
   limit: "--limit",
   caseSensitive: "--case-sensitive",
+  rank: "--rank",
   outlineFromLine: "--outline-from-line",
   docVersion: "--doc-version",
   frontmatterRaw: "--frontmatter-raw",
+  includeHints: "--include-hints",
 };
 
 /** 取值是字符串的旗标（其余都是数值旗标）——用于决定"下一个 token 以 - 开头"时的处置 */
-const STRING_FLAGS: ReadonlySet<FlagKey> = new Set<FlagKey>(["search", "docVersion"]);
+const STRING_FLAGS: ReadonlySet<FlagKey> = new Set<FlagKey>(["search", "docVersion", "rank"]);
 
 /**
  * 布尔开关（2026-11-16 `--case-sensitive`）：**出现即 true，不消费后面的 token**。
  * 支持 `--flag` 与 `--flag=true/false` 两种写法；裸 `--flag` 等价 true。
  */
-const BOOLEAN_FLAGS: ReadonlySet<FlagKey> = new Set<FlagKey>(["caseSensitive", "frontmatterRaw"]);
+const BOOLEAN_FLAGS: ReadonlySet<FlagKey> = new Set<FlagKey>(["caseSensitive", "frontmatterRaw", "includeHints"]);
 
 type RawFlags = Partial<Record<FlagKey, string>>;
 
@@ -325,9 +335,9 @@ function readNumbers(
 
 /** 每个动作认哪些旗标（三动作各一份白名单，跨动作的旗标按多余旗标拒） */
 const ALLOWED_FLAGS: Record<Action, readonly FlagKey[]> = {
-  outline: ["outlineFromLine", "docVersion", "frontmatterRaw"],
+  outline: ["outlineFromLine", "docVersion", "frontmatterRaw", "includeHints"],
   section: ["line", "depth", "contentOffset", "startFromLine"],
-  search: ["search", "context", "limit", "caseSensitive"],
+  search: ["search", "context", "limit", "caseSensitive", "rank"],
 };
 
 /** 第一个不属于本动作的旗标（报错用）；全属本动作时返回 undefined */
@@ -387,6 +397,7 @@ function buildOutline(path: string, values: Partial<Record<FlagKey, number>>, fl
   if (docVersion !== undefined) options.docVersion = docVersion;
   // recordBooleanFlag 已把值收敛为 "true"/"false"；缺省不写字段＝false（MCP 侧默认 false）
   if (flags.frontmatterRaw !== undefined) options.frontmatterRaw = flags.frontmatterRaw === "true";
+  if (flags.includeHints !== undefined) options.includeHints = flags.includeHints === "true";
   return { ok: true, options };
 }
 
@@ -412,17 +423,33 @@ function buildSection(
   return { ok: true, options };
 }
 
+/**
+ * `--rank` 的取值校验（2026-11-18 对齐 MCP 的 `z.enum(["bm25","structure"])` 严格枚举）：
+ * 只允许 `bm25` / `structure`，其余按用法错误拒。错误文案印用户真打出来的旗标。
+ *
+ * CLI 直调 handler 绕过 zod，不补这层就会让 MCP 会 -32602 拒绝的非法 rank 静默走进业务逻辑。
+ */
+function readRank(flags: RawFlags): ParseResult | undefined {
+  const raw = flags.rank;
+  if (raw === undefined || raw === "bm25" || raw === "structure") return undefined;
+  return { ok: false, message: `--rank must be one of bm25, structure; received ${JSON.stringify(raw)}` };
+}
+
 function buildSearch(path: string, flags: RawFlags, values: Partial<Record<FlagKey, number>>): ParseResult {
   const query = flags.search;
   if (query === undefined || query === "") return { ok: false, message: "--search requires a non-empty query" };
   if (codepoints(query) > CONFIG.searchQueryMaxChars) {
     return { ok: false, message: `--search must contain at most ${CONFIG.searchQueryMaxChars} Unicode codepoints` };
   }
+  const badRank = readRank(flags);
+  if (badRank !== undefined) return badRank;
   const options: CliOptions = { action: "search", path, query };
   if (values.limit !== undefined) options.limit = values.limit;
   if (values.context !== undefined) options.context = values.context;
   // recordBooleanFlag 已把值收敛为 "true"/"false"；缺省不写字段＝false（MCP 侧默认 false）
   if (flags.caseSensitive !== undefined) options.caseSensitive = flags.caseSensitive === "true";
+  // readRank 已把值收敛为 "bm25" / "structure"；缺省不写字段＝默认 bm25（MCP 侧默认 bm25）
+  if (flags.rank === "bm25" || flags.rank === "structure") options.rank = flags.rank;
   return { ok: true, options };
 }
 

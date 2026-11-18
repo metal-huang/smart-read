@@ -124,6 +124,7 @@ async function runOutline(
     outlineFromLine?: number;
     docVersion?: string;
     frontmatterRaw?: boolean;
+    includeHints?: boolean;
   },
   rt: Runtime,
 ): Promise<CliRun> {
@@ -134,6 +135,8 @@ async function runOutline(
       ...(options.docVersion === undefined ? {} : { doc_version: options.docVersion }),
       // DESIGN 20261116：--frontmatter-raw 与 MCP 的 frontmatter_raw 同义（出现即 true，缺省 false）
       ...(options.frontmatterRaw === undefined ? {} : { frontmatter_raw: options.frontmatterRaw }),
+      // DESIGN 20261118：--include-hints 与 MCP 的 include_hints 同义（出现即 true，缺省 false）
+      ...(options.includeHints === undefined ? {} : { include_hints: options.includeHints }),
     },
     rt,
   );
@@ -218,6 +221,7 @@ async function runSearch(
     limit?: number;
     context?: number;
     caseSensitive?: boolean;
+    rank?: "bm25" | "structure";
   },
   rt: Runtime,
 ): Promise<CliRun> {
@@ -228,6 +232,8 @@ async function runSearch(
       ...(options.limit === undefined ? {} : { limit: options.limit }),
       ...(options.context === undefined ? {} : { context: options.context }),
       ...(options.caseSensitive === undefined ? {} : { case_sensitive: options.caseSensitive }),
+      // DESIGN 20261118：--rank 与 MCP 的 rank 同义（缺省 bm25，行为不变）
+      ...(options.rank === undefined ? {} : { rank: options.rank }),
     },
     rt,
   );

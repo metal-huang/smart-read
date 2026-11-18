@@ -425,3 +425,88 @@ describe("--frontmatter-raw 布尔开关", () => {
     );
   });
 });
+
+/** 布尔开关 --include-hints（2026-11-18，对齐 MCP 的 outline include_hints） */
+describe("--include-hints 布尔开关", () => {
+  it("裸 --include-hints ⇒ outline 且 includeHints=true", () => {
+    expect(ok(["a.md", "--include-hints"])).toEqual({
+      action: "outline",
+      path: "a.md",
+      includeHints: true,
+    });
+  });
+
+  it("--include-hints=false 显式关闭 ⇒ includeHints=false", () => {
+    expect(ok(["a.md", "--include-hints=false"])).toMatchObject({ includeHints: false });
+  });
+
+  it("布尔开关不消费下一个 token：与 --frontmatter-raw 各自生效", () => {
+    expect(ok(["a.md", "--include-hints", "--frontmatter-raw"])).toMatchObject({
+      includeHints: true,
+      frontmatterRaw: true,
+    });
+  });
+
+  it("取值非 true/false ⇒ 拒绝并点名 boolean", () => {
+    expect(rejected(["a.md", "--include-hints=maybe"])).toContain("boolean flag");
+  });
+
+  it("重复旗标 ⇒ 拒绝", () => {
+    expect(rejected(["a.md", "--include-hints", "--include-hints"])).toContain("duplicate option: --include-hints");
+  });
+
+  it("不属于 section / search 动作 ⇒ 拒绝", () => {
+    expect(rejected(["a.md", "--line", "3", "--include-hints"])).toContain(
+      "--include-hints does not apply to the section action",
+    );
+    expect(rejected(["a.md", "--search", "q", "--include-hints"])).toContain(
+      "--include-hints does not apply to the search action",
+    );
+  });
+});
+
+/** 取值旗标 --rank（2026-11-18，对齐 MCP 的 search rank 严格枚举） */
+describe("--rank 取值旗标", () => {
+  it("--rank bm25 / --rank structure 均合法，落到 search.rank", () => {
+    expect(ok(["a.md", "--search", "q", "--rank", "bm25"])).toEqual({
+      action: "search",
+      path: "a.md",
+      query: "q",
+      rank: "bm25",
+    });
+    expect(ok(["a.md", "--search", "q", "--rank", "structure"])).toMatchObject({ rank: "structure" });
+  });
+
+  it("缺省不写 rank 字段（MCP 默认 bm25）", () => {
+    expect(ok(["a.md", "--search", "q"])).not.toHaveProperty("rank");
+  });
+
+  it("非法取值 ⇒ 用法错误，错误文案印出 --rank 与允许值", () => {
+    const message = rejected(["a.md", "--search", "q", "--rank", "tfidf"]);
+    expect(message).toContain("--rank must be one of bm25, structure");
+    expect(message).toContain("tfidf");
+  });
+
+  it("--rank 缺值 ⇒ 用法错误（下一个 token 是旗标时点名缺值）", () => {
+    expect(rejected(["a.md", "--search", "q", "--rank"])).toContain("--rank requires a value");
+    expect(rejected(["a.md", "--search", "q", "--rank", "--limit"])).toContain("--rank requires a value");
+  });
+
+  it("--rank=value 形态同样支持，非法值同样拒", () => {
+    expect(ok(["a.md", "--search", "q", "--rank=structure"])).toMatchObject({ rank: "structure" });
+    expect(rejected(["a.md", "--search", "q", "--rank=bogus"])).toContain("--rank must be one of bm25, structure");
+  });
+
+  it("重复旗标 ⇒ 拒绝", () => {
+    expect(rejected(["a.md", "--search", "q", "--rank", "bm25", "--rank", "structure"])).toContain(
+      "duplicate option: --rank",
+    );
+  });
+
+  it("不属于 outline / section 动作 ⇒ 拒绝", () => {
+    expect(rejected(["a.md", "--rank", "bm25"])).toContain("--rank does not apply to the outline action");
+    expect(rejected(["a.md", "--line", "3", "--rank", "bm25"])).toContain(
+      "--rank does not apply to the section action",
+    );
+  });
+});

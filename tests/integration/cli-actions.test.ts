@@ -615,3 +615,106 @@ describe("--frontmatter-raw 与 MCP 对照一致（2026-11-16）", () => {
     expect(r.stderr).toContain("does not apply to the section action");
   });
 });
+
+/**
+ * `--include-hints` 与 MCP include_hints 对齐（2026-11-18 对齐补两参）。
+ *
+ * CLI 只打印 `payload.structure.outline`，教学样例进的是 `next_actions_hint`——不在 stdout 上。
+ * 所以"透传成功"的可观测契约是：加该旗标 CLI 正常跑通（退出码 0），且目录文本与 MCP
+ * `handleOutline({include_hints:true})` 的 `structure.outline` 逐字相同、也与缺省一致。
+ * 旗标是否真透传到 handler 由 parseArgs 单测（cliArgs 的 includeHints）与 main.ts 的展开负责。
+ */
+describe("--include-hints 与 MCP 对照一致（2026-11-18）", () => {
+  it("--include-hints 被 outline 接受，退出码 0，stdout 与 MCP include_hints=true 的目录文本逐字节一致", async () => {
+    const r = await runCliProcess([STRUCTURED, "--include-hints"]);
+    expect(r.code).toBe(0);
+    const envelope = await handleOutline({ path: STRUCTURED, include_hints: true }, mcpRuntime());
+    expectPayloadPlusOneNewline(r.stdout, payloadText(envelope, "structure", "outline"));
+  });
+
+  it("该旗标不改变 stdout 目录文本（教学样例只进 next_actions_hint，不进目录）", async () => {
+    const withHints = await runCliProcess([STRUCTURED, "--include-hints"]);
+    const plain = await runCliProcess([STRUCTURED]);
+    expect(withHints.code).toBe(0);
+    expect(withHints.stdout).toBe(plain.stdout);
+  });
+
+  it("--include-hints=false 显式关闭等价缺省", async () => {
+    const off = await runCliProcess([STRUCTURED, "--include-hints=false"]);
+    const plain = await runCliProcess([STRUCTURED]);
+    expect(off.code).toBe(0);
+    expect(off.stdout).toBe(plain.stdout);
+  });
+
+  it("不属于 search 动作 ⇒ 用法错误退出码 2", async () => {
+    const r = await runCliProcess([STRUCTURED, "--search", "q", "--include-hints"]);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain("does not apply to the search action");
+  });
+});
+
+/**
+ * `--rank` 与 MCP rank 对齐（2026-11-18 对齐补两参）。
+ *
+ * 用正则查询构造可区分的顺序：正则模式下 bm25 按行号（文档序），structure 按节深度浅→深再行号。
+ * 文档里深节在前、浅节在后，故两种 rank 的命中顺序相反——证明 `--rank structure` 真被业务采纳，
+ * 而不只是"被解析了个值"。同时每条都与 MCP 的 `handleSearch({rank})` 输出做全等断言。
+ */
+describe("--rank 与 MCP 对照一致（2026-11-18）", () => {
+  const RANK_DOC = join(TMP, "rank-order.md");
+  // 1 # Root / 2 空 / 3 ## Deep / 4 needle in deep / 5 # Late / 6 needle in late
+  // /needle/ 命中第 4 行（Deep，depth2）与第 6 行（Late，depth1）。
+  const ensureRankDoc = () =>
+    writeFileSync(RANK_DOC, ["# Root", "", "## Deep", "needle in deep", "# Late", "needle in late"].join("\n"), "utf8");
+  /** 从 stdout 抽命中行号（锚点行以 # 开头，不会被这条正则命中） */
+  const hitLines = (stdout: string): number[] =>
+    [...stdout.matchAll(/^(\d+) (?:exact|partial|fuzzy|regex): /gm)].map((m) => Number(m[1]));
+
+  it("默认（bm25）与 MCP rank=bm25 逐字节一致，按文档序（4 在 6 前）", async () => {
+    ensureRankDoc();
+    const r = await runCliProcess([RANK_DOC, "--search", "/needle/"]);
+    expect(r.code).toBe(0);
+    const envelope = await handleSearch({ path: RANK_DOC, query: "/needle/", rank: "bm25" }, mcpRuntime());
+    expectPayloadPlusOneNewline(r.stdout, payloadText(envelope, "results"));
+    expect(hitLines(r.stdout)).toEqual([4, 6]);
+  });
+
+  it("--rank structure 与 MCP rank=structure 逐字节一致，按节深度（6 在 4 前）", async () => {
+    ensureRankDoc();
+    const r = await runCliProcess([RANK_DOC, "--search", "/needle/", "--rank", "structure"]);
+    expect(r.code).toBe(0);
+    const envelope = await handleSearch({ path: RANK_DOC, query: "/needle/", rank: "structure" }, mcpRuntime());
+    expectPayloadPlusOneNewline(r.stdout, payloadText(envelope, "results"));
+    expect(hitLines(r.stdout)).toEqual([6, 4]);
+  });
+
+  it("--rank=structure 显式等号形态同样生效，且顺序不同于 bm25", async () => {
+    ensureRankDoc();
+    const eq = await runCliProcess([RANK_DOC, "--search", "/needle/", "--rank=structure"]);
+    const bm = await runCliProcess([RANK_DOC, "--search", "/needle/"]);
+    expect(eq.code).toBe(0);
+    expect(hitLines(eq.stdout)).toEqual([6, 4]);
+    expect(eq.stdout).not.toBe(bm.stdout);
+  });
+
+  it("非法 --rank 值 ⇒ 用法错误退出码 2，错误印出 --rank 与允许值", async () => {
+    ensureRankDoc();
+    const r = await runCliProcess([RANK_DOC, "--search", "/needle/", "--rank", "tfidf"]);
+    expect(r.code).toBe(2);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toContain("--rank must be one of bm25, structure");
+  });
+
+  it("--rank 缺值 ⇒ 用法错误退出码 2", async () => {
+    ensureRankDoc();
+    const r = await runCliProcess([RANK_DOC, "--search", "/needle/", "--rank"]);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain("--rank requires a value");
+  });
+
+  it("--rank 不属于 outline 动作 ⇒ 用法错误退出码 2", async () => {
+    const r = await runCliProcess([STRUCTURED, "--rank", "bm25"]);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain("does not apply to the outline action");
+  });
+});
