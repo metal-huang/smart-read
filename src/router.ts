@@ -50,6 +50,7 @@ import {
 import { scoreStructure } from "./pipeline/structureScorer.js";
 import { readPreamble, readSection, type ContentBudget, type ReadSectionPayload } from "./pipeline/sectionReader.js";
 import { buildSearchIndex, runSearch } from "./search/searchIndex.js";
+import { parseQuerySyntax } from "./search/querySyntax.js";
 import { fuzzyExpandable } from "./search/bm25.js";
 import { formatHits, type FormattedHits } from "./search/hitFormat.js";
 import { buildAllTags } from "./search/outlineTags.js";
@@ -236,6 +237,8 @@ function buildParsedDoc(
   // 批 B：search 索引与大纲 tags 同源同建（裁定 4"一次建好两边用"），随解析产物进缓存。
   // tags 候选源是按词切的 wordTf（DESIGN 20261009 裁定 T1），建索引时多跑一遍词切
   const search = buildSearchIndex(indexed.roots, source, lineStarts, tagTokenizer);
+  // DESIGN 20261118：frontmatterRange 透传给 search 索引，供语法模式的 tag 行判定与结构奖励
+  search.frontmatterRange = parse.frontmatterRange;
   const tags = buildAllTags(search, { maxTags: CONFIG.searchTagsMax, maxChars: CONFIG.searchTagChars }, tagTokenizer);
   const doc: ParsedDoc = {
     docVersion,
@@ -1471,15 +1474,25 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
   return candidate.envelope;
 }
 
+// eslint-disable-next-line complexity -- 句柄本身是校验+装载+分派的长编排，查询语法校验只多加一个早退分支
 export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAnchor = cwdAnchor): Promise<Envelope> {
+  // DESIGN 20261118：先解析查询语法（纯字符串、无需文档）。MCP 侧 server 的 zod refine 已把非法语法
+  // 转成 -32602；这里再判一次是给 CLI 直接调用 handleSearch 的兜底——非法语法回 in-band 失败，不崩。
+  const parsedSyntax = parseQuerySyntax(args.query);
+  if (!parsedSyntax.ok) {
+    return businessFailure("smart_read_search", parsedSyntax.error, [], rt.metricsSink);
+  }
+  const regexMode = parsedSyntax.spec.mode === "regex";
+  const rank = args.rank ?? "bm25";
   const opened = await openTarget(args, rt, anchor, "smart_read_search");
   if (!opened.ok) return opened.envelope;
   const loaded = await loadDocByPath(rt, opened.absPath, "smart_read_search");
   if (!loaded.ok) return loaded.envelope;
   const { docVersion, parsed: p, cacheHit, parseMs } = loaded;
 
-  // terms 取本层实际命中的词集（主层=切词，兜底层=扩展词）：命中行长行窗口聚焦的定位词源
-  const { hits, terms } = runSearch(p.search, args.query, args.case_sensitive === true);
+  // terms 取本层实际命中的词集（主层=切词，兜底层=扩展词）：命中行长行窗口聚焦的定位词源。
+  // 语法模式 / 正则模式由 runSearch 内部按解析结果分派（默认无语法时逐字节等同现状）。
+  const { hits, terms } = runSearch(p.search, args.query, args.case_sensitive === true, rank);
   // 裁定 1：固定上限不翻页——limit 只能把闸往下调，超出按 searchMaxHits 计
   const maxHits = Math.min(args.limit ?? CONFIG.searchMaxHits, CONFIG.searchMaxHits);
   // context 同款钳制（2026-09-26 审查返修）：无上限时巨型 context 会把交付单元撑过 40 KB 整响应闸
@@ -1532,9 +1545,14 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
     // 非 UTF-8 解码公告（DESIGN 20261116 §七）：UTF-8 无此条
     if (p.encodingNotice) notices.push(p.encodingNotice);
     const delivered = hits.slice(0, formatted.shownHits);
-    if (delivered.some((hit) => hit.method !== "exact")) {
+    if (delivered.some((hit) => hit.method === "partial" || hit.method === "fuzzy")) {
       notices.push(
         "Search method: exact means the line contains every query term and supports exact existence checks; partial means only some terms matched; fuzzy means an English spelling variant matched (CJK terms do not receive fuzzy expansion)",
+      );
+    }
+    if (regexMode && !empty) {
+      notices.push(
+        "Regex mode: each hit line matched the pattern (method shows `regex`); the pattern is tested against each line separately and never spans lines",
       );
     }
     if (formatted.text.includes("…")) {
@@ -1556,15 +1574,18 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
       // 措辞不许说谎（裁定 24 同款）：零词查询根本没进检索层；2026-09-27 裁定②起 CJK 词
       // 不进 fuzzy——查询里一个可扩展的词都没有时，不能声称"拼写变体兜底已试过"。
       // 2026-11-16 case_sensitive=true 时 fuzzy 兜底层被整体关闭，同样不能声称试过拼写变体。
+      // 2026-11-18 正则模式零命中：不是词集/拼写问题，直接报"没有行匹配该 pattern"。
       const qTokens = tokenize(args.query);
       notices.push(
-        qTokens.length === 0
-          ? "The query contains no searchable terms (only punctuation or whitespace): try keywords instead"
-          : args.case_sensitive === true
-            ? "No hits: the query is case-sensitive and the English spelling-variant fallback is disabled in this mode; try broader or shorter keywords with matching case, or browse sections through the outline"
-            : qTokens.some((t) => fuzzyExpandable(t))
-              ? "No hits: try broader or shorter keywords (English spelling variants were already tried), or browse sections through the outline"
-              : "No hits: try broader or shorter keywords, or browse sections through the outline",
+        regexMode
+          ? "No hits: the regular expression matched no line in this document; check the pattern and flags, or browse sections through the outline"
+          : qTokens.length === 0
+            ? "The query contains no searchable terms (only punctuation or whitespace): try keywords instead"
+            : args.case_sensitive === true
+              ? "No hits: the query is case-sensitive and the English spelling-variant fallback is disabled in this mode; try broader or shorter keywords with matching case, or browse sections through the outline"
+              : qTokens.some((t) => fuzzyExpandable(t))
+                ? "No hits: try broader or shorter keywords (English spelling variants were already tried), or browse sections through the outline"
+                : "No hits: try broader or shorter keywords, or browse sections through the outline",
       );
     } else if (formatted.truncated) {
       // 2026-10-09 盲测战利品（台账「search 的 refine 建议 notice 触发条件不透明」）：原英文

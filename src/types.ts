@@ -76,6 +76,12 @@ export interface SectionArgs {
   path: string;
 }
 
+/**
+ * search 排序模式（DESIGN 20261118 检索增强 §四）：`bm25` 是默认（与今天逐字节一致），
+ * `structure` 是 opt-in——term 模式 BM25 + 结构奖励，正则模式按节深度浅→深排序。
+ */
+export type SearchRank = "bm25" | "structure";
+
 /** smart_read_search 入参（PRD §3.1.3，M4 交付） */
 export interface SearchArgs {
   query: string;
@@ -91,6 +97,11 @@ export interface SearchArgs {
    * 不改索引结构、不增内存，也不改 context/limit/聚焦/40 KB 预算与 total_hits/shown_hits 口径。
    */
   case_sensitive?: boolean;
+  /**
+   * 排序模式（2026-11-18 检索增强 §四，可选，默认 "bm25"）：`bm25` 与今天排序逐字节一致；
+   * `structure` 为 opt-in——term 模式加结构奖励，正则模式按节深度排序。非法值走 zod → -32602。
+   */
+  rank?: SearchRank;
 }
 
 /** 公共响应包装（PRD §3.2；2026-10-02 裁定 31 起无 session_id——全面无状态，版本一致性走 doc_version 戳） */

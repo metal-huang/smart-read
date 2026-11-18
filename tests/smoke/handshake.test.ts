@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- 检索增强给 search 增加 rank 参数后，本文件的逐键参数契约涨到 501 行（仅超门槛 1 行），内容全是参数/描述断言 */
 /**
  * S1–S8 冒烟矩阵（[M1 设计 §5.3](../../docs/design/20260914_DESIGN_M1骨架.md) +
  * [M2.5 设计 §9](../../docs/design/20260921_DESIGN_token经济与结构保真修订.md) 反转口径）：
@@ -132,6 +133,7 @@ const PARAMETER_CONTRACTS: Record<string, Record<string, readonly RegExp[]>> = {
       /CJK has no case/i,
       /does not change context, limit, hit-line focusing/i,
     ],
+    rank: [/optional ranking mode/i, /default/i, /bm25/i, /structure/i, /any other value is rejected/i],
   },
 };
 
@@ -175,7 +177,7 @@ function expectDescriptionBudgets(tools: Tool[]): void {
       parameterCount++;
     }
   }
-  expect(parameterCount).toBe(17);
+  expect(parameterCount).toBe(18);
 }
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
@@ -276,7 +278,8 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     // 裁定 28：search 的 path 同样必填（搜索范围就是 path 指定的这一份文档）
     expect(requiredOf("smart_read_search")).toEqual(["query", "path"]);
     // 批 B 裁定 1/2：limit 控制条数闸（默认/上限 100），context 给 grep 式前后文（默认 0）
-    expect(propsOf("smart_read_search")).toEqual(["query", "path", "limit", "context", "case_sensitive"]);
+    // 2026-11-18 检索增强：新增 rank（bm25|structure）排序模式
+    expect(propsOf("smart_read_search")).toEqual(["query", "path", "limit", "context", "case_sensitive", "rank"]);
   });
 
   it("每个工具都有非空英文 description，且实质承载 WHEN、竞争指令与下钻契约", async () => {
@@ -296,7 +299,7 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     }
   });
 
-  it("17 处参数 description 非空、无 CJK，并实质承载 A.4 填参契约", async () => {
+  it("18 处参数 description 非空、无 CJK，并实质承载 A.4 填参契约", async () => {
     const { client } = await setup();
     const { tools } = await client.listTools();
     const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool])) as Record<string, Tool>;
@@ -318,7 +321,7 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
         checked++;
       }
     }
-    expect(checked).toBe(17);
+    expect(checked).toBe(18);
   });
 
   it("model-visible 的 children 与折叠预算值随 CONFIG 同步", async () => {

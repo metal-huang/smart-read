@@ -11,6 +11,7 @@ import { ErrorCode, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/typ
 import { z } from "zod";
 import { handleOutline, handleSearch, handleSection } from "./router.js";
 import { CONFIG } from "./config.js";
+import { parseQuerySyntax } from "./search/querySyntax.js";
 import { RootsAnchor } from "./roots.js";
 import { Runtime } from "./runtime.js";
 import { UNVERIFIED_DOC_VERSION, type OutlineArgs, type SearchArgs, type SectionArgs, type ToolName } from "./types.js";
@@ -161,12 +162,12 @@ const TOOLS: Array<{
   {
     name: "smart_read_search",
     description:
-      "To locate content within a single Markdown document without reading it whole, use this BEFORE reading sections or the full file. Only skip this if the task requires verbatim full-text reading (full translation, proofreading, audit) — read the file directly. Keyword or natural-language query; returns hits as `line method: text` ranked by relevance, with each hit's enclosing section marked by an anchor (`## title {start-end}`). Overlong hit lines render as focused fragments (one per matched term, ellipsis-gapped, never mid-word cuts). A hit line is itself a valid anchor: pass it as section_line to smart_read_section (same path + this response's doc_version, verbatim; mismatch = that call fails — re-fetch the outline). Hits before the first heading return the preamble area verbatim when drilled into. Use context=N for ±N lines around each hit (max 50); need more, switch to section. Case-insensitive, fully offline, single-document scope (cross-document search not in v1). path anchors the document (re-anchors on every call). Responses carry doc_version for concurrency checks and structure_level (full/paragraphs/none — an informational grade, not a failure). Parameter details are in the schema; situational guidance arrives in response notices and hints. Full contract, including the error envelope and no fuzzy extension for CJK terms: project README §3.",
+      "To locate content within a single Markdown document without reading it whole, use this BEFORE reading sections or the full file. Only skip this if the task requires verbatim full-text reading (full translation, proofreading, audit) — read the file directly. Keyword or natural-language query; also accepts a light query syntax: -term excludes, +term requires, title:/body:/tag: limits a term to a region, /pattern/flags switches to regex (see query). Returns hits as `line method: text` ranked by relevance, with each hit's section marked by an anchor (`## title {start-end}`). Overlong hit lines render as focused fragments (one per matched term, ellipsis-gapped, never mid-word cuts). A hit line is itself a valid anchor: pass it as section_line to smart_read_section (same path + this response's doc_version, verbatim; mismatch = that call fails — re-fetch the outline). Hits before the first heading return the preamble area verbatim when drilled into. Use context=N for ±N lines around each hit (max 50); need more, switch to section. Case-insensitive, fully offline, single-document scope (cross-document search not in v1). path anchors the document (re-anchors on every call). Responses carry doc_version for concurrency checks and structure_level (full/paragraphs/none — an informational grade, not a failure). Parameter details are in the schema; guidance arrives in notices and hints. Full contract, including the error envelope and no fuzzy extension for CJK terms: project README §3.",
     properties: {
       query: {
         type: "string",
         maxLength: CONFIG.searchQueryMaxChars,
-        description: `Keyword or natural-language query, from 1 to ${CONFIG.searchQueryMaxChars} Unicode codepoints. Matching is case-insensitive by default; set case_sensitive true to require exact case. An empty result is not an error.`,
+        description: `Keyword or natural-language query, from 1 to ${CONFIG.searchQueryMaxChars} Unicode codepoints. Matching is case-insensitive by default; set case_sensitive true to require exact case. Query syntax: prefix a term with - to exclude it or + to require it (a query of all + terms returns only lines containing every term); prefix with title:, body: or tag: to match only that region's lines; combine them as -title:term. Escape a literal - + : with a backslash, or wrap a token in double quotes to disable all sigils; a quoted phrase is still split into separate terms, not phrase-matched. http://x is a plain term, not a field. A whole query shaped like /pattern/flags (flags i m s u; g y ignored) switches to regular-expression mode, matched per line. Queries without these symbols behave exactly as before. An empty result is not an error.`,
       },
       path: {
         type: "string",
@@ -189,6 +190,12 @@ const TOOLS: Array<{
         description:
           "Optional boolean, default false. When false or omitted, matching is case-insensitive exactly as before. When true, query terms and hit lines are matched with exact case: a term counts only if the line contains it with the same case. Multi-term exact/partial still applies (all terms present = exact, some = partial). The English spelling-variant fuzzy fallback is disabled in this mode, so zero hits return an empty list, not spelling variants. CJK has no case, so results are identical in both modes. Does not change context, limit, hit-line focusing, the 40 KB budget, or total_hits/shown_hits.",
       },
+      rank: {
+        type: "string",
+        enum: ["bm25", "structure"],
+        description:
+          'Optional ranking mode, "bm25" (default) or "structure". "bm25" keeps today\'s relevance order exactly. "structure" adds a structural bonus in term mode (hits on title lines, shallower headings and tag lines rank higher) and orders regex-mode hits by section depth then line. Any other value is rejected.',
+      },
     },
     required: ["query", "path"],
     argsSchema: z
@@ -210,12 +217,19 @@ const TOOLS: Array<{
             {
               message: `query must contain at most ${CONFIG.searchQueryMaxChars} Unicode codepoints`,
             },
-          ),
+          )
+          // DESIGN 20261118：查询语法/正则护栏在协议层就转 -32602 教学（未读到文档前即拒）
+          .superRefine((s, ctx) => {
+            const parsed = parseQuerySyntax(s);
+            if (!parsed.ok) ctx.addIssue({ code: z.ZodIssueCode.custom, message: parsed.error });
+          }),
         path: z.string().min(1, "path must not be empty"),
         limit: z.number().int().min(1, "limit must be at least 1").optional(),
         context: z.number().int().min(0, "context must not be negative").optional(),
         // 严格布尔（2026-11-16）：非布尔（如 "true" 字符串、1）走 zod strict → -32602。
         case_sensitive: z.boolean().optional(),
+        // 严格枚举（2026-11-18）：非法 rank 值走 zod strict → -32602。
+        rank: z.enum(["bm25", "structure"]).optional(),
       })
       .strict(),
     handle: (args, rt, anchor) => handleSearch(args as SearchArgs, rt, anchor),

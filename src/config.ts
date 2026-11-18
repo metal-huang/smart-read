@@ -163,6 +163,16 @@ export const CONFIG = {
    * 1000 码位对"关键词或问题"已极宽限。
    */
   searchQueryMaxChars: 1_000,
+  /**
+   * search `rank="structure"` 的结构奖励常量（DESIGN 20261118 检索增强 §四）。
+   * term 模式的最终排序分 = 节级 BM25 + 结构奖励：title 行命中加 `searchRankTitleBonus/节深度`（越浅越高），
+   * tag（frontmatter）行命中加 `searchRankTagBonus`，body 行不加。默认 `rank="bm25"` 完全不加，行为不变。
+   * 取值用真实语料标定（base/structured-chapters 等），标定依据与加权前后排序对比见
+   * docs/tech/impl/20261118_IMPL_检索增强.md。
+   */
+  searchRankTitleBonus: 1.0,
+  /** tag（frontmatter）行命中的小额结构奖励；远小于 title，避免 frontmatter 抢排名 */
+  searchRankTagBonus: 0.2,
   /** 大纲 tags（批 B 裁定 4）：每节最多这么多个候选词 */
   searchTagsMax: 5,
   /** 大纲 tags（批 B 裁定 4）：单个词的码位上限，超出直接截断 */
