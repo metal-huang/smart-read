@@ -114,29 +114,75 @@ describe("正则模式端到端与护栏", () => {
     expect(e.notices?.some((n) => n.includes("Regex mode"))).toBe(true);
   });
 
-  it("四道护栏 → -32602：长度 / 嵌套量词 / 编译错误", async () => {
+  it("深审绕过清单 → -32602：((a+))+$ 与 (a|aa)+$ 等（编译前拦截）", async () => {
+    const { client } = await setup();
+    const dangerous = [
+      "((a+))+$",
+      "(((a+)))+",
+      "((a+))+",
+      "(a|aa)+$",
+      "(a|b|ab)+c",
+      "(a|a)+",
+      "(a|ab)+c",
+      "(.*){2,}",
+      "(.+)+",
+      "(?:a+)+",
+      "(a+?)+",
+      "(a{1,3})+",
+      "(\\w+\\s?)*$",
+      "//",
+      "//i",
+    ];
+    for (const p of dangerous) {
+      const q = p.startsWith("/") ? p : `/${p}/`;
+      // eslint-disable-next-line no-await-in-loop -- 逐条串行发协议请求验证护栏，无需并发
+      const e = await protocolError(client, { query: q, path: DOC });
+      expect(e.code, `期望 ${JSON.stringify(q)} 被拒`).toBe(-32602);
+      expect(e.message).toMatch(/catastrophic backtracking|must not be empty/);
+    }
+  });
+
+  it("长度 / 编译错误护栏", async () => {
     const { client } = await setup();
     const tooLong = await protocolError(client, { query: `/${"a".repeat(201)}/`, path: DOC });
     expect(tooLong.code).toBe(-32602);
     expect(tooLong.message).toMatch(/code points; the limit is 200/);
-
-    const nested = await protocolError(client, { query: "/(a+)+/", path: DOC });
-    expect(nested.code).toBe(-32602);
-    expect(nested.message).toMatch(/catastrophic backtracking/);
-
     const badSyntax = await protocolError(client, { query: "/a(/i", path: DOC });
     expect(badSyntax.code).toBe(-32602);
     expect(badSyntax.message).toMatch(/failed to compile/);
   });
 
-  it("非法 term 语法（+ 后为空、只有排除词）→ -32602", async () => {
+  it("非法 term 语法（field: 后为空、只有排除词）→ -32602", async () => {
     const { client } = await setup();
-    const emptySigil = await protocolError(client, { query: "+", path: DOC });
-    expect(emptySigil.code).toBe(-32602);
-    expect(emptySigil.message).toMatch(/must be followed by a term/);
+    const emptyField = await protocolError(client, { query: "+title:", path: DOC });
+    expect(emptyField.code).toBe(-32602);
+    expect(emptyField.message).toMatch(/must be followed by a term/);
     const onlyNeg = await protocolError(client, { query: "-foo -bar", path: DOC });
     expect(onlyNeg.code).toBe(-32602);
     expect(onlyNeg.message).toMatch(/every term is excluded/);
+  });
+
+  it("P2-1：语法模式零命中不说“已试过拼写变体”", async () => {
+    const { client } = await setup();
+    const e = await search(client, { query: "title:绝不存在的词zzz", path: DOC });
+    expect(payload(e).total_hits).toBe(0);
+    const ns = e.notices ?? [];
+    expect(ns.some((n) => n.includes("spelling variants were already tried"))).toBe(false);
+    expect(ns.some((n) => n.includes("does not run the English spelling-variant fuzzy fallback"))).toBe(true);
+  });
+});
+
+describe("P2-2：独立 -/+ 当分隔词（保留旧两词搜索）", () => {
+  it("`retry - timeout` 等价 `retry timeout`（两词），不报 -32602", async () => {
+    const { client } = await setup();
+    const doc = `${TMP}dash.md`;
+    writeFileSync(doc, "# 重试\nretry logic\n\ntimeout config", "utf8");
+    const withDash = await search(client, { query: "retry - timeout", path: doc });
+    const plain = await search(client, { query: "retry timeout", path: doc });
+    expect(withDash.error).toBeUndefined();
+    expect(hitLines(withDash)).toEqual([2, 4]);
+    expect(hitLines(withDash)).toEqual(hitLines(plain));
+    rmSync(doc, { force: true });
   });
 });
 

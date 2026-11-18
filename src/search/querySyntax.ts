@@ -61,16 +61,26 @@ function skipEscapeOrClass(pattern: string, i: number): number {
   return j + 1;
 }
 
+/** 分组的累计状态：本层是否已见量词 / 本层是否含量词或交替（含子组传播） */
+interface GroupState {
+  hasQuant: boolean;
+  hasAlt: boolean;
+}
+
 /**
- * 嵌套量词静态扫描（DESIGN §三-3，防灾难性回溯）：外层量词作用在“内部含量词”的分组上即拒。
- * 逐字符走，进入分组时记下当前层是否已见量词；分组闭合后看紧跟的非空白字符是否为量词（* + {）。
- * 跳过转义字符与字符类 `[...]`，避免 `\+`、`[+*]` 误判；`(` 后紧跟的 `?` 是分组前缀不是量词。
- * 这是保守启发式：宁可漏掉极少数刁钻写法，也不误伤 `(?:abc)+` 这类常见安全模式。
+ * 高危结构静态扫描（DESIGN §三-3，2026-11-18 深审后强化）：
+ * - **嵌套量词**：外层量词作用在“内部含量词”的分组上即拒。含量词标记沿分组闭合**向父组传播**
+ *   （本组直接含量词，或任一子组含量词，都算本组含量词），因此 `((a+))+$`、`(((a+)))+`、`((a+))+` 都能拦。
+ * - **量化交替**：量词作用于一个含顶层 `|` 的组即拒（`(a|aa)+$`、`(a|b|ab)+c`、`(a|a)+`、`(a|ab)+c` 等；
+ *   保守策略，宁可误杀 `(a|b)+`）。`|` 标记同样向父组传播。
+ * 逐字符走，跳过转义字符与字符类 `[...]`（避免 `\+`、`[+*]` 误判）；`(` 后紧跟的 `?` 是分组前缀不是量词。
+ * **这是尽力而为的静态检查，不保证拦住所有灾难性回溯写法**（残余风险见 README/IMPL）。
  */
-// eslint-disable-next-line complexity -- 嵌套量词扫描是逐字符状态机，分支多但顺序清晰，拆分会反而看不出跳转关系
-function hasNestedQuantifier(pattern: string): boolean {
-  const stack: boolean[] = [];
-  let currentHasQuant = false;
+// eslint-disable-next-line complexity -- 高危结构扫描是逐字符状态机（分组栈 + 量词/交替传播），分支多但顺序清晰，拆分会反而看不出跳转关系
+function hasDangerousStructure(pattern: string): boolean {
+  const stack: GroupState[] = [];
+  let hasQuant: boolean = false;
+  let hasAlt: boolean = false;
   let i = 0;
   while (i < pattern.length) {
     const skipped = skipEscapeOrClass(pattern, i);
@@ -80,15 +90,23 @@ function hasNestedQuantifier(pattern: string): boolean {
     }
     const ch = pattern[i];
     if (ch === "(") {
-      stack.push(currentHasQuant);
-      currentHasQuant = false;
+      stack.push({ hasQuant, hasAlt });
+      hasQuant = false;
+      hasAlt = false;
       if (pattern[i + 1] === "?") i++; // 跳过 `(?:` / `(?=` / `(?<` 的分组前缀问号
     } else if (ch === ")") {
-      const innerHasQuant = currentHasQuant;
-      currentHasQuant = stack.pop() ?? false;
-      if (innerHasQuant && isQuantifierAt(pattern, i + 1)) return true;
+      const groupHasQuant: boolean = hasQuant;
+      const groupHasAlt: boolean = hasAlt;
+      const parent = stack.pop() ?? { hasQuant: false, hasAlt: false };
+      // 组闭合后紧跟量词，且组内含（直接或传播的）量词或交替 ⇒ 有灾难性回溯风险
+      if ((groupHasQuant || groupHasAlt) && isQuantifierAt(pattern, i + 1)) return true;
+      // 向父组传播：子组内的量词/交替也算父组“含量词/交替”
+      hasQuant = parent.hasQuant || groupHasQuant;
+      hasAlt = parent.hasAlt || groupHasAlt;
+    } else if (ch === "|") {
+      hasAlt = true;
     } else if (ch === "*" || ch === "+" || ch === "?" || ch === "{") {
-      currentHasQuant = true;
+      hasQuant = true;
     }
     i++;
   }
@@ -104,6 +122,7 @@ function isQuantifierAt(pattern: string, from: number): boolean {
 }
 
 /** 尝试按 `/pattern/flags` 解析；返回 null 表示“不像正则模式”，退回 term 模式 */
+// eslint-disable-next-line complexity -- 正则入口串接长度/空/高危/编译四道校验，顺序清晰，拆成小函数反而看不出拦截次序
 function tryRegex(trimmed: string): QuerySyntaxResult | null {
   if (!trimmed.startsWith("/")) return null;
   const last = trimmed.lastIndexOf("/");
@@ -113,6 +132,13 @@ function tryRegex(trimmed: string): QuerySyntaxResult | null {
   if (flags.length > 0 && !/^[a-z]+$/.test(flags)) return null;
   for (const f of flags) if (!ALLOWED_FLAGS.includes(f)) return null;
   const pattern = trimmed.slice(1, last);
+  if (pattern.length === 0) {
+    return {
+      ok: false,
+      error:
+        "Regular expression pattern must not be empty; use // only if you really mean to match every line, but empty patterns are rejected",
+    };
+  }
   const cpLength = Array.from(pattern).length;
   if (cpLength > REGEX_PATTERN_MAX_CODEPOINTS) {
     return {
@@ -120,11 +146,11 @@ function tryRegex(trimmed: string): QuerySyntaxResult | null {
       error: `Regular expression pattern is ${cpLength} code points; the limit is ${REGEX_PATTERN_MAX_CODEPOINTS}. Simplify the pattern and retry`,
     };
   }
-  if (hasNestedQuantifier(pattern)) {
+  if (hasDangerousStructure(pattern)) {
     return {
       ok: false,
       error:
-        "Regular expression looks prone to catastrophic backtracking (nested quantifier such as (a+)+, (a*)* or (a+)*); simplify the pattern and retry",
+        "Regular expression looks prone to catastrophic backtracking (nested quantifier such as (a+)+, or a quantified alternation such as (a|aa)+); simplify the pattern and retry",
     };
   }
   const jsFlags = [...new Set([...flags].filter((f) => f !== "g" && f !== "y"))].join("");
@@ -193,6 +219,11 @@ function classifyToken(tok: ScannedToken): { ok: true; clause: TermClause } | { 
   let s = tok.text;
   let required = false;
   let excluded = false;
+  // 独立 `-` / `+`（长度 1、后面无内容）按普通分隔词处理，不报错也不产生约束——
+  // 保持旧版 `retry - timeout` 的两词搜索行为（2026-11-18 深审 P2-2）。
+  if ((s === "-" || s === "+") && s.length === 1) {
+    return { ok: true, clause: { raw: s, required: false, excluded: false } };
+  }
   if (s.startsWith("+") || s.startsWith("-")) {
     const sigil = s[0];
     const rest = s.slice(1);

@@ -1483,6 +1483,8 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
     return businessFailure("smart_read_search", parsedSyntax.error, [], rt.metricsSink);
   }
   const regexMode = parsedSyntax.spec.mode === "regex";
+  // 语法 term 模式（含 -/+/field: 等 sigil）：走 runTermSearch，本身就不跑 fuzzy 兜底。
+  const syntaxTermMode = parsedSyntax.spec.mode === "terms" && parsedSyntax.spec.usedSyntax;
   const rank = args.rank ?? "bm25";
   const opened = await openTarget(args, rt, anchor, "smart_read_search");
   if (!opened.ok) return opened.envelope;
@@ -1575,17 +1577,21 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
       // 不进 fuzzy——查询里一个可扩展的词都没有时，不能声称"拼写变体兜底已试过"。
       // 2026-11-16 case_sensitive=true 时 fuzzy 兜底层被整体关闭，同样不能声称试过拼写变体。
       // 2026-11-18 正则模式零命中：不是词集/拼写问题，直接报"没有行匹配该 pattern"。
+      // 2026-11-18 深审 P2-1：语法 term 模式（-/+/field:）零命中也不能说"拼写变体已试过"——
+      // 该模式根本不跑 fuzzy。按 regexMode 同款分叉给如实措辞。
       const qTokens = tokenize(args.query);
       notices.push(
         regexMode
           ? "No hits: the regular expression matched no line in this document; check the pattern and flags, or browse sections through the outline"
-          : qTokens.length === 0
-            ? "The query contains no searchable terms (only punctuation or whitespace): try keywords instead"
-            : args.case_sensitive === true
-              ? "No hits: the query is case-sensitive and the English spelling-variant fallback is disabled in this mode; try broader or shorter keywords with matching case, or browse sections through the outline"
-              : qTokens.some((t) => fuzzyExpandable(t))
-                ? "No hits: try broader or shorter keywords (English spelling variants were already tried), or browse sections through the outline"
-                : "No hits: try broader or shorter keywords, or browse sections through the outline",
+          : syntaxTermMode
+            ? "No hits: this query uses search syntax (-/+/field:), which does not run the English spelling-variant fuzzy fallback; try broader or shorter terms, or browse sections through the outline"
+            : qTokens.length === 0
+              ? "The query contains no searchable terms (only punctuation or whitespace): try keywords instead"
+              : args.case_sensitive === true
+                ? "No hits: the query is case-sensitive and the English spelling-variant fallback is disabled in this mode; try broader or shorter keywords with matching case, or browse sections through the outline"
+                : qTokens.some((t) => fuzzyExpandable(t))
+                  ? "No hits: try broader or shorter keywords (English spelling variants were already tried), or browse sections through the outline"
+                  : "No hits: try broader or shorter keywords, or browse sections through the outline",
       );
     } else if (formatted.truncated) {
       // 2026-10-09 盲测战利品（台账「search 的 refine 建议 notice 触发条件不透明」）：原英文

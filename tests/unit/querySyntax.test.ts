@@ -80,16 +80,31 @@ describe("term 模式：转义与引号", () => {
 });
 
 describe("term 模式：非法语法 → 教学错误", () => {
-  it("+ 或 - 后为空", () => {
-    expect(err("+")).toMatch(/"\+" must be followed by a term/);
-    expect(err("-")).toMatch(/"-" must be followed by a term/);
-  });
   it("field: 后为空", () => {
     expect(err("title:")).toMatch(/"title:" must be followed by a term/);
     expect(err("+body:")).toMatch(/"body:" must be followed by a term/);
   });
   it("只有排除词没有正词", () => {
     expect(err("-foo -bar")).toMatch(/every term is excluded/);
+  });
+});
+
+describe("P2-2：独立 -/+ 当普通分隔词（不报错、不产生约束，保留旧两词搜索）", () => {
+  it("`retry - timeout` 三个 token 都是普通词，usedSyntax=false", () => {
+    const s = spec("retry - timeout");
+    if (s.mode !== "terms") throw new Error("expected terms");
+    expect(s.usedSyntax).toBe(false);
+    expect(s.clauses).toEqual([
+      { raw: "retry", required: false, excluded: false },
+      { raw: "-", required: false, excluded: false },
+      { raw: "timeout", required: false, excluded: false },
+    ]);
+  });
+  it("独立 + 同样不报错", () => {
+    const s = spec("+ word");
+    if (s.mode !== "terms") throw new Error("expected terms");
+    expect(s.usedSyntax).toBe(false);
+    expect(s.clauses.map((c) => c.raw)).toEqual(["+", "word"]);
   });
 });
 
@@ -120,12 +135,47 @@ describe("正则模式：识别与护栏", () => {
     expect(err(`/${"a".repeat(201)}/`)).toMatch(/code points; the limit is 200/);
   });
 
-  it("嵌套量词 → 疑似灾难性回溯错误", () => {
-    for (const p of ["/(a+)+/", "/(a*)*/", "/(a+)*/", "/(ab+c)+/"]) {
-      expect(err(p)).toMatch(/catastrophic backtracking/);
+  it("深审绕过清单：嵌套量词传播 / 量化交替 / 空 pattern 全部 -32602（且不进入编译）", () => {
+    // 这些都是「本身能编译成合法 RegExp」的写法——返回 ok:false 即证明在编译前就被拦截。
+    const dangerous = [
+      "((a+))+$",
+      "(((a+)))+",
+      "((a+))+",
+      "(a|aa)+$",
+      "(a|b|ab)+c",
+      "(a|a)+",
+      "(a|ab)+c",
+      "(.*){2,}",
+      "(.+)+",
+      "(?:a+)+",
+      "(a+?)+",
+      "(a{1,3})+",
+      "(\\w+\\s?)*$",
+      "//",
+      "//i",
+    ];
+    for (const p of dangerous) {
+      const q = p.startsWith("/") ? p : `/${p}/`;
+      const r = parseQuerySyntax(q);
+      expect(r.ok, `期望 ${JSON.stringify(q)} 被拒`).toBe(false);
+      if (!r.ok) expect(r.error).toMatch(/catastrophic backtracking|must not be empty/);
     }
-    // 安全的常见写法不误杀
-    expect(spec("/(?:abc)+/").mode).toBe("regex");
+  });
+
+  it("安全写法不误杀（无歧义分组/转义/字符类/无分组）", () => {
+    for (const p of ["/INST\\w*/i", "/(?:abc)+/", "/^## /", "/usr-div.bin/", "/a+ b?/"]) {
+      expect(spec(p).mode).toBe("regex");
+    }
+    // /usr/bin 尾部非合法 flag ⇒ 退回 term（不当正则）
+    expect(spec("/usr/bin").mode).toBe("terms");
+  });
+
+  it("被拦 pattern 本身是合法 RegExp：证明拦截发生在编译前，而非编译失败", () => {
+    for (const p of ["((a+))+$", "(a|aa)+$", "(.+)+", "(\\w+\\s?)*$"]) {
+      expect(() => new RegExp(p), `${p} 本应可编译`).not.toThrow();
+      const r = parseQuerySyntax(`/${p}/`);
+      expect(r.ok, `${p} 应在编译前被护栏拒绝`).toBe(false);
+    }
   });
 
   it("编译失败 → 教学错误（不含堆栈）", () => {
