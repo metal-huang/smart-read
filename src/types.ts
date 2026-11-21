@@ -250,8 +250,20 @@ export interface ParsedDoc {
    */
   docKey: string;
   mtimeMs: number;
-  /** 磁盘字节数（来自 stat，与 source.length 的字符数不同源）：file_meta.size_bytes 用它 */
+  /**
+   * 磁盘字节数（来自 stat，与 source.length 的字符数不同源）：file_meta.size_bytes 用它。
+   * 语义是磁盘原始字节（I/O 参考）——随源文件编码而变，衡量读盘成本，不衡量内容量。
+   * 内容量看 `charCount`（Unicode 码点数，不随编码变）。
+   */
   sizeBytes: number;
+  /**
+   * 解码正文的 Unicode 码点数（`for...of` 按码点迭代，非 UTF-16 码元）：file_meta.char_count 用它。
+   * 解析期算一次随缓存，与 `totalBytes` 同处理——不随源文件编码变（同一内容 UTF-8/GBK/UTF-16 恒定），
+   * 因此衡量内容量而非 I/O 成本。
+   */
+  charCount: number;
+  /** 全文总行数（= `lineStarts.length`，与行号坐标一致：最大合法行号 = line_count）：file_meta.line_count 用它 */
+  lineCount: number;
   /** 主题线索：首个根标题原文行去井号，无标题时取文件名 */
   title: string;
   /** 结构化提取程度（裁定 32，原 `mode`） */

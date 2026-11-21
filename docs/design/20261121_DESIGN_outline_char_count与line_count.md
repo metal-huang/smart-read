@@ -54,3 +54,5 @@ outline 的 `payload.file_meta` 增加两字段（UTF-8 字节体积小，不影
 1. 本 DESIGN 获批准。
 2. 实现 + 测试 + 文档。
 3. 新建 IMPL；跨模型独立审查；收口；蓝图条目归档（记：只落地 encoding+char_count+line_count，其余不做）。
+
+> 实现记录见 [IMPL outline 的 char_count 与 line_count](../tech/impl/20261121_IMPL_outline_char_count与line_count.md)。

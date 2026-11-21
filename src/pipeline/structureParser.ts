@@ -46,7 +46,21 @@ export interface ParseResult {
    */
   frontmatterRange?: Span;
   lineCount: number;
+  /**
+   * 解码正文的 Unicode 码点数（`for...of` 计，非 UTF-16 码元）：DESIGN 20261121 outline 的
+   * `file_meta.char_count` 用它。解析期算一次，随 ParsedDoc 缓存，避免每次 outline 重扫。
+   */
+  charCount: number;
   sourceText: string;
+}
+
+/** Unicode 码点数：`for...of` 按码点迭代，代理对（emoji 等）记 1 而非 2，与 `source.length` 的码元计数不同 */
+function countCodePoints(text: string): number {
+  let n = 0;
+  // 只累计迭代次数，码点值本身不用；for...of 每次产出一个完整码点（代理对作为一个）
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- 迭代变量只用于驱动计数，值不参与
+  for (const _cp of text) n++;
+  return n;
 }
 
 const parser = unified().use(remarkParse).use(remarkFrontmatter, ["yaml"]);
@@ -143,6 +157,7 @@ export function parseStructure(source: string): ParseResult {
     // 空块（`---\n---`）无内容可命中，只在整个块有实际原文时才记录区间，避免误报 [frontmatter]
     ...(frontmatterRange && frontmatterRaw && frontmatterRaw.trim().length > 0 ? { frontmatterRange } : {}),
     lineCount: source.length === 0 ? 0 : source.split("\n").length,
+    charCount: countCodePoints(source),
     sourceText: source,
   };
 }

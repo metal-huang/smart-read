@@ -23,6 +23,8 @@ function fakeParsed(absPath: string, mtimeMs: number, weightBytes = 1024): Parse
     docKey: absPath,
     mtimeMs,
     sizeBytes: 10,
+    charCount: 0,
+    lineCount: 1,
     title: absPath,
     structureLevel: "full",
     encoding: "utf-8",

@@ -260,6 +260,9 @@ function buildParsedDoc(
     structureLevelReason: empty ? "Empty file; no readable content" : indexed.structureLevelReason,
     source,
     totalBytes,
+    // DESIGN 20261121：码点数（parse 期已算，随缓存）与总行数（行表长度，与行号坐标一致）
+    charCount: parse.charCount,
+    lineCount: lineStarts.length,
     roots: indexed.roots,
     index: indexed.index,
     paragraphSpans: parse.paragraphs,
@@ -703,7 +706,13 @@ function outlineEnvelope({
       encoding: p.encoding,
       // E1 2026-10-08：原 total_tokens_estimate 删除——字节口径下它就是 size_bytes（同一把尺），
       // 保留即重复字段。全文规模看 size_bytes（stat 的真实字节数）。
+      // DESIGN 20261121 语义澄清：size_bytes 是**磁盘原始字节（I/O 参考）**——随源文件编码变、衡量读盘成本；
+      // 内容量看 char_count（Unicode 码点数，不随编码变）。两者分工：一个衡 I/O、一个衡内容量。
       size_bytes: p.sizeBytes,
+      // DESIGN 20261121：编码无关的内容量（Unicode 码点数：同一内容 UTF-8/GBK/UTF-16 恒定）
+      char_count: p.charCount,
+      // DESIGN 20261121：全文总行数，与行号坐标一致（最大合法行号 = line_count）
+      line_count: p.lineCount,
     },
     // 裁定 19：frontmatter 信息区与文件物理事实分家——它不是"文件的属性"，是"文档在讲什么"的免费线索
     frontmatter: frontmatterField(p, frontmatterRaw),
