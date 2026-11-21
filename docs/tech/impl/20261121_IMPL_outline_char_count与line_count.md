@@ -70,3 +70,14 @@ Node 无内置 GBK 编码器，故采用任务书允许的替代对照法：**�
 
 - 未做真实 GBK 存盘对照（Node 无内置 GBK 编码器，且 chardet 为可选依赖）；编码无关性由 UTF-8 vs UTF-16LE 对照实证。两者共享同一「解码后 `source` 数码点」路径，GBK 存盘走同一条解码后路径，结论等价。
 - `line_count` 在空文件上取值 1（与行偏移表及查无文案「1 lines total」一致），非 0；此为坐标一致性口径，非缺陷。
+
+## 七、审查收口（2026-11-21）
+
+跨模型独立审查（GLM）放行，无 P0/P1；1 条 P2 文档措辞，已修。
+
+- **P2-1（措辞，已修）**：`char_count` 实际计的是**整个解码文档的 Unicode 码点数（含 frontmatter 与换行符/CR）**，实现正确（frontmatter-only 文件 `char_count=17` = 全文码点数）。原 DESIGN §二 / README 双档 / PRD 写成「解码正文 / decoded body」，可能被误读为不含 frontmatter；已统一改为「整个解码文档的 Unicode 码点数（含 frontmatter 与换行符/CR）」，`line_count` 同理改为「整个文档的总行数」。只改文档措辞，不改实现、不改数值。
+- **真实 GBK 实测**：审查以真实 GBK 存盘对照，同一内容 `char_count` 45 = 45，编码无关（`size_bytes` 随编码变）。此项补上本 IMPL §六「未做真实 GBK 存盘」的对照缺口，结论与此前 UTF-8 vs UTF-16LE 对照一致。
+- **emoji 按码点**：emoji 记 1，不因 UTF-16 代理对记 2，与 §4.2 一致。
+- **line_count 边界**：空文件 `line_count = 1`，与越界错误文案「1 lines total」一致；最大合法行号 = `line_count`，边界正确。
+- **键集无泄漏**：section / search 的 payload 键集不变，不含 `char_count` / `line_count`。
+- **随解析缓存未重算**：`char_count` 在解析期随 `ParsedDoc` 缓存，outline 每次重扫只读字段、不重算。

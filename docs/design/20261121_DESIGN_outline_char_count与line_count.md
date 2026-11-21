@@ -1,6 +1,7 @@
 # DESIGN：outline 的 file_meta 增加 char_count（码点数）与 line_count（总行数）
 
-> 日期：2026-11-21 · 状态：**方向已拍板，设计待用户确认**
+> **交付状态：已完结，定稿日期 2026-11-21。** 查证：`git log 6c62af6..`（实现 91aae12）、定向测试 `tests/integration/outline-file-meta-counts.test.ts`、`npm run check:fast`。
+> 日期：2026-11-21 · 状态：**已实现并审查收口（2026-11-21）**
 > 范围：outline 的 `payload.file_meta` 增加 `char_count`、`line_count` 两个稳定字段；`size_bytes` 保留并明确其语义为磁盘字节（I/O 参考）。
 
 ## 一、问题与拍板
@@ -17,8 +18,8 @@ outline 的 `payload.file_meta` 增加两字段（UTF-8 字节体积小，不影
 
 | 字段 | 类型 | 含义 |
 |---|---|---|
-| `char_count` | number | 文档解码后正文的 **Unicode 码点数**（`for...of` 计，等同一份内容跨编码恒定） |
-| `line_count` | number | 文档 **总行数**（与行号坐标系一致：最大合法行号 = line_count） |
+| `char_count` | number | **整个解码文档的 Unicode 码点数**（含 frontmatter 与换行符/CR；`for...of` 计，等同一份内容跨编码恒定） |
+| `line_count` | number | **整个文档的总行数**（含 frontmatter；与行号坐标系一致：最大合法行号 = line_count） |
 
 `size_bytes` 语义澄清为**磁盘原始字节（I/O 参考）**；描述里写清它与 `char_count` 的分工（一个随编码变、衡量 I/O；一个不随编码变、衡量内容量）。
 
