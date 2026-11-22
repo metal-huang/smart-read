@@ -63,6 +63,30 @@ export function slugify(titleText: string): string {
   return chars.length > CONFIG.sectionIdSlugMaxChars ? chars.slice(0, CONFIG.sectionIdSlugMaxChars).join("") : slug;
 }
 
+/**
+ * 唯一 id 分配（2026-11-22 修撞键）：先试 `base` 本身，被占则依次试 `base-dup2`、`base-dup3`……
+ * 直到找到空位。
+ *
+ * **为什么不是"出现次数直接拼后缀"**：slug 的字符集是 `\p{L}\p{N}_-`，所以**任何**固定后缀格式
+ * 都能被某个真标题的 slug 逐字造出来——真标题 `步骤 (2)` 的 slug 就是 `步骤-2`，正好撞上重复组
+ * 第 2 个的 `-2`；换成 `-dup2` 也只是把撞法换成真标题 `步骤 dup2`。撞键的后果不是"id 不好看"，
+ * 而是 `index.set` 用后者覆盖前者、**把真标题节整个逐出索引**（它的 tags、邻位、children 一起错位，
+ * `heading` 定位静默落到别的节）。只有"试到空位为止"才真正保证唯一。
+ *
+ * 结果仍是确定性的：分配按文档序（前序遍历）进行，同一份文档同一版本每次得到同一套 id。
+ */
+function allocateId(base: string, taken: Set<string>): string {
+  if (!taken.has(base)) {
+    taken.add(base);
+    return base;
+  }
+  let n = 2;
+  while (taken.has(`${base}-dup${n}`)) n++;
+  const candidate = `${base}-dup${n}`;
+  taken.add(candidate);
+  return candidate;
+}
+
 interface FlatEntry {
   draft: HeadingDraft;
   level: number;
@@ -191,7 +215,8 @@ export function indexSections(parse: ParseResult): IndexResult {
       titleOrdinal: number;
     }
   >();
-  const seen = new Map<string, number>();
+  /** 已分配的 id 全表（2026-11-22 修撞键）：`allocateId` 靠它试空位，保证任何真标题 slug 都不会被顶掉 */
+  const taken = new Set<string>();
   /**
    * 同一父节下同一标题文本的出现次序（2026-11-22 DESIGN §三）：只统计**同一组兄弟**里的同题重复，
    * 第 1 个记 1、第 2 个记 2……判等用的是**标题原文行**（目录上印的就是它，D1 逐字保真），
@@ -206,12 +231,11 @@ export function indexSections(parse: ParseResult): IndexResult {
     const group = nodes.map((h) => {
       const own = slugify(h.titleText);
       const fullPath = parentPath === null ? own : `${parentPath}--${own}`;
-      const n = (seen.get(fullPath) ?? 0) + 1;
-      seen.set(fullPath, n);
       const printed = h.rawText.trimEnd();
       const ordinal = (ordinals.get(printed) ?? 0) + 1;
       ordinals.set(printed, ordinal);
-      return { draft: h, id: `s-${fullPath}${n > 1 ? `-${n}` : ""}`, titleOrdinal: ordinal };
+      // 唯一性由 allocateId 试空位保证（不再"第 n 次出现就拼 -n"——那会与真标题 slug 撞键）
+      return { draft: h, id: allocateId(`s-${fullPath}`, taken), titleOrdinal: ordinal };
     });
     const groupIds = group.map((g) => g.id);
     group.forEach((g, i) => {

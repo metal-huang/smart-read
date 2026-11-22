@@ -359,7 +359,7 @@ describe("同名节显示序号（2026-11-22 DESIGN 高重复标题文档适配 
     // 元数据不变：title 逐字、section_id 走既有同名去重
     expect(rendered.entries.filter((e) => e.level === 2).every((e) => e.title === "## Tool: read")).toBe(true);
     expect(rendered.entries[1].section_id).toBe("s-日志--tool-read");
-    expect(rendered.entries[2].section_id).toBe("s-日志--tool-read-2");
+    expect(rendered.entries[2].section_id).toBe("s-日志--tool-read-dup2");
     expect(rendered.entries.map((e) => e.title_ordinal)).toEqual([1, ...Array.from({ length: 30 }, (_, i) => i + 1)]);
   });
 

@@ -913,11 +913,15 @@ function headingForms(raw: string): { text: string; stripped: string } {
 /**
  * 标题的**剥自印层**候选（裁定 27 第四级 + 2026-11-22 DESIGN 高重复标题文档适配 §三）。
  * 从目录行最外层往里逐层剥我们自印的格式，每层产出一个可再比的形态：
- * ① 整行抄回来 ⇒ 先剥 ` [tags]` 与 ` {起-止 子节数 规模}` 尾注（裁定 27）；
+ * ① 整行抄回来 ⇒ 先剥 ` [tags]` 与 `{起-止 子节数 规模}` 尾注（裁定 27）；
  * ② 再剥同名节显示序号 ` (n)`（第 2 个起才印），并把 n 带出去做出现次序消歧；
  * ③ 最后剥截断标记（超长标题被截后印的可见后缀）。
- * **带序号的形态排在前面**：抄回来的 `Tool: read (2)` 最具体的解释就是"第 2 次出现"，
- * 退化成不带序号的 `Tool: read` 只会退回一堆候选。
+ *
+ * **plain（剥尾注后的原题）排在带序号形态之前**（2026-11-22 审查返修）：真标题可以字面以
+ * ` (n)` 结尾（`## 步骤 (2)`），同父又有重复组时，`步骤 (2)` 既可能是那节的**真名**、
+ * 也可能是重复组第 2 个的**显示序号**。先试 plain：真标题节在那里逐字命中就落定；
+ * plain 全落空才用带序号形态去认重复组。反过来的次序会让真标题被误剥到重复组第 n 节、静默无提示。
+ *
  * 只产出**比原文短**的形态；调用方先原样对、全落空才用这一串（真标题恰好撞自印格式时原样优先）。
  */
 function peeledHeadingForms(raw: string): Array<{ text: string; ordinal: number | null }> {
@@ -933,8 +937,29 @@ function peeledHeadingForms(raw: string): Array<{ text: string; ordinal: number 
     const untruncated = stripTruncMark(text).trim();
     if (untruncated !== text.trim() && untruncated !== "") withOrdinal.push({ text: untruncated, ordinal });
   }
-  if (tail !== null) plain.push({ text: tail, ordinal: null });
-  return [...withOrdinal, ...plain];
+  // plain 先试：抄回来的原题若能逐字命中某节，那它更可能是真标题而不是"序号显示"
+  for (const base of bases) plain.push({ text: base, ordinal: null });
+  return [...plain, ...withOrdinal];
+}
+
+/**
+ * 目录行尾注里印的起始行（裁定 27 的印刷格式：` {起-止 子节数 规模}`，其后可能还跟 ` [tags]`）。
+ * 没带我们印的尾注即 undefined。**它是整行照抄时最权威的坐标**（裁定 24：尾注里的行号就是源文件
+ * 真实印出的定位凭据），所以剥层重对时先拿它做一次精确对位，再谈"标题像不像"。
+ */
+function printedTailStartLine(raw: string): number | undefined {
+  let t = raw.trim();
+  // 印刷端按"标题 → 尾注 → tags"拼装（outlineRender.outlineLine），这里倒着先摘 tags 段
+  if (t.endsWith("]")) {
+    const open = t.lastIndexOf("[");
+    if (open > 0 && t[open - 1] === " " && !t.slice(open + 1, -1).includes("]")) t = t.slice(0, open - 1).trim();
+  }
+  if (!t.endsWith("}")) return undefined;
+  const open = t.lastIndexOf("{");
+  if (open <= 0 || t[open - 1] !== " ") return undefined;
+  const inner = t.slice(open + 1, -1);
+  if (!PRINTED_NOTE_INNER.test(inner)) return undefined;
+  return Number(inner.slice(0, inner.indexOf("-")));
 }
 
 /** 节点侧的 `stripped` 按 `level` 剥它该带的那几个井号——井号数是 mdast 给的真值，不在字符串上重猜结构 */
@@ -1064,15 +1089,47 @@ function byOrdinal(picked: IndexedNode[], ordinal: number): IndexedNode[] {
 const byLineAsc = (nodes: IndexedNode[]): IndexedNode[] => [...nodes].sort((a, b) => a.lineRange[0] - b.lineRange[0]);
 
 /**
- * 剥自印层后重对（裁定 27 第四级 + 2026-11-22 序号）：逐层剥、逐层试，第一个有命中的形态胜出。
- * 每层都先按出现次序（若抄回来的带 `(n)`）筛，再按行号就近——两个消歧器都要求"消得掉"，
- * 消不掉就原样返回多解清单（不猜）。
+ * 尾注坐标那节的标题是否与整行标题**在剥掉自印序号后逐字相等**（2026-11-22 审查返修）。
+ *
+ * 这里刻意比 `matchByHeading` 严：那一级含"前缀相等"，而 `步骤 (2)` 正是 `步骤` 的前缀延展，
+ * 用前缀判会让"重复组第 2 个的整行"（标题 `步骤`、尾注指向它自己）被真标题 `步骤 (2)` 抢走。
+ * 逐字相等则两个方向各归各位：真标题节标题就是 `步骤 (2)`、重复组那节标题是 `步骤`。
+ */
+function printedTitleAgrees(node: IndexedNode, tail: string): boolean {
+  const have = nodeForms(node);
+  const { text: bare } = stripPrintedOrdinal(tail.trim());
+  const want = headingForms(bare);
+  return [have.text, have.stripped].some((h) => h === want.text || h === want.stripped);
+}
+
+/**
+ * 剥自印层后重对（裁定 27 第四级 + 2026-11-22 序号）。
+ *
+ * 两条候选来源，按"证据强度"排序：
+ * ① **整行自带的尾注 `{起-止}`**（`printedTailStartLine`）：行号是源文件真实印出的坐标，
+ *    整行照抄时它最权威——只要有一节的起始行等于它，就是它（裁定 24「尾注里的行号是定位凭据」）。
+ *    这一条同时解掉两个方向相反的病：
+ *    - 真标题字面以 ` (n)` 结尾（`## 步骤 (2)`）：它的整行尾注指向它自己，不会被"剥序号"误剥到重复组第 n 节；
+ *    - 重复组第 n 个（目录上印 `步骤 (2)`）：它的整行尾注指向它自己，不会被 plain 形态误判成真标题那节。
+ * ② 逐层剥自印格式（尾注 / tags / 显示序号 / 截断标记）后按标题重对，**带序号的形态优先**
+ *    （抄回来的 `Tool: read (2)` 最具体的解释就是"第 2 次出现"；退化成不带序号只会退回一堆候选）。
+ * 每层都先按出现次序（若带 `(n)`）筛，再按行号就近——消不掉就返回多解清单（不猜）。
  */
 function matchPeeled(
   nodes: IndexedNode[],
   raw: string,
   line: number | undefined,
 ): { picked: IndexedNode[]; effective: { text: string; stripped: string } } | null {
+  // ① 整行尾注坐标优先（整行照抄时最权威的凭据）
+  const tailStart = printedTailStartLine(raw);
+  if (tailStart !== undefined) {
+    const atTail = nodes.filter((n) => n.lineRange[0] === tailStart);
+    const tail = stripPrintedTail(raw);
+    if (atTail.length === 1 && tail !== null && printedTitleAgrees(atTail[0], tail)) {
+      return { picked: atTail, effective: headingForms(tail) };
+    }
+  }
+  // ② 逐层剥自印格式后按标题重对
   for (const peeled of peeledHeadingForms(raw)) {
     const reWant = headingForms(peeled.text);
     if (reWant.stripped === "") continue;

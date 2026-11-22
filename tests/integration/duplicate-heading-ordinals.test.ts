@@ -229,28 +229,28 @@ describe("验收 3：裁定 27 第四级（抄整行，带尾注 + 序号）仍�
     expect(contentOf(rs)).toContain("docs/note-2.md");
   });
 
-  it("整行照抄第 1 个（无序号）：标题消不了歧，靠该行自带的 section_line 落定", async () => {
-    // 第 1 个不印序号（DESIGN §三：不制造无谓 diff），所以它的整行在标题层面与第 2..30 个同形。
-    // 这不是缺陷：那一行的尾注自带 {起-止}，照抄 section_line 就落定——裁定 24 的"标题 + 行号"双凭据。
+  it("整行照抄第 1 个（无序号）：靠该行自带的尾注坐标落定，不退回一堆候选", async () => {
+    // 第 1 个不印序号（DESIGN §三：不制造无谓 diff），所以它的标题部分与第 2..30 个同形。
+    // 但整行自带尾注 {起-止}——行号是源文件真实印出的坐标（裁定 24），按它落定即可。
     const { client } = await setup();
     const { env, entries, wire } = await toc(client, LOG_DOC);
     const first = entries.filter((e) => e.title === "## Tool: read")[0];
     const row = wire.split("\n").find((l) => l.startsWith("## Tool: read {"))!;
-    const bare = await call(client, "smart_read_section", {
-      heading: row,
-      path: LOG_DOC,
-      doc_version: env.doc_version!,
-    });
-    expect(bare.error).toContain(`matched ${ROUNDS} candidate sections`); // 只给标题：候选，不猜
     const rs = await call(client, "smart_read_section", {
       heading: row,
-      section_line: first.line_range[0], // 尾注里的 {起-止} 起数
       path: LOG_DOC,
       doc_version: env.doc_version!,
     });
     expect(rs.error).toBeUndefined();
     expect(rangeOf(rs)).toEqual(first.line_range);
     expect(contentOf(rs)).toContain("docs/note-1.md");
+    // 只抄标题（不带尾注）仍是多解——尾注才是那一行的定位凭据
+    const bare = await call(client, "smart_read_section", {
+      heading: "## Tool: read",
+      path: LOG_DOC,
+      doc_version: env.doc_version!,
+    });
+    expect(bare.error).toContain(`matched ${ROUNDS} candidate sections`);
   });
 
   it("超长标题：截断标记 + 序号一起抄回来仍直达", async () => {
@@ -268,6 +268,115 @@ describe("验收 3：裁定 27 第四级（抄整行，带尾注 + 序号）仍�
     expect(rs.error).toBeUndefined();
     expect(rangeOf(rs)).toEqual(second.line_range);
     expect(contentOf(rs)).toContain("乙文");
+  });
+});
+
+describe("审查返修：真标题字面以 ` (n)` 结尾 × 同父重复组（2026-11-22）", () => {
+  /**
+   * 撞键现场（用户实测复现）：真标题 `## 步骤 (2)` 的 slug 是 `步骤-2`，正好等于重复组第 2 个的
+   * 旧去重后缀 `-2`；`index.set` 让后者覆盖前者，真标题节被**整个逐出索引**——它的 tags 串成
+   * 重复组的、`heading="步骤 (2)"` 静默读到重复组那一节。同时"带序号形态优先"的剥层会把
+   * 抄回来的真标题整行误剥到重复组第 n 节。
+   */
+  const COLLIDE_DOC = `${TMP}collide.md`;
+  const COLLIDE_BODY = [
+    "# 根",
+    "引子。",
+    "",
+    "## 步骤 (2)",
+    "第一次正文。",
+    "",
+    "## 步骤",
+    "第二次正文。",
+    "",
+    "## 步骤",
+    "第三次正文。",
+  ].join("\n");
+
+  beforeAll(() => writeFileSync(COLLIDE_DOC, COLLIDE_BODY, "utf8"));
+
+  it("真标题节不被逐出索引：tags 不串节，重复组各节各自可达", async () => {
+    const { client } = await setup();
+    const { wire, entries } = await toc(client, COLLIDE_DOC);
+    const steps = entries.filter((e) => e.title.startsWith("## 步骤"));
+    expect(steps).toHaveLength(3); // 三节都在（撞键时只剩两节）
+    // 三行目录各自印对（真标题那行的 `(2)` 来自它自己的标题，第 3 行的 `(2)` 是显示序号）
+    const rows = wire.split("\n").filter((l) => l.startsWith("## 步骤"));
+    expect(rows.map((r) => r.split(" {")[0])).toEqual(["## 步骤 (2)", "## 步骤", "## 步骤 (2)"]);
+    // 真标题那节（第 4 行）的 tags 是它自己的正文，不是重复组第 2 个的
+    const real = steps.find((e) => e.line_range[0] === 4)!;
+    expect(real.tags).toContain("第一次");
+    expect(real.tags).not.toContain("第三次"); // 撞键时这里会是重复组的 tags
+    // 重复组两节各自可达、tags 各归各
+    const plain = steps.filter((e) => e.line_range[0] >= 7);
+    expect(plain.map((e) => e.line_range[0])).toEqual([7, 10]);
+    expect(plain[0].tags).toContain("第二次");
+    expect(plain[1].tags).toContain("第三次");
+  });
+
+  it('heading="步骤 (2)" 唯一定位到真标题那一节（不是重复组第 2 个）', async () => {
+    const { client } = await setup();
+    const { env } = await toc(client, COLLIDE_DOC);
+    const results = await Promise.all(
+      ["## 步骤 (2)", "步骤 (2)"].map((heading) =>
+        call(client, "smart_read_section", { heading, path: COLLIDE_DOC, doc_version: env.doc_version! }),
+      ),
+    );
+    for (const rs of results) {
+      expect(rs.error).toBeUndefined();
+      expect(rangeOf(rs)).toEqual([4, 6]);
+      expect(contentOf(rs)).toContain("第一次正文");
+    }
+  });
+
+  it("三行整行照抄各归各位：尾注坐标是权威凭据（真标题那行与重复组第 2 个都印 `步骤 (2)`）", async () => {
+    const { client } = await setup();
+    const { env, wire } = await toc(client, COLLIDE_DOC);
+    const rows = wire.split("\n").filter((l) => l.startsWith("## 步骤"));
+    expect(rows).toHaveLength(3);
+    // 第 1 行是真标题（尾注 4）、第 3 行是重复组第 2 个（尾注 10）——两行标题部分都是 `步骤 (2)`
+    const expected: Array<[string, [number, number], string]> = [
+      [rows[0], [4, 6], "第一次正文"],
+      [rows[1], [7, 9], "第二次正文"],
+      [rows[2], [10, 11], "第三次正文"],
+    ];
+    const results = await Promise.all(
+      expected.map(([row]) =>
+        call(client, "smart_read_section", { heading: row, path: COLLIDE_DOC, doc_version: env.doc_version! }),
+      ),
+    );
+    for (const [i, rs] of results.entries()) {
+      const [, range, text] = expected[i];
+      expect(rs.error).toBeUndefined();
+      expect(rangeOf(rs)).toEqual(range);
+      expect(contentOf(rs)).toContain(text);
+    }
+  });
+
+  it("标题与尾注互相打架时尾注说了算（裁定 24：行号是源文件真实印出的坐标）", async () => {
+    const { client } = await setup();
+    const { env } = await toc(client, COLLIDE_DOC);
+    // 标题抄第 1 行（真标题 `步骤 (2)`）、尾注却指向第 2 行（7）——落到尾注那一节，不静默读错到第 1 行
+    const rs = await call(client, "smart_read_section", {
+      heading: "## 步骤 (2) {7-99 0 1}",
+      path: COLLIDE_DOC,
+      doc_version: env.doc_version!,
+    });
+    expect(rs.error).toBeUndefined();
+    expect(rangeOf(rs)).toEqual([7, 9]);
+    expect(contentOf(rs)).toContain("第二次正文");
+  });
+
+  it("重复组里的序号照旧可用：`步骤 (3)` 认第 3 次出现那节", async () => {
+    const { client } = await setup();
+    const { env } = await toc(client, COLLIDE_DOC);
+    // 重复组只有两个 `步骤`（第 1、2 次），第 3 次不存在 ⇒ 查无，不退回候选
+    const miss = await call(client, "smart_read_section", {
+      heading: "## 步骤 (3)",
+      path: COLLIDE_DOC,
+      doc_version: env.doc_version!,
+    });
+    expect(miss.error).toContain("No section in");
   });
 });
 

@@ -29,12 +29,12 @@ describe("slugify", () => {
     // astral 字符不按 UTF-16 码元腰斩
     const astral = slugify("🚀".repeat(5000));
     expect([...astral].length).toBeLessThanOrEqual(CONFIG.sectionIdSlugMaxChars);
-    // 同前缀撞名靠既有同名去重后缀保唯一
+    // 同前缀撞名由 allocateId 试空位保唯一（2026-11-22 起去重后缀是 `-dupN`，与真标题 slug 不同命名空间）
     const src = `# 父\n\n## ${"同".repeat(5000)}甲\n\nx\n\n## ${"同".repeat(5000)}乙\n\ny\n`;
     const { roots } = indexSections(parseStructure(src));
     const ids = roots[0].children.map((c) => c.id);
     expect(new Set(ids).size).toBe(2);
-    expect(ids[1]).toBe(`${ids[0]}-2`);
+    expect(ids[1]).toBe(`${ids[0]}-dup2`);
   });
 });
 
@@ -56,8 +56,8 @@ describe("同名节显示序号（2026-11-22 DESIGN 高重复标题文档适配 
     expect(children.every((c) => c.title === "## Tool: read")).toBe(true);
     // id 沿用既有同名去重后缀（-2/-3…），与本方案的显示序号无关
     expect(children[0].id).toBe("s-日志--tool-read");
-    expect(children[1].id).toBe("s-日志--tool-read-2");
-    expect(children[29].id).toBe("s-日志--tool-read-30");
+    expect(children[1].id).toBe("s-日志--tool-read-dup2");
+    expect(children[29].id).toBe("s-日志--tool-read-dup30");
     expect(index.size).toBe(31);
   });
 
@@ -86,11 +86,48 @@ describe("同名节显示序号（2026-11-22 DESIGN 高重复标题文档适配 
   });
 });
 
+describe("section_id 唯一性：去重后缀与真标题 slug 不同命名空间（2026-11-22 审查返修）", () => {
+  it("真标题字面以 ` (2)` 结尾时不与重复组的去重 id 撞键（撞了会整节被逐出索引）", () => {
+    // 撞键现场：slugify("步骤 (2)") === "步骤-2"，正好等于重复组第 2 个的旧后缀 `-2`；
+    // index.set 会用后者覆盖前者 ⇒ 真标题节从索引里消失，它的 tags/邻位/children 全跟着错。
+    const src = ["# 根", "## 步骤 (2)", "## 步骤", "## 步骤"].join("\n\n");
+    const { index, roots } = indexSections(parseStructure(src));
+    const children = roots[0].children;
+    // 三节都在索引里，且 id 两两不同
+    expect(children).toHaveLength(3);
+    expect(new Set(children.map((c) => c.id)).size).toBe(3);
+    for (const child of children) expect(index.get(child.id)).toBe(child);
+    // 真标题节仍是它自己（title 逐字、行号对得上）
+    const real = children.find((c) => c.title === "## 步骤 (2)")!;
+    expect(index.get(real.id)).toBe(real);
+    expect(real.lineRange[0]).toBe(3);
+    // 去重后缀落在不同命名空间，任何真标题 slug 都造不出 `-dupN` 这种形态之外的冲突
+    expect(children.map((c) => c.id)).toEqual(["s-根--步骤-2", "s-根--步骤", "s-根--步骤-dup2"]);
+  });
+
+  it("真标题正好是 `X dup2` 时也不撞：allocateId 继续试到空位", () => {
+    // `-dup2` 只是"下一个试的名字"，不是保留命名空间：真标题 `步骤 dup2` 的 slug 就是 `步骤-dup2`
+    const src = ["# 根", "## 步骤 dup2", "## 步骤", "## 步骤"].join("\n\n");
+    const { index, roots } = indexSections(parseStructure(src));
+    const children = roots[0].children;
+    expect(new Set(children.map((c) => c.id)).size).toBe(3);
+    for (const child of children) expect(index.get(child.id)).toBe(child);
+    expect(children.map((c) => c.id)).toEqual(["s-根--步骤-dup2", "s-根--步骤", "s-根--步骤-dup3"]);
+  });
+
+  it("id 分配仍是确定性的：同一输入两次索引得到同一套 id", () => {
+    const src = ["# 根", "## 步骤 (2)", "## 步骤", "## 步骤", "## 步骤"].join("\n\n");
+    const a = indexSections(parseStructure(src));
+    const b = indexSections(parseStructure(src));
+    expect([...a.index.keys()]).toEqual([...b.index.keys()]);
+  });
+});
+
 describe("稳定 id 与树装配", () => {
   it("同名标题路径 → -2 去重后缀（duplicate-headings.md）", () => {
     const { index } = indexSections(parseStructure(read("duplicate-headings.md")));
     expect(index.has("s-faq--通用问题")).toBe(true);
-    expect(index.has("s-faq--通用问题-2")).toBe(true);
+    expect(index.has("s-faq--通用问题-dup2")).toBe(true);
   });
 
   it("代码块内的 # 不被识别为标题（code-block-hash.md）", () => {

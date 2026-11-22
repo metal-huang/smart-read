@@ -26,6 +26,12 @@ const FIRST_LINE_ROW = /^- (?<text>\S.*) \{(?<line>\d+)\}$/;
  * 同名节显示序号（2026-11-22 DESIGN 高重复标题文档适配 §三）：第 2 个起标题后印 ` (n)`。
  * 还原时把它从 title 里摘出来单独记账——`title` 因此仍是原文标题，与 section 的 `title` 元数据同形。
  * 只认 ≥2 的纯数字：第 1 个从不印后缀，`(1)` 不是印刷层产物。
+ *
+ * **已知不可判定（2026-11-22 审查记录）**：真标题字面以 ` (n)` 结尾时（`## 步骤 (2)`），
+ * 大纲行与"重复组第 2 个的显示序号"印出来逐字相同，**单看这一行无法区分**。还原器按"显示序号"处理，
+ * 于是那种真标题的 `title` 会少一截尾巴。生产侧不受影响（`section_id`/`title` 元数据/匹配都走索引，
+ * 不读本还原器，见 `router.printedTitleAgrees` 的逐字判定）；本文件只服务 tests/bench 的断言，
+ * 要精确断真标题时请断大纲行原文或 `line_range`，别断这里的 `title`。
  */
 function splitOrdinal(title: string): { title: string; ordinal: number } {
   const at = title.lastIndexOf(" (");
