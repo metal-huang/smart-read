@@ -25,3 +25,4 @@ docs/backlog/
 
 # npm pack 产物（2026-10-14 起）
 *.tgz
+.reference/
