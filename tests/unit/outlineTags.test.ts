@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
 import { buildLineStarts, indexSections } from "../../src/pipeline/sectionIndexer.js";
 import { buildSearchIndex, type SearchSectionDoc } from "../../src/search/searchIndex.js";
-import { buildAllTags, sectionTags } from "../../src/search/outlineTags.js";
+import { buildAllTags, codeWordCounts, isCodeWord, sectionTags } from "../../src/search/outlineTags.js";
 import { createIcuTokenizer } from "../../src/search/wordTokenizer.js";
 
 const OPTS = { maxTags: 5, maxChars: 20 };
@@ -104,6 +104,108 @@ describe("候选过滤（取值依据见 IMPL）", () => {
     ]);
     const tags = sectionTags(doc({ beta: 2, alpha: 2 }), df, 4, OPTS);
     expect(tags).toEqual(["beta", "alpha"]); // df 降序压过字典序
+  });
+});
+
+describe("代码块词降权/剔除（2026-11-22 DESIGN 高重复标题文档适配 §四）", () => {
+  /** 判定：代码内占比 ≥ 阈值即代码词；0 占比与无代码区间一律不动 */
+  it("占比达阈值即代码词，未达阈值不是", () => {
+    expect(isCodeWord({ total: 5, inCode: 5 })).toBe(true); // 1.0
+    expect(isCodeWord({ total: 5, inCode: 4 })).toBe(true); // 0.8 恰达阈值
+    expect(isCodeWord({ total: 10, inCode: 7 })).toBe(false); // 0.7 < 0.8
+    expect(isCodeWord({ total: 5, inCode: 0 })).toBe(false); // 纯正文词：本道不管
+    expect(isCodeWord({ total: 0, inCode: 0 })).toBe(false);
+  });
+
+  it("剔除档：代码词不进 tags，正文词照旧登顶", () => {
+    const counts = new Map([
+      ["path", { total: 4, inCode: 4 }],
+      ["type", { total: 3, inCode: 3 }],
+      ["安装", { total: 3, inCode: 0 }],
+    ]);
+    const tags = sectionTags(doc({ path: 4, type: 3, 安装: 3 }), new Map(), 3, OPTS, undefined, { counts });
+    expect(tags).toEqual(["安装"]);
+  });
+
+  it("降权档：代码词仍在，但排在非代码词之后（词频更高也压不住）", () => {
+    const counts = new Map([["path", { total: 9, inCode: 9 }]]);
+    const tags = sectionTags(doc({ path: 9, 安装: 1 }), new Map(), 3, OPTS, undefined, { counts, drop: false });
+    expect(tags).toEqual(["安装", "path"]); // 词频 1 的正文词压过词频 9 的代码词
+  });
+
+  it("不给代码分布（老调用点）⇒ 本道整道跳过，行为与之前逐字一致", () => {
+    const wordTf = { path: 4, type: 3, 安装: 3 };
+    const withCounts = sectionTags(doc(wordTf), new Map(), 3, OPTS, undefined, { drop: true });
+    expect(withCounts).toEqual(sectionTags(doc(wordTf), new Map(), 3, OPTS));
+    expect(withCounts).toEqual(["path", "type", "安装"]);
+  });
+
+  it("不认任何具体词：换一批语言/语料的代码词同样生效", () => {
+    // Python 的 args/kwargs、SQL 的 select/from——机制不认识它们，只看"主要出现在代码里吗"
+    const counts = new Map([
+      ["args", { total: 6, inCode: 6 }],
+      ["select", { total: 2, inCode: 2 }],
+    ]);
+    const tags = sectionTags(doc({ args: 6, select: 2, 参数: 1 }), new Map(), 3, OPTS, undefined, { counts });
+    expect(tags).toEqual(["参数"]);
+  });
+
+  it("标题回声与五道过滤链先跑，代码块词那道追加在最后（次序不变）", () => {
+    // 标题词 ⓪ 先扣；停用词 ① 与单字 ③ 先滤；剩下两个候选再按代码占比处置
+    const counts = new Map([
+      ["配置", { total: 9, inCode: 9 }],
+      ["the", { total: 9, inCode: 9 }],
+    ]);
+    const tags = sectionTags(doc({ 配置: 9, the: 9, 安: 9, 部署: 1 }), new Map(), 3, OPTS, new Set(["配置"]), {
+      counts,
+    });
+    expect(tags).toEqual(["部署"]);
+  });
+});
+
+describe("codeWordCounts：逐行分布（与 wordTf 同源）", () => {
+  const tk = createIcuTokenizer();
+  const docOf = (lines: number[], wordTf: Record<string, number>): SearchSectionDoc => ({
+    id: "s-x",
+    lines,
+    tf: new Map(),
+    wordTf: new Map(Object.entries(wordTf)),
+  });
+
+  it("同一行里代码区间内的出现算 inCode，区间外的不算", () => {
+    // 行 1：`正文 path 与 `path` 行内代码` —— 第一个 path 在正文，第二个在反引号里
+    const text = "正文 path 与 `path` 行内代码";
+    const codeAt = text.indexOf("`path`");
+    const regions = { byLine: new Map([[1, [[codeAt, codeAt + 6] as const]]]) };
+    const counts = codeWordCounts(docOf([1], { path: 2 }), regions, () => text, tk);
+    expect(counts.get("path")).toEqual({ total: 2, inCode: 1 });
+  });
+
+  it("只统计本节拥有的行（别人的行不算进分母）", () => {
+    const lines = ["代码行 `npm`", "别的节 `npm` `npm`"];
+    const regions = {
+      byLine: new Map([
+        [1, [[lines[0].indexOf("`npm`"), lines[0].indexOf("`npm`") + 5] as const]],
+        [2, [[0, lines[1].length] as const]],
+      ]),
+    };
+    const counts = codeWordCounts(docOf([1], { npm: 1 }), regions, (n) => lines[n - 1], tk);
+    expect(counts.get("npm")).toEqual({ total: 1, inCode: 1 }); // 第 2 行的两次没进来
+  });
+
+  it("无代码区间 ⇒ 空表（调用方据此整道跳过）", () => {
+    expect(codeWordCounts(docOf([1], { npm: 1 }), undefined, () => "npm", tk).size).toBe(0);
+  });
+
+  it("出现次数按真实出现算（不因 Set 去重丢掉重复）", () => {
+    const text = "npm npm npm";
+    const counts = codeWordCounts(
+      docOf([1], { npm: 3 }),
+      { byLine: new Map([[1, [[0, 11] as const]]]) },
+      () => text,
+      tk,
+    );
+    expect(counts.get("npm")).toEqual({ total: 3, inCode: 3 });
   });
 });
 

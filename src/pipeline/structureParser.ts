@@ -39,6 +39,16 @@ export interface BlockSpan extends Span {
   codeFirstLine?: string;
 }
 
+/**
+ * 代码区间（UTF-16 码元偏移，左闭右开；2026-11-22 DESIGN 高重复标题文档适配 §四）。
+ * 只由 mdast 的 `code`（围栏 / 缩进，含围栏行与语言标记）与 `inlineCode` 节点产出——
+ * 绝不按 ``` 正则认围栏（§2.3）。tags 的「代码块词」判据读它。
+ */
+export interface CodeSpan {
+  start: number;
+  end: number;
+}
+
 export interface ParseResult {
   headings: HeadingDraft[]; // 树（≥2 个标题时使用）
   blocks: BlockSpan[]; // 根级块（段落/列表/代码等），降级分段用
@@ -53,6 +63,12 @@ export interface ParseResult {
    */
   frontmatterRange?: Span;
   lineCount: number;
+  /**
+   * 全文代码区间（2026-11-22 DESIGN 高重复标题文档适配 §四）：mdast 的 code 与 inlineCode 节点，
+   * 按 offset 升序、已合并相邻/重叠段。tags 的代码块词判据按它算「落在代码里的出现次数」。
+   * 只收真代码：HTML 块、表格、链接标题等不算。
+   */
+  codeSpans: CodeSpan[];
   /**
    * 解码正文的 Unicode 码点数（`for...of` 计，非 UTF-16 码元）：DESIGN 20261121 outline 的
    * `file_meta.char_count` 用它。解析期算一次，随 ParsedDoc 缓存，避免每次 outline 重扫。
@@ -71,6 +87,37 @@ function countCodePoints(text: string): number {
 }
 
 const parser = unified().use(remarkParse).use(remarkFrontmatter, ["yaml"]);
+
+/**
+ * 递归收集代码节点区间（mdast code / inlineCode）：按 position 的 offset 取，**不用行号**——
+ * CR-only 行尾那类文档的 mdast 行号会与产品自己的行表错位，offset 不受影响（2026-11-22 实测）。
+ * `code` 的区间含两侧围栏行与语言标记（remark 的 position 覆盖整块），这正是"代码块"该算的范围；
+ * `inlineCode` 的区间含两侧反引号。
+ */
+function collectCodeSpans(
+  node: { type: string; position?: { start: { offset?: number }; end: { offset?: number } }; children?: unknown[] },
+  out: CodeSpan[],
+): void {
+  if (node.type === "code" || node.type === "inlineCode") {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (typeof start === "number" && typeof end === "number" && end > start) out.push({ start, end });
+  }
+  for (const child of (node.children ?? []) as Array<typeof node>) collectCodeSpans(child, out);
+}
+
+/** 排序并合并相邻/重叠区间：判据只关心"某位置是否落在代码里"，合并后二分一次就够 */
+function mergeSpans(spans: CodeSpan[]): CodeSpan[] {
+  if (spans.length < 2) return spans;
+  const sorted = [...spans].sort((a, b) => a.start - b.start);
+  const out: CodeSpan[] = [{ ...sorted[0] }];
+  for (const span of sorted.slice(1)) {
+    const last = out[out.length - 1];
+    if (span.start <= last.end) last.end = Math.max(last.end, span.end);
+    else out.push({ ...span });
+  }
+  return out;
+}
 
 /** 文档头只取顶层 `key: value` 标量：嵌套结构/列表/锚点要真 YAML 解析器，而这里只给 Agent 判断相关性 */
 function readFrontmatter(raw: string): Record<string, string> {
@@ -116,9 +163,12 @@ export function parseStructure(source: string): ParseResult {
   const flat: Array<{ level: number; text: string; raw: string; startLine: number }> = [];
   const blocks: BlockSpan[] = [];
   const paragraphs: Span[] = [];
+  const codeSpans: CodeSpan[] = [];
   let frontmatter: Record<string, string> | undefined;
   let frontmatterRaw: string | undefined;
   let frontmatterRange: Span | undefined;
+
+  collectCodeSpans(tree, codeSpans);
 
   for (const node of tree.children) {
     const pos = node.position;
@@ -168,6 +218,7 @@ export function parseStructure(source: string): ParseResult {
     blocks,
     paragraphs,
     // 代码区间：整棵树递归收（代码可在列表项、引用块里嵌套），按 offset 排序合并
+    codeSpans: mergeSpans(codeSpans),
     ...(frontmatter && Object.keys(frontmatter).length > 0 ? { frontmatter } : {}),
     ...(frontmatterRaw && frontmatterRaw.trim().length > 0 ? { frontmatterRaw } : {}),
     // 空块（`---\n---`）无内容可命中，只在整个块有实际原文时才记录区间，避免误报 [frontmatter]

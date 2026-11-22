@@ -129,7 +129,7 @@ smart-read file.md "章节标题" > out.md   # 用 shell 重定向存文件
 ```
 
 - **同名节带显示序号**：同一父节下同一标题文本出现 ≥2 次时，从**第 2 个**起在标题后印 ` (n)`，第 1 个不加（不给普通文档制造无谓 diff）。例如日志类文档里 30 个同名节会印成 `## Tool: read`、`## Tool: read (2)`、…、`## Tool: read (30)`，抄任意一行回来都能唯一定位。序号只是**显示形态**：`section_id`、`title` 元数据、匹配用的原文标题都不变；它是自印格式，抄整行（带尾注与 tags）回来时与尾注一并剥掉再匹配。只抄 `## Tool: read`（不带序号）仍会回候选，服务端不猜。
-
+- tags 里的**代码块词会被降权或剔除**：每个候选词统计"落在代码块（围栏 / 缩进）与行内代码里的出现次数 ÷ 本节出现次数"，占比 ≥ 0.8 即视为代码词（默认剔除）。这条机制**不认任何词表**——日志文档里 JSON 参数的 `path`/`type`/`description` 因此自动消失，换成 Python 的 `args`/`kwargs` 或 SQL 的 `select`/`from` 同样生效；只出现在正文里的词不受影响。
 - 标题**不美化**：闭合井号 `## 标题 ##`、多余空格、行内标记一律原样保留，setext 标题（下面压 `====` 那种）就没有井号——因为"这一行逐字等于源文件那一行"比好看值钱。唯一的例外是**超长标题**：超过 2000 码位只留前 2000，并加 `...(over 2000 code points; truncated)`；实际发生截断时 notices 会说明，截断后的标题仍能抄回 `heading`。
 - 层级看井号，我们**不按深度补写**；`{}` 从**行尾往前**剥，所以标题里自己写成一串 `{5-24 4 2629}` 也能完整还原。
 
@@ -209,7 +209,7 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 
 - 目录一行一节：`title {start-end children_count size_bytes}`，可再跟 `[tags]`。`start/end` 是源文件真实行号，`children_count` 是直接子节数，`size_bytes` 是该节整棵子树的 UTF-8 字节数直印；tags 是正文超出标题的补充线索词。
 - **同名节显示序号**（2026-11-22）：同一父节下同一标题文本出现 ≥2 次时，第 2 个起在标题后印 ` (n)`，第 1 个不加。它只改显示：`section_id`、`title`、匹配用的原文标题都不变；抄 `heading="Tool: read (2)"` 能唯一定位第 2 个，只抄 `heading="Tool: read"` 仍回候选（不猜）。无重名的普通文档目录逐字节不变。
-
+- tags 的**代码块词**（2026-11-22）：候选词若「落在代码块 / 行内代码里的出现次数 ÷ 本节出现次数」≥ 0.8，按代码词处置（默认剔除，可配成只降权）。机制不认词表，`path`/`type`/`description` 这类 JSON 键名与任何语言的代码关键字因此自动消失；只出现在正文里的词不受影响。
 - `presentation.form`：`tree` = 未折叠、未瘦身的完整树呈现；`compact` = 导航成本过高时收掉正文首行追加；`flattened` = 有折叠或按段落组降级平铺。`folded_below_level` 给出默认折叠线，`children_count` 表达普通折叠省略的直接子节数；这些子节可用 `smart_read_section(section_line=..., depth=1)` 展开。例外是：只要某父节的直接子节清单会在 section 触顶截短，其全部直接子节无论多深都保留在 outline；后代仍逐父节判断，不整棵展开。实际折叠 notice 会说明这一例外。
 - 首窗 notices 解释目录行格式；续读窗不重复。目录超过整次响应 40 KB 或 2000 物理行任一预算时，`truncated=true` 并回 `next_outline_from_line` 与 `remaining_entries`，把游标和戳原样回传续读。
 - `file_meta` 给路径、格式、解码实际采用的编码（`encoding`，恒定出现且小写；UTF-8 文件为 `utf-8`）、`size_bytes`、`char_count` 与 `line_count`；`frontmatter` 单独给文档头。`size_bytes` 是磁盘原始字节（I/O 参考：随源文件编码而变）；`char_count` 是整个解码文档的 Unicode 码点数（含 frontmatter 与换行符/CR，`for...of` 计，emoji 记 1 而非 2），不随编码变；`line_count` 是整个文档的总行数，与行号坐标一致（最大合法行号 = `line_count`）。它恒返回 `fields`（顶层标量键值）。默认**不**回带逐字原文 `raw`，以省下每次 outline 的固定成本；此时 `raw_omitted_chars` 等于原文全长——你仍能据此看出文档头有多重、要不要再要。传 `frontmatter_raw=true` 才同时回带 `raw`（仍受 4000 字符上限截断），此时 `raw_omitted_chars` 报未交付的字符数（完整即 `0`）；只要有未交付部分，就会附一条可照抄的 `smart_read_outline(..., frontmatter_raw=true)` 提示。无文档头时 `payload.frontmatter` 在两种参数下都是 undefined。`structure_quality` 是**实验性特性，默认关闭**（2026-10-16）：需在配置文件里 `"structureQuality": { "enabled": true }` 显式开启，开启后给评分（`score`）、策略提示（`strategy_hint`）与四项文本指标。无标题文档回 `structure_level: "paragraphs"`，以 `(Paragraph group N)` 作为伪目录标题，不把它冒充真实章节。

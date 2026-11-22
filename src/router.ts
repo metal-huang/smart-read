@@ -246,8 +246,12 @@ function buildParsedDoc(
   const score = empty || !scoreEnabled ? undefined : scoreStructure(parse, totalBytes);
   const lineStarts = buildLineStarts(source);
   // 批 B：search 索引与大纲 tags 同源同建（裁定 4"一次建好两边用"），随解析产物进缓存。
-  // tags 候选源是按词切的 wordTf（DESIGN 20261009 裁定 T1），建索引时多跑一遍词切
-  const search = buildSearchIndex(indexed.roots, source, lineStarts, tagTokenizer);
+  // tags 候选源是按词切的 wordTf（DESIGN 20261009 裁定 T1），建索引时多跑一遍词切。
+  // 2026-11-22 代码区间一并传入：tags 的「代码块词」那道按它算占比（DESIGN 20261122 §四）
+  const search = buildSearchIndex(indexed.roots, source, lineStarts, {
+    tokenizer: tagTokenizer,
+    codeSpans: parse.codeSpans,
+  });
   // DESIGN 20261118：frontmatterRange 透传给 search 索引，供语法模式的 tag 行判定与结构奖励
   search.frontmatterRange = parse.frontmatterRange;
   const tags = buildAllTags(search, { maxTags: CONFIG.searchTagsMax, maxChars: CONFIG.searchTagChars }, tagTokenizer);

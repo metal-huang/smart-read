@@ -23,6 +23,7 @@ import { CONFIG } from "../config.js";
 import { tokenize, tokenizeForIndex, tokenizePreservingCase } from "./tokenizer.js";
 import { bm25Score, fuzzyExpand } from "./bm25.js";
 import { sliceLines } from "../pipeline/sectionIndexer.js";
+import type { CodeSpan } from "../pipeline/structureParser.js";
 import { createIcuTokenizer, type WordTokenizer } from "./wordTokenizer.js";
 import { parseQuerySyntax, type QueryField, type TermClause, type TermQuerySpec } from "./querySyntax.js";
 import type { IndexedNode, SearchRank } from "../types.js";
@@ -68,6 +69,11 @@ export interface SearchIndex {
   /** 原文与行偏移表（ParsedDoc 那份的引用，随文档版本共生死；命中行取词与渲染取原文都靠它） */
   source: string;
   lineStarts: number[];
+  /**
+   * 全文代码区间（UTF-16 码元偏移，左闭右开；来自 ParsedDoc.codeSpans，2026-11-22 DESIGN §四）。
+   * 大纲 tags 的「代码块词」判据用它算每个候选词落在代码里的占比；搜索打分不读它。
+   */
+  codeSpans: CodeSpan[];
 }
 
 /**
@@ -91,13 +97,20 @@ function ownedLines(node: IndexedNode): number[] {
   return lines;
 }
 
+export interface SearchIndexOptions {
+  /** 词级切词策略（大纲 tags 用，裁定 T2）。缺省 = 内置 ICU；入口按配置解析后传实例 */
+  tokenizer?: WordTokenizer;
+  /** 全文代码区间（tags 的代码块词判据，2026-11-22 DESIGN §四）；缺省 = 无代码区间 */
+  codeSpans?: readonly CodeSpan[];
+}
+
 export function buildSearchIndex(
   roots: IndexedNode[],
   source: string,
   lineStarts: number[],
-  /** 词级切词策略（大纲 tags 用，裁定 T2）。缺省 = 内置 ICU；入口按配置解析后传实例 */
-  tokenizer: WordTokenizer = createIcuTokenizer(),
+  opts: SearchIndexOptions = {},
 ): SearchIndex {
+  const tokenizer = opts.tokenizer ?? createIcuTokenizer();
   const docs: SearchSectionDoc[] = [];
   const lineOwner = new Map<number, string>();
   const anchorable = new Map<string, IndexedNode>();
@@ -165,6 +178,7 @@ export function buildSearchIndex(
     depthByDocId,
     source,
     lineStarts,
+    codeSpans: [...(opts.codeSpans ?? [])],
   };
 }
 
