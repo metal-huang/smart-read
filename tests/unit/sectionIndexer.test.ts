@@ -32,9 +32,57 @@ describe("slugify", () => {
     // 同前缀撞名靠既有同名去重后缀保唯一
     const src = `# 父\n\n## ${"同".repeat(5000)}甲\n\nx\n\n## ${"同".repeat(5000)}乙\n\ny\n`;
     const { roots } = indexSections(parseStructure(src));
-    const ids = roots[0]!.children.map((c) => c.id);
+    const ids = roots[0].children.map((c) => c.id);
     expect(new Set(ids).size).toBe(2);
     expect(ids[1]).toBe(`${ids[0]}-2`);
+  });
+});
+
+describe("同名节显示序号（2026-11-22 DESIGN 高重复标题文档适配 §三）", () => {
+  /** 30 个同名节的日志形态：目录上第 2 个起要能区分，第 1 个不许动 */
+  const LOG = Array.from({ length: 30 }, (_, i) => `## Tool: read\n\n第 ${i + 1} 轮的工具调用。\n`).join("\n");
+
+  it("同一父节下同题第 2 个起序号递增，第 1 个为 1", () => {
+    const { roots } = indexSections(parseStructure(`# 日志\n\n${LOG}`));
+    const children = roots[0].children;
+    expect(children).toHaveLength(30);
+    expect(children.map((c) => c.meta.titleOrdinal)).toEqual(Array.from({ length: 30 }, (_, i) => i + 1));
+  });
+
+  it("只改显示形态：section_id、title 元数据、slug 规则一律不变", () => {
+    const { roots, index } = indexSections(parseStructure(`# 日志\n\n${LOG}`));
+    const children = roots[0].children;
+    // title 逐字仍是原文标题行（D1 逐字保真）——序号是印刷层产物，不写进元数据
+    expect(children.every((c) => c.title === "## Tool: read")).toBe(true);
+    // id 沿用既有同名去重后缀（-2/-3…），与本方案的显示序号无关
+    expect(children[0].id).toBe("s-日志--tool-read");
+    expect(children[1].id).toBe("s-日志--tool-read-2");
+    expect(children[29].id).toBe("s-日志--tool-read-30");
+    expect(index.size).toBe(31);
+  });
+
+  it("不同父节下的同名标题各自从 1 起（跨父节不是「同名节」）", () => {
+    // 真实语料形态：每道题都挂 (1)思路 / (2)我的答案，串组计数会把它们全编号（2026-11-22 实测踩到）
+    const src = ["# 题集", "## 第1题", "#### （1）思路", "#### （2）我的答案", "## 第2题", "#### （1）思路"].join(
+      "\n\n",
+    );
+    const { roots } = indexSections(parseStructure(src));
+    const q1 = roots[0].children[0];
+    const q2 = roots[0].children[1];
+    expect(q1.children.map((c) => c.meta.titleOrdinal)).toEqual([1, 1]);
+    expect(q2.children.map((c) => c.meta.titleOrdinal)).toEqual([1]);
+  });
+
+  it("行内标记嵌套成空纯文本时不被折成同一键（***● 标题*** 这类）", () => {
+    // titleText 剥掉行内标记后是空串：按它分组会把互不相干的标题当成同名节
+    const src = ["# 甲", "### ***● 快捷键速查表***", "### ***● 10个超好用插件***"].join("\n\n");
+    const { roots } = indexSections(parseStructure(src));
+    expect(roots[0].children.map((c) => c.meta.titleOrdinal)).toEqual([1, 1]);
+  });
+
+  it("无重名的文档：每个节序号恒为 1（目录因此逐字节不变）", () => {
+    const { index } = indexSections(parseStructure(read("structured-3-levels.md")));
+    expect([...index.values()].every((n) => n.meta.titleOrdinal === 1)).toBe(true);
   });
 });
 
@@ -50,7 +98,7 @@ describe("稳定 id 与树装配", () => {
     expect(structureLevel).toBe("full");
     // 顶层仅 1 个 h1，二级 2 个 h2；代码块里的 # 行不算
     expect(roots).toHaveLength(1);
-    expect(roots[0]!.children).toHaveLength(2);
+    expect(roots[0].children).toHaveLength(2);
     expect(index.size).toBe(3);
   });
 

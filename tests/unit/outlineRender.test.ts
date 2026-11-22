@@ -15,6 +15,7 @@ import {
   paginateOutline,
   renderOutline,
   renderOutlineLines,
+  stripPrintedOrdinal,
   stripTruncMark,
   truncateHeading,
 } from "../../src/pipeline/outlineRender.js";
@@ -315,6 +316,7 @@ describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判�
       summary_preview: "",
       preview_line: 8,
       children_count: 0,
+      title_ordinal: 1,
       tags: [] as string[],
     };
     const at = Array.from({ length: CONFIG.outlineLineMaxChars }, () => "字").join("");
@@ -340,6 +342,91 @@ describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判�
       "## 配置 {5-24 4 2629}",
       "## 更狠 {1-1 0 1000} {2-2 0 2000}",
     ]);
+  });
+});
+
+describe("同名节显示序号（2026-11-22 DESIGN 高重复标题文档适配 §三）", () => {
+  /** 30 个同名节的日志形态：目录行是 Agent 唯一的定位凭据，第 2 个起必须能区分 */
+  const LOG = ["# 日志", ...Array.from({ length: 30 }, (_, i) => `## Tool: read\n\n第 ${i + 1} 轮。\n`)].join("\n");
+
+  it("第 1 个不加后缀，第 2 个起印 ` (n)`——只动显示，不动 title", () => {
+    const rendered = renderOutline(rootsOf(LOG), GOOD, Buffer.byteLength(LOG, "utf8"), OFF);
+    const lines = renderOutlineLines(rendered.entries, FLC).split("\n");
+    expect(lines[1].startsWith("## Tool: read {")).toBe(true); // 第 1 个：原样
+    expect(lines[2].startsWith("## Tool: read (2) {")).toBe(true);
+    expect(lines[3].startsWith("## Tool: read (3) {")).toBe(true);
+    expect(lines[30].startsWith("## Tool: read (30) {")).toBe(true);
+    // 元数据不变：title 逐字、section_id 走既有同名去重
+    expect(rendered.entries.filter((e) => e.level === 2).every((e) => e.title === "## Tool: read")).toBe(true);
+    expect(rendered.entries[1].section_id).toBe("s-日志--tool-read");
+    expect(rendered.entries[2].section_id).toBe("s-日志--tool-read-2");
+    expect(rendered.entries.map((e) => e.title_ordinal)).toEqual([1, ...Array.from({ length: 30 }, (_, i) => i + 1)]);
+  });
+
+  it("无重名的普通文档：目录逐字节不变（回归钉死）", () => {
+    const src = "# 甲\n\n正文。\n\n## 乙\n\n内容。\n\n## 丙\n\n内容。\n";
+    const rendered = renderOutline(rootsOf(src), GOOD, Buffer.byteLength(src, "utf8"), OFF);
+    const lines = renderOutlineLines(rendered.entries, FLC).split("\n");
+    // 逐行逐字等于"标题 + 尾注"，一个多余字符都不许有
+    for (const line of lines) expect(line).not.toMatch(/\(\d+\) \{/);
+    expect(lines[0]).toMatch(/^# 甲 \{\d+-\d+ \d+ \d+\}$/);
+    expect(rendered.entries.every((e) => e.title_ordinal === 1)).toBe(true);
+  });
+
+  it("序号在截断之后追加：超长标题仍是「前缀 + 截断标记 + 序号 + 尾注」", () => {
+    const at = Array.from({ length: CONFIG.outlineLineMaxChars }, () => "字").join("");
+    const entry: Entries[number] = {
+      section_id: "s-x",
+      title: `## ${at}再多一些`,
+      level: 2,
+      line_range: [7, 9],
+      size_bytes: 12,
+      summary_preview: "",
+      preview_line: 8,
+      children_count: 0,
+      title_ordinal: 2,
+      tags: [],
+    };
+    const line = outlineLine(entry);
+    expect(line).toContain(`...(over ${CONFIG.outlineLineMaxChars} code points; truncated)`);
+    expect(line).toMatch(/\(over \d+ code points; truncated\) \(2\) \{7-9 0 12\}$/);
+  });
+
+  it("还原器把序号从 title 里摘出来单列，title 仍与原文标题同形", () => {
+    const rendered = renderOutline(rootsOf(LOG), GOOD, Buffer.byteLength(LOG, "utf8"), OFF);
+    const wire = renderOutlineLines(rendered.entries, FLC);
+    const back = outlineEntries({ presentation: rendered.presentation, outline: wire });
+    expect(back[1].title).toBe("## Tool: read");
+    expect(back[1].title_ordinal).toBe(1);
+    expect(back[2].title).toBe("## Tool: read");
+    expect(back[2].title_ordinal).toBe(2);
+    // 还原出的坐标仍能一一对应
+    expect(back.map((e) => e.line_range[0])).toEqual(rendered.entries.map((e) => e.line_range[0]));
+  });
+});
+
+describe("stripPrintedOrdinal：只剥我们自己印的序号（与 stripTruncMark 同族）", () => {
+  it("剥 ≥2 的纯数字序号并回带那个数", () => {
+    expect(stripPrintedOrdinal("## Tool: read (2)")).toEqual({ text: "## Tool: read", ordinal: 2 });
+    expect(stripPrintedOrdinal("Thinking (30)")).toEqual({ text: "Thinking", ordinal: 30 });
+  });
+
+  it("`(1)` 不是我们的产品（第 1 个从不印后缀）：一个字符都不动", () => {
+    expect(stripPrintedOrdinal("## Tool: read (1)")).toEqual({ text: "## Tool: read (1)", ordinal: null });
+  });
+
+  it("真标题恰好以括号数字结尾：剥出来只当出现次序，匹配层先原样对", () => {
+    // `结论 (2026)` 与自印序号同形。剥出来只会拿去按"第 2026 次出现"筛——文档里没有这一节，
+    // 于是落到 miss 而不是误读（原样优先那一级在匹配层先跑，见 router 的 resolveByHeading）
+    expect(stripPrintedOrdinal("结论 (2026)")).toEqual({ text: "结论", ordinal: 2026 });
+    expect(stripPrintedOrdinal("(2)")).toEqual({ text: "(2)", ordinal: null });
+  });
+
+  it("非数字/无空格/不在末尾一律不剥", () => {
+    expect(stripPrintedOrdinal("结论 (二)")).toEqual({ text: "结论 (二)", ordinal: null });
+    expect(stripPrintedOrdinal("结论(2)")).toEqual({ text: "结论(2)", ordinal: null });
+    expect(stripPrintedOrdinal("结论 (2) 后缀")).toEqual({ text: "结论 (2) 后缀", ordinal: null });
+    expect(stripPrintedOrdinal("结论")).toEqual({ text: "结论", ordinal: null });
   });
 });
 

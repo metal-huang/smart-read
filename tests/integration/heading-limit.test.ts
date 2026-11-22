@@ -137,6 +137,7 @@ describe("heading 与目录显示凭据的兼容性", () => {
       summary_preview: "",
       preview_line: 0,
       children_count: 9_999_999,
+      title_ordinal: 1,
       tags,
     });
     expect(maximal).toBe(`${`## ${"题".repeat(CONFIG.outlineLineMaxChars - 3)}`}${suffix}${trailer}${tagsText}`);

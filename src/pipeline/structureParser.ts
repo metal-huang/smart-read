@@ -12,6 +12,13 @@ import type { Heading } from "mdast";
 export interface HeadingDraft {
   level: number;
   titleText: string; // 去行内标记后的纯文本（NFC），只服务 slug；wire 的 title 取原文行（设计 §6 D1）
+  /**
+   * 该标题节点自己的源文本切片（mdast 的 offset 起止，含行内标记与 setext 下划线行）。
+   * 2026-11-22 用它做「同一标题文本」的判等键：`titleText` 剥掉行内标记后，`***● 插件***` 这类
+   * 嵌套强调会变成空串，一批互不相干的标题因此折成同一个键；而按 offset 切片与行号口径无关，
+   * 不受 CR-only 行尾那类行号错位影响。
+   */
+  rawText: string;
   startLine: number; // 1-based
   children: HeadingDraft[];
 }
@@ -106,7 +113,7 @@ function firstMeaningfulLine(text: string): string | undefined {
 export function parseStructure(source: string): ParseResult {
   const tree = parser.parse(source);
 
-  const flat: Array<{ level: number; text: string; startLine: number }> = [];
+  const flat: Array<{ level: number; text: string; raw: string; startLine: number }> = [];
   const blocks: BlockSpan[] = [];
   const paragraphs: Span[] = [];
   let frontmatter: Record<string, string> | undefined;
@@ -117,7 +124,9 @@ export function parseStructure(source: string): ParseResult {
     const pos = node.position;
     if (!pos) continue;
     if (node.type === "heading") {
-      flat.push({ level: node.depth, text: headingText(node), startLine: pos.start.line });
+      // offset 切片取该标题节点自己的源文本（含行内标记）：判等键，见 HeadingDraft.rawText
+      const raw = source.slice(pos.start.offset ?? 0, pos.end.offset ?? 0);
+      flat.push({ level: node.depth, text: headingText(node), raw, startLine: pos.start.line });
     } else if (node.type === "yaml") {
       const raw = (node as { value: string }).value;
       frontmatter = readFrontmatter(raw);
@@ -141,7 +150,13 @@ export function parseStructure(source: string): ParseResult {
   const roots: HeadingDraft[] = [];
   const stack: HeadingDraft[] = [];
   for (const h of flat) {
-    const draft: HeadingDraft = { level: h.level, titleText: h.text, startLine: h.startLine, children: [] };
+    const draft: HeadingDraft = {
+      level: h.level,
+      titleText: h.text,
+      rawText: h.raw,
+      startLine: h.startLine,
+      children: [],
+    };
     while (stack.length > 0 && stack[stack.length - 1].level >= h.level) stack.pop();
     if (stack.length > 0) stack[stack.length - 1].children.push(draft);
     else roots.push(draft);
@@ -152,6 +167,7 @@ export function parseStructure(source: string): ParseResult {
     headings: roots,
     blocks,
     paragraphs,
+    // 代码区间：整棵树递归收（代码可在列表项、引用块里嵌套），按 offset 排序合并
     ...(frontmatter && Object.keys(frontmatter).length > 0 ? { frontmatter } : {}),
     ...(frontmatterRaw && frontmatterRaw.trim().length > 0 ? { frontmatterRaw } : {}),
     // 空块（`---\n---`）无内容可命中，只在整个块有实际原文时才记录区间，避免误报 [frontmatter]

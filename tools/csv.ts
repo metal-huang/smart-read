@@ -22,6 +22,21 @@ const OUTLINE_LINE =
  * 文本段要求非空白起头（索引期 preview 已 trim）：`-  ` 双空格前缀直接不认——那是对外形态的偏差，不是可读变体。 */
 const FIRST_LINE_ROW = /^- (?<text>\S.*) \{(?<line>\d+)\}$/;
 
+/**
+ * 同名节显示序号（2026-11-22 DESIGN 高重复标题文档适配 §三）：第 2 个起标题后印 ` (n)`。
+ * 还原时把它从 title 里摘出来单独记账——`title` 因此仍是原文标题，与 section 的 `title` 元数据同形。
+ * 只认 ≥2 的纯数字：第 1 个从不印后缀，`(1)` 不是印刷层产物。
+ */
+function splitOrdinal(title: string): { title: string; ordinal: number } {
+  const at = title.lastIndexOf(" (");
+  if (at <= 0 || !title.endsWith(")")) return { title, ordinal: 1 };
+  const digits = title.slice(at + 2, -1);
+  if (digits.length === 0) return { title, ordinal: 1 };
+  for (const c of digits) if (c < "0" || c > "9") return { title, ordinal: 1 };
+  const ordinal = Number(digits);
+  return ordinal >= 2 ? { title: title.slice(0, at), ordinal } : { title, ordinal: 1 };
+}
+
 /** 尾注里的规模：2026-10-09 起直印 UTF-8 字节数（k 缩写形废止），此处直接取数即可精确断言 */
 function parseScale(text: string): number {
   return Number(text);
@@ -41,15 +56,18 @@ export function outlineEntries(structure: { presentation: { encoding: string }; 
   for (const line of text.split("\n")) {
     const got = OUTLINE_LINE.exec(line)?.groups;
     if (got) {
+      const printed = splitOrdinal(got.title);
       entries.push({
         section_id: "",
-        title: got.title,
-        level: /^#+/.test(got.title) ? got.title.match(/^#+/)![0].length : 0,
+        title: printed.title,
+        level: /^#+/.test(printed.title) ? printed.title.match(/^#+/)![0].length : 0,
         line_range: [Number(got.start), Number(got.end)] as [number, number],
         size_bytes: parseScale(got.scale),
         summary_preview: "",
         preview_line: 0,
         children_count: Number(got.children),
+        // 显示序号单列回带（2026-11-22）：title 仍是原文标题，序号是印刷层产物
+        title_ordinal: printed.ordinal,
         // 词表词不可能含 ", "，直接切（还原有损：tags 截断与词频序以外的信息本来就不可见）
         tags: got.tags === undefined || got.tags === "" ? [] : got.tags.split(", "),
       });

@@ -49,6 +49,7 @@ function outlineEntry(overrides: Partial<OutlineEntry> = {}): OutlineEntry {
     summary_preview: "",
     preview_line: 0,
     children_count: 0,
+    title_ordinal: 1,
     tags: [],
     ...overrides,
   };

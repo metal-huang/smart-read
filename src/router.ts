@@ -39,9 +39,11 @@ import { detect } from "./pipeline/formatDetector.js";
 import { decodeBytes, sniffBom } from "./pipeline/textDecoder.js";
 import { buildLineStarts, indexSections, sliceLines } from "./pipeline/sectionIndexer.js";
 import {
+  ordinalSuffix,
   paginateOutline,
   renderOutline,
   renderOutlineLines,
+  stripPrintedOrdinal,
   stripTruncMark,
   truncateHeading,
   type OutlineLimits,
@@ -904,6 +906,33 @@ function headingForms(raw: string): { text: string; stripped: string } {
   return { text: t, stripped: stripMarker(t) };
 }
 
+/**
+ * 标题的**剥自印层**候选（裁定 27 第四级 + 2026-11-22 DESIGN 高重复标题文档适配 §三）。
+ * 从目录行最外层往里逐层剥我们自印的格式，每层产出一个可再比的形态：
+ * ① 整行抄回来 ⇒ 先剥 ` [tags]` 与 ` {起-止 子节数 规模}` 尾注（裁定 27）；
+ * ② 再剥同名节显示序号 ` (n)`（第 2 个起才印），并把 n 带出去做出现次序消歧；
+ * ③ 最后剥截断标记（超长标题被截后印的可见后缀）。
+ * **带序号的形态排在前面**：抄回来的 `Tool: read (2)` 最具体的解释就是"第 2 次出现"，
+ * 退化成不带序号的 `Tool: read` 只会退回一堆候选。
+ * 只产出**比原文短**的形态；调用方先原样对、全落空才用这一串（真标题恰好撞自印格式时原样优先）。
+ */
+function peeledHeadingForms(raw: string): Array<{ text: string; ordinal: number | null }> {
+  const tail = stripPrintedTail(raw);
+  const bases = tail !== null ? [tail, raw.trim()] : [raw.trim()];
+  const withOrdinal: Array<{ text: string; ordinal: number | null }> = [];
+  const plain: Array<{ text: string; ordinal: number | null }> = [];
+  for (const base of bases) {
+    const { text, ordinal } = stripPrintedOrdinal(base);
+    if (ordinal === null) continue;
+    withOrdinal.push({ text, ordinal });
+    // 序号之后可能还压着截断标记（`标题...(over N code points; truncated) (2)`）——一并剥掉再比
+    const untruncated = stripTruncMark(text).trim();
+    if (untruncated !== text.trim() && untruncated !== "") withOrdinal.push({ text: untruncated, ordinal });
+  }
+  if (tail !== null) plain.push({ text: tail, ordinal: null });
+  return [...withOrdinal, ...plain];
+}
+
 /** 节点侧的 `stripped` 按 `level` 剥它该带的那几个井号——井号数是 mdast 给的真值，不在字符串上重猜结构 */
 function nodeForms(node: IndexedNode): { text: string; stripped: string } {
   const text = stripTruncMark(node.title.trim()).trim();
@@ -917,10 +946,15 @@ const nodeHeading = (node: IndexedNode): string => nodeForms(node).stripped;
 /**
  * 失败/提示文案里回声节标题的统一限长（2026-10-09 台账 P1-11）：node.title 是标题行原文、
  * 长度只受文件上限约束，6000 码位标题进 miss/notice 文本就是 18 KB 一条。截断带同族可见标记。
+ * 2026-11-22 起带上目录行印的显示序号——失败响应里给出的候选必须与目录上印的逐字一致，
+ * 抄回来才定位得到（`Tool: read (2)`）；第 1 个与普通节不带后缀。
  */
 const echoTitle = (text: string): string => truncateHeading(text, CONFIG.sectionMetaTitleChars);
 
-const headingLabel = (node: IndexedNode): string => `"${echoTitle(nodeHeading(node))}" at line ${node.lineRange[0]}`;
+const nodeDisplayTitle = (node: IndexedNode): string =>
+  echoTitle(nodeHeading(node)) + ordinalSuffix(node.meta.titleOrdinal ?? 1);
+
+const headingLabel = (node: IndexedNode): string => `"${nodeDisplayTitle(node)}" at line ${node.lineRange[0]}`;
 
 /** 与给定行号最近的一节（区间外的垂直距离优先，等距取靠前的）——查无时要能给"可抄的坐标" */
 function nearestNode(nodes: IndexedNode[], line: number): IndexedNode | undefined {
@@ -1014,9 +1048,43 @@ function disambiguate(picked: IndexedNode[], line: number | undefined): IndexedN
   return Math.abs(nearest.lineRange[0] - line) < Math.abs(runnerUp.lineRange[0] - line) ? [nearest] : picked;
 }
 
+/**
+ * 按自印序号消歧（2026-11-22 DESIGN 高重复标题文档适配 §三）：`Tool: read (2)` 只留**第 2 次出现**的那节。
+ * 序号来自索引期的 `titleOrdinal`（与目录行印刷同一真源），所以"目录上印的"与"匹配时认的"不可能分叉。
+ * 命中的节点里没有该次序时返回空数组——那是真查无，不退回"按标题给一堆候选"（调用方会走到 miss）。
+ */
+function byOrdinal(picked: IndexedNode[], ordinal: number): IndexedNode[] {
+  return picked.filter((n) => (n.meta.titleOrdinal ?? 1) === ordinal);
+}
+
 const byLineAsc = (nodes: IndexedNode[]): IndexedNode[] => [...nodes].sort((a, b) => a.lineRange[0] - b.lineRange[0]);
 
-/** 按标题定位（裁定 24 的主路径；裁定 27 加第四级——三级全落空后剥自印尾注再完整跑一遍） */
+/**
+ * 剥自印层后重对（裁定 27 第四级 + 2026-11-22 序号）：逐层剥、逐层试，第一个有命中的形态胜出。
+ * 每层都先按出现次序（若抄回来的带 `(n)`）筛，再按行号就近——两个消歧器都要求"消得掉"，
+ * 消不掉就原样返回多解清单（不猜）。
+ */
+function matchPeeled(
+  nodes: IndexedNode[],
+  raw: string,
+  line: number | undefined,
+): { picked: IndexedNode[]; effective: { text: string; stripped: string } } | null {
+  for (const peeled of peeledHeadingForms(raw)) {
+    const reWant = headingForms(peeled.text);
+    if (reWant.stripped === "") continue;
+    let rePicked = matchByHeading(nodes, reWant);
+    if (rePicked.length === 0) continue;
+    if (peeled.ordinal !== null) rePicked = byOrdinal(rePicked, peeled.ordinal);
+    if (rePicked.length === 0) continue;
+    return { picked: disambiguate(rePicked, line), effective: reWant };
+  }
+  return null;
+}
+
+/**
+ * 按标题定位（裁定 24 的主路径；裁定 27 加第四级——三级全落空后剥自印尾注再完整跑一遍；
+ * 2026-11-22 加同名节显示序号：` (n)` 属自印格式，剥尾时一并剥掉，再按剥后原题 + 出现次序消歧）。
+ */
 function resolveByHeading(
   p: ParsedDoc,
   nodes: IndexedNode[],
@@ -1030,18 +1098,13 @@ function resolveByHeading(
   let effective = want;
   let picked = disambiguate(matchByHeading(nodes, effective), args.section_line);
   if (picked.length === 0) {
-    // 裁定 27 第四级：先原样对、全落空才剥了重对——真标题恰好撞尾注格式（如 `配置 {5-20 2 332}`）时
-    // 原样优先命中它自己，不会被误剥。剥尾只剥我们自印的格式，普通超长文字不受影响（"只进候选"底线不动）
-    const bare = stripPrintedTail(args.heading!);
-    if (bare !== null) {
-      const reWant = headingForms(bare);
-      if (reWant.stripped !== "") {
-        const rePicked = disambiguate(matchByHeading(nodes, reWant), args.section_line);
-        if (rePicked.length > 0) {
-          effective = reWant;
-          picked = rePicked;
-        }
-      }
+    // 先原样对、全落空才剥了重对——真标题恰好撞尾注格式（如 `配置 {5-20 2 332}`）时
+    // 原样优先命中它自己，不会被误剥。剥尾只剥我们自印的格式（尾注 / tags / 显示序号 / 截断标记），
+    // 普通超长文字不受影响（"只进候选"底线不动）
+    const peeled = matchPeeled(nodes, args.heading!, args.section_line);
+    if (peeled !== null) {
+      effective = peeled.effective;
+      picked = peeled.picked;
     }
   }
   if (picked.length === 0) {

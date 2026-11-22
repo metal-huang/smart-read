@@ -105,6 +105,8 @@ function toEntry(node: IndexedNode, tags: readonly string[]): OutlineEntry {
     summary_preview: node.preview,
     preview_line: node.previewLine,
     children_count: node.children.length,
+    // 同名节显示序号（2026-11-22 DESIGN §三）：真源在索引器，缺省 1 = 不印后缀
+    title_ordinal: node.meta.titleOrdinal ?? 1,
     tags: [...tags],
   };
 }
@@ -207,6 +209,42 @@ export function renderOutline(
  * 精确值同源：尾注印的就是 size_bytes 本身。
  */
 
+/**
+ * 同名节显示序号（2026-11-22 DESIGN 高重复标题文档适配 §三）：同一父节下同一标题文本的第 2 个起，
+ * 在**显示标题**后印 ` (n)`；第 1 个不印（普通文档因此逐字节不变）。
+ *
+ * 序号是**印刷层**产物，不是标题的一部分：`section_id`、`title` 元数据、匹配用的原文标题都不变。
+ * 它是自印格式，所以剥自印尾巴（裁定 27 第四级）时与尾注、tags 一并剥掉——本文件同时是
+ * 印刷与剥除两端的唯一定义处（`stripPrintedOrdinal`），两侧格式不可能各走一路。
+ */
+export function ordinalSuffix(ordinal: number): string {
+  return ordinal >= 2 ? ` (${ordinal})` : "";
+}
+
+/** 自印序号段的形态：` (2)`、` (30)`——空白 + 圆括号 + 纯数字 */
+const ORDINAL_HEAD = " (";
+const ORDINAL_TAIL = ")";
+
+/**
+ * 剥掉标题末尾的自印序号（与 `stripTruncMark` / `stripPrintedTail` 同族：只剥我们自己印的格式）。
+ * `ordinal` 回带剥下来的那个数，调用方据此按出现次序消歧；没剥到即 null，原文一个字符都不动。
+ * 只认 ≥2 的序号——第 1 个从不印后缀，`(1)` 不是我们的产品，剥了就是改写调用方的输入。
+ */
+export function stripPrintedOrdinal(raw: string): { text: string; ordinal: number | null } {
+  if (!raw.endsWith(ORDINAL_TAIL)) return { text: raw, ordinal: null };
+  const head = raw.lastIndexOf(ORDINAL_HEAD);
+  if (head === -1) return { text: raw, ordinal: null };
+  const digits = raw.slice(head + ORDINAL_HEAD.length, raw.length - ORDINAL_TAIL.length);
+  if (digits.length === 0) return { text: raw, ordinal: null };
+  for (const c of digits) {
+    if (c < "0" || c > "9") return { text: raw, ordinal: null };
+  }
+  const ordinal = Number(digits);
+  if (ordinal < 2) return { text: raw, ordinal: null };
+  const text = raw.slice(0, head);
+  return text.trim() === "" ? { text: raw, ordinal: null } : { text, ordinal };
+}
+
 /** 按码位取前 n 个字符（标题与正文首行都可能含 emoji 代理对，不按 UTF-16 码元切半） */
 function takeChars(text: string, n: number): string {
   const chars = Array.from(text);
@@ -272,7 +310,8 @@ export function outlineLine(entry: OutlineEntry): string {
   const [start, end] = entry.line_range;
   const tags = entry.tags.length > 0 ? ` [${entry.tags.join(", ")}]` : "";
   const note = ` {${start}-${end} ${entry.children_count} ${entry.size_bytes}}${tags}`;
-  return truncateHeading(entry.title) + note;
+  // 同名节显示序号（2026-11-22 DESIGN §三）：第 2 个起印在标题后、尾注前；第 1 个与普通节逐字节不变
+  return truncateHeading(entry.title) + ordinalSuffix(entry.title_ordinal) + note;
 }
 
 /** 开关打开时追加的那一行：`- 正文首行前 N 字… {那句话自己的行号}`（裁定 21 细节①② + 补判④） */

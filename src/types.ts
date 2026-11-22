@@ -166,6 +166,12 @@ export interface SectionMeta {
    */
   directBytes: number;
   isChunk?: boolean;
+  /**
+   * 同一父节下同一标题文本的出现次序（1 基，2026-11-22 DESIGN 高重复标题文档适配 §三）。
+   * **唯一真源**：目录行的显示序号（第 2 个起印 ` (n)`）与 section 的标题消歧都读它，
+   * 因此两处永远同口径。不进 wire——`section_id`、`title`、匹配用的原文标题都不因它改变。
+   */
+  titleOrdinal?: number;
 }
 
 /** 带导航元数据的索引节点（children 收窄为 IndexedNode，递归树） */
@@ -190,6 +196,12 @@ export interface OutlineEntry {
   /** `summary_preview` 那句自己的行号（裁定 21 补④：追加行末尾报它，不报整节范围） */
   preview_line: number;
   children_count: number;
+  /**
+   * 本节在**同一父节、同一标题文本**里的出现次序（1 基，2026-11-22 DESIGN 高重复标题文档适配 §三）。
+   * 只服务目录行的显示序号：第 2 个起渲染成 `标题 (n)`，第 1 个不加（不给普通文档制造无谓 diff）。
+   * 它不是标题的一部分——`title` 逐字仍是原文标题行，匹配用的也是原文标题。
+   */
+  title_ordinal: number;
   /** 本节 tags（DESIGN 20261009 裁定 T1/T6）：正文里超出标题的补充线索词——标题词已全额扣除、
    *  扣完为空则空数组；top 5、每个 ≤20 码位、按词频降序；渲染在尾注后 `[a, b]` */
   tags: string[];

@@ -182,17 +182,36 @@ export function indexSections(parse: ParseResult): IndexResult {
   // pass 1：分配 id（父路径 slug 连接 + 完整路径同名去重）与同级邻位（E 裁定：只留 prev/next/总数）
   const info = new Map<
     HeadingDraft,
-    { id: string; parentId?: string; prevSiblingId?: string; nextSiblingId?: string; siblingsTotal: number }
+    {
+      id: string;
+      parentId?: string;
+      prevSiblingId?: string;
+      nextSiblingId?: string;
+      siblingsTotal: number;
+      titleOrdinal: number;
+    }
   >();
   const seen = new Map<string, number>();
+  /**
+   * 同一父节下同一标题文本的出现次序（2026-11-22 DESIGN §三）：只统计**同一组兄弟**里的同题重复，
+   * 第 1 个记 1、第 2 个记 2……判等用的是**标题原文行**（目录上印的就是它，D1 逐字保真），
+   * 不用 `HeadingDraft.titleText`——那是剥掉行内标记后的纯文本，`***● 插件***` 这类嵌套强调会被
+   * 剥成空串，把一批互不相干的标题折成同一个键（2026-11-22 真实语料实测踩到）。
+   * 计数表**每组兄弟各建一份**（在 `assignIds` 内部新建）：跨父节的同名标题不是"同名节"，
+   * 真实语料里每道题都挂着 `（1）思路 / （2）我的答案` 这种模板化子标题，串组计数会全给它们编号。
+   */
   const assignIds = (nodes: HeadingDraft[], parentPath: string | null, parentId?: string): void => {
+    const ordinals = new Map<string, number>();
     // 先算本组所有 id（邻位需要完整组的文档序）
     const group = nodes.map((h) => {
       const own = slugify(h.titleText);
       const fullPath = parentPath === null ? own : `${parentPath}--${own}`;
       const n = (seen.get(fullPath) ?? 0) + 1;
       seen.set(fullPath, n);
-      return { draft: h, id: `s-${fullPath}${n > 1 ? `-${n}` : ""}` };
+      const printed = h.rawText.trimEnd();
+      const ordinal = (ordinals.get(printed) ?? 0) + 1;
+      ordinals.set(printed, ordinal);
+      return { draft: h, id: `s-${fullPath}${n > 1 ? `-${n}` : ""}`, titleOrdinal: ordinal };
     });
     const groupIds = group.map((g) => g.id);
     group.forEach((g, i) => {
@@ -202,6 +221,7 @@ export function indexSections(parse: ParseResult): IndexResult {
         prevSiblingId: groupIds[i - 1],
         nextSiblingId: groupIds[i + 1],
         siblingsTotal: groupIds.length - 1,
+        titleOrdinal: g.titleOrdinal,
       });
       const childPath =
         parentPath === null ? slugify(g.draft.titleText) : `${parentPath}--${slugify(g.draft.titleText)}`;
@@ -231,6 +251,7 @@ export function indexSections(parse: ParseResult): IndexResult {
         prevSiblingId: meta.prevSiblingId,
         nextSiblingId: meta.nextSiblingId,
         siblingsTotal: meta.siblingsTotal,
+        titleOrdinal: meta.titleOrdinal,
       },
     );
     node.children = draft.children.map(build);

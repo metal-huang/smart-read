@@ -128,6 +128,8 @@ smart-read file.md "章节标题" > out.md   # 用 shell 重定向存文件
 （用 tags 判断这节额外讲了什么、要不要下钻；某节 tags 为空说明该节内容基本被标题覆盖，就不印）
 ```
 
+- **同名节带显示序号**：同一父节下同一标题文本出现 ≥2 次时，从**第 2 个**起在标题后印 ` (n)`，第 1 个不加（不给普通文档制造无谓 diff）。例如日志类文档里 30 个同名节会印成 `## Tool: read`、`## Tool: read (2)`、…、`## Tool: read (30)`，抄任意一行回来都能唯一定位。序号只是**显示形态**：`section_id`、`title` 元数据、匹配用的原文标题都不变；它是自印格式，抄整行（带尾注与 tags）回来时与尾注一并剥掉再匹配。只抄 `## Tool: read`（不带序号）仍会回候选，服务端不猜。
+
 - 标题**不美化**：闭合井号 `## 标题 ##`、多余空格、行内标记一律原样保留，setext 标题（下面压 `====` 那种）就没有井号——因为"这一行逐字等于源文件那一行"比好看值钱。唯一的例外是**超长标题**：超过 2000 码位只留前 2000，并加 `...(over 2000 code points; truncated)`；实际发生截断时 notices 会说明，截断后的标题仍能抄回 `heading`。
 - 层级看井号，我们**不按深度补写**；`{}` 从**行尾往前**剥，所以标题里自己写成一串 `{5-24 4 2629}` 也能完整还原。
 
@@ -206,6 +208,8 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 | `include_hints` | 可选布尔，默认 `false`。为 false 时 `next_actions_hint` 不附固定教学样例（`smart_read_section` 下钻样例与 `smart_read_search` 样例）；功能型 hint 无条件保留，无任何 hint 时该字段整体省略。为 true 时逐字追加两条教学样例 |
 
 - 目录一行一节：`title {start-end children_count size_bytes}`，可再跟 `[tags]`。`start/end` 是源文件真实行号，`children_count` 是直接子节数，`size_bytes` 是该节整棵子树的 UTF-8 字节数直印；tags 是正文超出标题的补充线索词。
+- **同名节显示序号**（2026-11-22）：同一父节下同一标题文本出现 ≥2 次时，第 2 个起在标题后印 ` (n)`，第 1 个不加。它只改显示：`section_id`、`title`、匹配用的原文标题都不变；抄 `heading="Tool: read (2)"` 能唯一定位第 2 个，只抄 `heading="Tool: read"` 仍回候选（不猜）。无重名的普通文档目录逐字节不变。
+
 - `presentation.form`：`tree` = 未折叠、未瘦身的完整树呈现；`compact` = 导航成本过高时收掉正文首行追加；`flattened` = 有折叠或按段落组降级平铺。`folded_below_level` 给出默认折叠线，`children_count` 表达普通折叠省略的直接子节数；这些子节可用 `smart_read_section(section_line=..., depth=1)` 展开。例外是：只要某父节的直接子节清单会在 section 触顶截短，其全部直接子节无论多深都保留在 outline；后代仍逐父节判断，不整棵展开。实际折叠 notice 会说明这一例外。
 - 首窗 notices 解释目录行格式；续读窗不重复。目录超过整次响应 40 KB 或 2000 物理行任一预算时，`truncated=true` 并回 `next_outline_from_line` 与 `remaining_entries`，把游标和戳原样回传续读。
 - `file_meta` 给路径、格式、解码实际采用的编码（`encoding`，恒定出现且小写；UTF-8 文件为 `utf-8`）、`size_bytes`、`char_count` 与 `line_count`；`frontmatter` 单独给文档头。`size_bytes` 是磁盘原始字节（I/O 参考：随源文件编码而变）；`char_count` 是整个解码文档的 Unicode 码点数（含 frontmatter 与换行符/CR，`for...of` 计，emoji 记 1 而非 2），不随编码变；`line_count` 是整个文档的总行数，与行号坐标一致（最大合法行号 = `line_count`）。它恒返回 `fields`（顶层标量键值）。默认**不**回带逐字原文 `raw`，以省下每次 outline 的固定成本；此时 `raw_omitted_chars` 等于原文全长——你仍能据此看出文档头有多重、要不要再要。传 `frontmatter_raw=true` 才同时回带 `raw`（仍受 4000 字符上限截断），此时 `raw_omitted_chars` 报未交付的字符数（完整即 `0`）；只要有未交付部分，就会附一条可照抄的 `smart_read_outline(..., frontmatter_raw=true)` 提示。无文档头时 `payload.frontmatter` 在两种参数下都是 undefined。`structure_quality` 是**实验性特性，默认关闭**（2026-10-16）：需在配置文件里 `"structureQuality": { "enabled": true }` 显式开启，开启后给评分（`score`）、策略提示（`strategy_hint`）与四项文本指标。无标题文档回 `structure_level: "paragraphs"`，以 `(Paragraph group N)` 作为伪目录标题，不把它冒充真实章节。
@@ -223,7 +227,7 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 | `start_from_line` | 可省；从该源行所在段落起点开始交付，节首之前的内容不交付 |
 
 - 提供 `heading` 时须非空且最多 2500 Unicode 码位；2501 起是用法错误（`-32602`），不是 in-band 查无。错误会指引更长的源标题改用目录截断显示形态或 `section_line`。
-- `heading` 依次尝试：整行照抄、只抄标题文字、截断标题前缀；前三级全落空后才剥 outline 自印的 `[tags]` 与 `{起-止 子节数 规模}` 尾注再重跑前三级。真标题与尾注格式相撞时先原样匹配；多解用 `section_line` 严格就近消歧，消不了就回候选，不猜。
+- `heading` 依次尝试：整行照抄、只抄标题文字、截断标题前缀；前三级全落空后才剥 outline 自印的 `[tags]`、`{起-止 子节数 规模}` 尾注与同名节显示序号 ` (n)`，再重跑前三级。真标题与尾注格式相撞时先原样匹配；多解用 `section_line` 严格就近消歧，消不了就回候选，不猜。抄 ` (n)` 回来时按出现次序唯一定位（`Tool: read (2)` = 第 2 个同名节）。
 - 同戳而坐标不一致时照读当前定位并 notices 报新范围；查无回 in-band `error` 和可抄坐标。`section_line` 落在首标题前散行区时直读该区域整体原文，`section_id` 与 `section_path` 为 null。
 - `content_offset` 与 `start_from_line` 同给时前者优先。`start_from_line` 落进子节时 notices 给子节凭据，落出本节时业务失败；从节中开始时 notices 明确节首之前未交付。
 - `truncated=true` 时必有 `next_content_offset`；到末尾后游标为 null，继续从末尾请求不会伪造剩余内容。
