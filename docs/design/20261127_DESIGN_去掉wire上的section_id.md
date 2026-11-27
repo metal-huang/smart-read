@@ -1,6 +1,7 @@
 # DESIGN：从 wire 去掉 section_id（内部索引保留）
 
-> 日期：2026-11-27 · 状态：**方向已拍板（用户 2026-11-27 批准），实现已落地，待独立审查收口**
+> **交付状态：已完结，定稿日期 2026-11-27。** 查证：`git log bbaf78f..61d60f5`（设计 `bbaf78f` + 补依据 `bb49057` / 实现 `b193714` / P2 订正 `61d60f5`）；定向测试 `tests/integration/m2-actions.test.ts`；`npm run check:fast`。
+> 日期：2026-11-27 · 状态：**已实现并审查收口（2026-11-28）**。跨模型独立审查（GLM）放行，无 P0/P1，2 条 P2 已在 `61d60f5` 处置，收口记录见落地记末尾。
 > 范围：`payload.section_id` 与 `children[].section_id` 不再回带。内部 `p.index`、tags 键、paragraph_map 缓存键、search 桶 id 一律不变。
 >
 > **实现记录**：[IMPL 去掉 wire 上的 section_id](../tech/impl/20261127_IMPL_去掉wire上的section_id.md)（字节前后对照、常量重标依据、测试改动清单、验收对照、未验项）。本文只留方案与裁定，落地细节不并回本文。
