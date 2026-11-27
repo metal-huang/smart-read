@@ -7,9 +7,16 @@ import { capSectionChildren, truncateHeading, type SectionChildWire } from "./ou
 import { sliceLines } from "./sectionIndexer.js";
 import type { IndexedNode, ParagraphMap, SectionHandle } from "../types.js";
 
+/**
+ * section 响应 payload 的出网形态。
+ *
+ * 2026-11-27（DESIGN 去掉wire上的section_id）：内容寻址的 `section_id` 已从 wire 移除——顶层与
+ * `children[]` 都不再回带。内部索引仍按它键控（`ParsedDoc.index`、tags 键、`paragraphMapCache`、
+ * `SearchSectionDoc.id`），但**它从来不是入参**（入口只有 `heading` / `section_line`），回带它只增体积；
+ * 且它内嵌同名去重后缀与截断规则，调用方自行拼反而拼不出同样的串，是个误导源。故不新增替代字段——
+ * 真要一个标识，拿目录里的标题链自拼即可。
+ */
 export interface ReadSectionPayload {
-  /** 内容寻址的章节标识：入口已换成行号（裁定 20），本字段仅供交叉引用与"同节续读"；文头零散行读取（裁定① 2026-09-27）不是章节，为 null */
-  section_id: string | null;
   /** 该节的行号范围（1-based inclusive），与大纲行的尾注同源 */
   line_range: [number, number];
   /** 祖先标题链；文头零散行没有标题，为 null */
@@ -342,7 +349,6 @@ export function readSection(
       (piece !== undefined &&
         ((truncated && piece.endOffset > deliveredGlobalEnd) || (!atEnd && piece.startOffset < startGlobal)));
     return {
-      section_id: child.id,
       line: child.lineRange[0],
       // 台账 P1-11：标题原文直出曾是响应无预算的根因之一；children[].title 带 ATX 井号（与目录行同形）
       title: metaTitle(child.title),
@@ -387,7 +393,6 @@ export function readSection(
 
   return {
     payload: {
-      section_id: node.id,
       line_range: node.lineRange,
       section_path: path,
       depth_applied: depth,
@@ -415,8 +420,9 @@ export function readSection(
 
 /**
  * 文头零散行读取（2026-09-27 裁定①：frontmatter 可搜的配套协议）：首标题前的行不属于任何章节，
- * 但 search 印出的行号必须是有效定位凭据——直接返回该区域原文，不冒充节（section_id/section_path
+ * 但 search 印出的行号必须是有效定位凭据——直接返回该区域原文，不冒充节（section_path
  * 为 null、无面包屑无子节），截断续读复用同一预算机制。
+ * 2026-11-27：`section_id: null` 随该字段整体从 wire 移除，这里的"不是章节"语义由 section_path 为 null 承担。
  */
 export function readPreamble(
   source: string,
@@ -447,7 +453,6 @@ export function readPreamble(
   const fullBytes = Buffer.byteLength(full, "utf8");
   return {
     payload: {
-      section_id: null,
       line_range: [1, endLine],
       section_path: null,
       depth_applied: 0,

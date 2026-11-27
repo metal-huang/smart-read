@@ -437,10 +437,12 @@ describe("2026-09-26 五路对抗审查返修回归", () => {
       doc_version: envelope.doc_version,
     });
     expect(rs.structure_level).toBe("full");
-    const rp = rs.payload as { content: string; section_id: string | null; line_range: [number, number] };
+    // 2026-11-27：section_id 已从 wire 移除；"不是章节"由 section_path 为 null 承担
+    const rp = rs.payload as { content: string; line_range: [number, number]; section_path: string | null };
     expect(rp.content).toContain(query);
     if (!onlyPreamble) {
-      expect(rp.section_id).toBeNull();
+      expect(Object.hasOwn(rp, "section_id")).toBe(false);
+      expect(rp.section_path).toBeNull();
       expect(rp.line_range).toEqual([1, 5]);
     }
   }

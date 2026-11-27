@@ -169,7 +169,8 @@ export interface SectionMeta {
   /**
    * 同一父节下同一标题文本的出现次序（1 基，2026-11-22 DESIGN 高重复标题文档适配 §三）。
    * **唯一真源**：目录行的显示序号（第 2 个起印 ` (n)`）与 section 的标题消歧都读它，
-   * 因此两处永远同口径。不进 wire——`section_id`、`title`、匹配用的原文标题都不因它改变。
+   * 因此两处永远同口径。不进 wire——`title`、匹配用的原文标题、内部 `section_id`
+   * （2026-11-27 起已不出网）都不因它改变。
    */
   titleOrdinal?: number;
 }
@@ -181,8 +182,12 @@ export interface IndexedNode extends SectionNode {
 }
 
 /**
- * 大纲条目的对外形态（PRD §3.3）。层级由 `level` 显式表达、序列扁平，
+ * 大纲条目的**内部**形态（PRD §3.3）。层级由 `level` 显式表达、序列扁平，
  * 这样"各窗拼接 = 完整呈现序列"才是平凡事实（设计 M2.5 §4.2）。
+ *
+ * 注意它**不是 wire 形态**：出网载体是 Markdown 目录行（`outlineLine`），本结构只在进程内流转
+ * （翻页、折叠判定、tags 装配）。因此 `section_id` 留在这里供内部对账（2026-11-27：它已从
+ * section 响应的 wire 上移除，见 DESIGN 去掉wire上的section_id）。
  */
 export interface OutlineEntry {
   section_id: string;
@@ -369,6 +374,7 @@ export interface ParagraphMap {
 /**
  * 可抄定位凭据（2026-09-27 裁定 25）：breadcrumb 的位置回带用它，
  * 不再是 section_id——拿着 id 无法调 section（入参要 heading/section_line），"还能去哪"必须有"怎么去"。
+ * 2026-11-27 起 `section_id` 本身也已从 wire 移除（DESIGN 去掉wire上的section_id），本结构不变。
  * `line`/`upto` 就是该节行号区间（与目录行尾注 {起-止} 同源）；`title` 是纯标题文本
  * （不带 ATX 井号，与 section_path 段同形态；降级段落组用其假名「（段落组 N）」）。
  *

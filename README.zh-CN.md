@@ -128,14 +128,14 @@ smart-read file.md "章节标题" > out.md   # 用 shell 重定向存文件
 （用 tags 判断这节额外讲了什么、要不要下钻；某节 tags 为空说明该节内容基本被标题覆盖，就不印）
 ```
 
-- **同名节带显示序号**：同一父节下同一标题文本出现 ≥2 次时，从**第 2 个**起在标题后印 ` (n)`，第 1 个不加（不给普通文档制造无谓 diff）。例如日志类文档里 30 个同名节会印成 `## Tool: read`、`## Tool: read (2)`、…、`## Tool: read (30)`，抄任意一行回来都能唯一定位。序号只是**显示形态**：`section_id`、`title` 元数据、匹配用的原文标题都不变；它是自印格式，抄整行（带尾注与 tags）回来时与尾注一并剥掉再匹配。只抄 `## Tool: read`（不带序号）仍会回候选，服务端不猜。
+- **同名节带显示序号**：同一父节下同一标题文本出现 ≥2 次时，从**第 2 个**起在标题后印 ` (n)`，第 1 个不加（不给普通文档制造无谓 diff）。例如日志类文档里 30 个同名节会印成 `## Tool: read`、`## Tool: read (2)`、…、`## Tool: read (30)`，抄任意一行回来都能唯一定位。序号只是**显示形态**：内部 `section_id`（2026-11-27 起已不出网）、`title` 元数据、匹配用的原文标题都不变；它是自印格式，抄整行（带尾注与 tags）回来时与尾注一并剥掉再匹配。只抄 `## Tool: read`（不带序号）仍会回候选，服务端不猜。
 - tags 里的**代码块词会被降权或剔除**：每个候选词统计"落在代码块（围栏 / 缩进）与行内代码里的出现次数 ÷ 本节出现次数"，占比 ≥ 0.8 即视为代码词（默认剔除）。这条机制**不认任何词表**——日志文档里 JSON 参数的 `path`/`type`/`description` 因此自动消失，换成 Python 的 `args`/`kwargs` 或 SQL 的 `select`/`from` 同样生效；只出现在正文里的词不受影响。
 - 标题**不美化**：闭合井号 `## 标题 ##`、多余空格、行内标记一律原样保留，setext 标题（下面压 `====` 那种）就没有井号——因为"这一行逐字等于源文件那一行"比好看值钱。唯一的例外是**超长标题**：超过 2000 码位只留前 2000，并加 `...(over 2000 code points; truncated)`；实际发生截断时 notices 会说明，截断后的标题仍能抄回 `heading`。
 - 层级看井号，我们**不按深度补写**；`{}` 从**行尾往前**剥，所以标题里自己写成一串 `{5-24 4 2629}` 也能完整还原。
 
 **2）取那一节的正文：**`smart_read_section({ path: "docs/prd/....md", section_line: 11, doc_version: "<第 1 步回带的戳>" })`——或者只把标题抄回来 `smart_read_section({ path: "docs/prd/....md", heading: "### 1.1 要解决的问题", doc_version: "..." })`，标题与行号至少给一个，两个都给时以标题定位、行号当核对。**要从这里学两句**：目录那一行里不含文档坐标，所以 **`path` 必填**——它就是这次读哪份文档的锚；**`doc_version` 同必填**——它就是"你手里坐标取自哪个版本"的戳，outline/search 响应回带，照抄即可。完整字符串 `"unverified"` 是唯一的跳过比对写法，响应随后回带真实戳。真实戳对不上时本次调用直接失败，请重取目录拿当前版本的戳重试。
 
-返回 `content`（含标题行原文）、`section_id`、`line_range`、`section_path`、`breadcrumb`、受多闸约束的 `children` 前缀与字节统计。正文超过单节内容预算（默认 **6000 码元或 18000 UTF-8 字节，先撞先停**）就切在段落边界并给 `next_content_offset`，回传即续读；子节导航清单若被截短，则由 `children_outline_from_line` 转 outline 恢复，两类截断信号各管各的。**平铺（无子节）超长节**被截断时，payload 还会带一份 `paragraph_map` 段落线索菜单（见 §3.3）：每段一条 `{start_line, size_bytes, clue}`，可用 `start_from_line` 直接跳段、不必盲翻页。每个 `clue` 都是从该段原文逐字摘出的片段（加粗短语 / 链接文字 / 首句 / 高频词），**不是摘要**；它只用来定位，判断某段讲什么以正文为准。
+返回 `content`（含标题行原文）、`line_range`、`section_path`、`breadcrumb`、受多闸约束的 `children` 前缀与字节统计。正文超过单节内容预算（默认 **6000 码元或 18000 UTF-8 字节，先撞先停**）就切在段落边界并给 `next_content_offset`，回传即续读；子节导航清单若被截短，则由 `children_outline_from_line` 转 outline 恢复，两类截断信号各管各的。**平铺（无子节）超长节**被截断时，payload 还会带一份 `paragraph_map` 段落线索菜单（见 §3.3）：每段一条 `{start_line, size_bytes, clue}`，可用 `start_from_line` 直接跳段、不必盲翻页。每个 `clue` 都是从该段原文逐字摘出的片段（加粗短语 / 链接文字 / 首句 / 高频词），**不是摘要**；它只用来定位，判断某段讲什么以正文为准。
 
 **版本戳与坐标是两件事，不能混为一谈：**
 
@@ -208,13 +208,13 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 | `include_hints` | 可选布尔，默认 `false`。为 false 时 `next_actions_hint` 不附固定教学样例（`smart_read_section` 下钻样例与 `smart_read_search` 样例）；功能型 hint 无条件保留，无任何 hint 时该字段整体省略。为 true 时逐字追加两条教学样例 |
 
 - 目录一行一节：`title {start-end children_count size_bytes}`，可再跟 `[tags]`。`start/end` 是源文件真实行号，`children_count` 是直接子节数，`size_bytes` 是该节整棵子树的 UTF-8 字节数直印；tags 是正文超出标题的补充线索词。
-- **同名节显示序号**（2026-11-22）：同一父节下同一标题文本出现 ≥2 次时，第 2 个起在标题后印 ` (n)`，第 1 个不加。它只改显示：`section_id`、`title`、匹配用的原文标题都不变；抄 `heading="Tool: read (2)"` 能唯一定位第 2 个，只抄 `heading="Tool: read"` 仍回候选（不猜）。无重名的普通文档目录逐字节不变。
+- **同名节显示序号**（2026-11-22）：同一父节下同一标题文本出现 ≥2 次时，第 2 个起在标题后印 ` (n)`，第 1 个不加。它只改显示：内部 `section_id`（2026-11-27 起已不出网）、`title`、匹配用的原文标题都不变；抄 `heading="Tool: read (2)"` 能唯一定位第 2 个，只抄 `heading="Tool: read"` 仍回候选（不猜）。无重名的普通文档目录逐字节不变。
 - tags 的**代码块词**（2026-11-22）：候选词若「落在代码块 / 行内代码里的出现次数 ÷ 本节出现次数」≥ 0.8，按代码词处置（默认剔除，可配成只降权）。机制不认词表，`path`/`type`/`description` 这类 JSON 键名与任何语言的代码关键字因此自动消失；只出现在正文里的词不受影响。
 - `presentation.form`：`tree` = 未折叠、未瘦身的完整树呈现；`compact` = 导航成本过高时收掉正文首行追加；`flattened` = 有折叠或按段落组降级平铺。`folded_below_level` 给出默认折叠线，`children_count` 表达普通折叠省略的直接子节数；这些子节可用 `smart_read_section(section_line=..., depth=1)` 展开。例外是：只要某父节的直接子节清单会在 section 触顶截短，其全部直接子节无论多深都保留在 outline；后代仍逐父节判断，不整棵展开。实际折叠 notice 会说明这一例外。
 - 首窗 notices 解释目录行格式；续读窗不重复。目录超过整次响应 40 KB 或 2000 物理行任一预算时，`truncated=true` 并回 `next_outline_from_line` 与 `remaining_entries`，把游标和戳原样回传续读。
 - `file_meta` 给路径、格式、解码实际采用的编码（`encoding`，恒定出现且小写；UTF-8 文件为 `utf-8`）、`size_bytes`、`char_count` 与 `line_count`；`frontmatter` 单独给文档头。`size_bytes` 是磁盘原始字节（I/O 参考：随源文件编码而变）；`char_count` 是整个解码文档的 Unicode 码点数（含 frontmatter 与换行符/CR，`for...of` 计，emoji 记 1 而非 2），不随编码变；`line_count` 是整个文档的总行数，与行号坐标一致（最大合法行号 = `line_count`）。它恒返回 `fields`（顶层标量键值）。默认**不**回带逐字原文 `raw`，以省下每次 outline 的固定成本；此时 `raw_omitted_chars` 等于原文全长——你仍能据此看出文档头有多重、要不要再要。传 `frontmatter_raw=true` 才同时回带 `raw`（仍受 4000 字符上限截断），此时 `raw_omitted_chars` 报未交付的字符数（完整即 `0`）；只要有未交付部分，就会附一条可照抄的 `smart_read_outline(..., frontmatter_raw=true)` 提示。无文档头时 `payload.frontmatter` 在两种参数下都是 undefined。`structure_quality` 是**实验性特性，默认关闭**（2026-10-16）：需在配置文件里 `"structureQuality": { "enabled": true }` 显式开启，开启后给评分（`score`）、策略提示（`strategy_hint`）与四项文本指标。无标题文档回 `structure_level: "paragraphs"`，以 `(Paragraph group N)` 作为伪目录标题，不把它冒充真实章节。
 - `next_actions_hint` 只给可直接照抄的下一步调用。默认**不附固定教学样例**（`smart_read_section` 下钻样例与 `smart_read_search` 样例），冷启动改由工具描述与 server instructions 承担，省下每次 outline 重复付的固定教学成本。功能型 hint 无条件保留：截断时的续读游标、frontmatter 原文未交付时的补取提示、折叠时的展开提示；都不适用时 `next_actions_hint` 整体省略。传 `include_hints=true` 才逐字追加两条教学样例（2026-11-17）。
-- `reading_guide`（裁定 34）是这份文档的用法判定，不是规模复述：首窗按文档规模印出**盈亏节数** `k* = floor(N×D / (D + N×E))`（`N` 节数、`D` 取 `file_meta.size_bytes`、`E` 单次调用除正文外的固定开销 2000 字节；结果下界为 1），并写明超过该节数后整读比逐节读更省。判定顺序：无结构（`structure_level=none`）只说直读是唯一选项 → 无标题（`paragraphs`）以 chunk 为单位给同一判据 → `k* < 8` 建议用内置读取器（目录已分页时改说「各节很小」，不再说「别翻页」）→ 其余给定位型指引（search 先行、目录行下钻）。成本判据只在首窗发；续读窗只留续读提示，到末窗为空串。
+- `reading_guide`（裁定 34）是这份文档的用法判定，不是规模复述：首窗按文档规模印出**盈亏节数** `k* = floor(N×D / (D + N×E))`（`N` 节数、`D` 取 `file_meta.size_bytes`、`E` 单次调用除正文外的固定开销 1500 字节；结果下界为 1），并写明超过该节数后整读比逐节读更省。判定顺序：无结构（`structure_level=none`）只说直读是唯一选项 → 无标题（`paragraphs`）以 chunk 为单位给同一判据 → `k* < 8` 建议用内置读取器（目录已分页时改说「各节很小」，不再说「别翻页」）→ 其余给定位型指引（search 先行、目录行下钻）。成本判据只在首窗发；续读窗只留续读提示，到末窗为空串。
 
 ### 3.3 `smart_read_section`
 
@@ -228,14 +228,14 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 
 - 提供 `heading` 时须非空且最多 2500 Unicode 码位；2501 起是用法错误（`-32602`），不是 in-band 查无。错误会指引更长的源标题改用目录截断显示形态或 `section_line`。
 - `heading` 依次尝试：整行照抄、只抄标题文字、截断标题前缀；前三级全落空后才剥 outline 自印的 `[tags]`、`{起-止 子节数 规模}` 尾注与同名节显示序号 ` (n)`，再重跑前三级。真标题与尾注格式相撞时先原样匹配；多解用 `section_line` 严格就近消歧，消不了就回候选，不猜。抄 ` (n)` 回来时按出现次序唯一定位（`Tool: read (2)` = 第 2 个同名节）。
-- 同戳而坐标不一致时照读当前定位并 notices 报新范围；查无回 in-band `error` 和可抄坐标。`section_line` 落在首标题前散行区时直读该区域整体原文，`section_id` 与 `section_path` 为 null。
+- 同戳而坐标不一致时照读当前定位并 notices 报新范围；查无回 in-band `error` 和可抄坐标。`section_line` 落在首标题前散行区时直读该区域整体原文，`section_path` 为 null。
 - `content_offset` 与 `start_from_line` 同给时前者优先。`start_from_line` 落进子节时 notices 给子节凭据，落出本节时业务失败；从节中开始时 notices 明确节首之前未交付。
 - `truncated=true` 时必有 `next_content_offset`；到末尾后游标为 null，继续从末尾请求不会伪造剩余内容。
 - 主要 payload：`content`、`content_bytes`（本次实际交付）、`direct_bytes`（本节自身直接内容全量，depth=0 的读取对象）、`subtree_bytes`（含全部后代的全量子树）、`line_range`、`section_path`、`children`、`breadcrumb`。`children[].omitted=true` 表示该子节内容本次未交付或未完整交付，不表示子节不存在。
 - `children` 是按文档序排列的确定性前缀，`JSON.stringify(children)` 的条数、Unicode 码元与 UTF-8 字节分别封顶 50、12000、36000，先到先停。`children_total` 与 `children_truncated` 恒定回带；截短时 `children_outline_from_line` 等于父节起始行，并给可照抄的 `smart_read_outline` hint，经既有分页找全直接子节，否则该行为 null。文头零散行依次回 `[]`、0、false、null。正文 `truncated` / `remaining_bytes` / `next_content_offset` 仍只描述 content；两类截断同时发生时，两类续读 hint 都保留。
 - `paragraph_map` **仅当**本节正文被截断**且无真子节**（平铺节）时出现；有子节的节靠 `children` 导航、文头零散行恒不带。结构为 `{ total_paragraphs, sampled, paragraphs: [{ start_line, size_bytes, clue }] }`：`total_paragraphs` 是本节自身超过最小规模阈值的段落总数；最多给 20 条——超出时按文档序均匀采样并保首尾，`sampled` 如实报实际条数。每个 `clue`（≤20 码位，超限按词边界截断并带可见 `…（省 N 字）` 标记）都是从该段原文逐字摘出的片段，按优先级取第一个：加粗短语、链接锚文本、首句、该段高频词——它**不是摘要**、仅供定位，判断段落内容以正文为准。菜单自身封顶 2048 UTF-8 字节（超限降采样至达标），并计入 40KB 整响应闸；把 `start_line` 抄进 `start_from_line` 即可跳段。
 - `breadcrumb.parent/prev/next` 都是 `{line, upto, title}`：`line` 可抄给 `section_line`，`upto` 只供导航、不是入参，`title` 是不带 ATX 井号的纯标题；`siblings_total` 是同级总数。
-- 标题截断分两把尺：outline/search 锚点标题为 2000 码位；section 的 `children[].title`、breadcrumb 标题和 `section_path` 各组件为 200 码位，`section_path` 整链另有 2000 码位上限。截断带英文可见后缀，实际发生时 notices 说明；`section_id` 只供交叉引用，不作调用入口。
+- 标题截断分两把尺：outline/search 锚点标题为 2000 码位；section 的 `children[].title`、breadcrumb 标题和 `section_path` 各组件为 200 码位，`section_path` 整链另有 2000 码位上限。截断带英文可见后缀，实际发生时 notices 说明。**`section_id` 已于 2026-11-27 从 wire 移除**——内部索引仍保留它，但任何响应都不再回带；需要这样的标识可自行由目录里的标题路径拼出。
 
 ### 3.4 `smart_read_search`
 

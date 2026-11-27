@@ -340,7 +340,7 @@ describe("AC-1 结构文档全流程", () => {
     });
     const p = rs.payload as {
       content: string;
-      children: Array<{ section_id: string; line: number; omitted: boolean }>;
+      children: Array<{ line: number; omitted: boolean }>;
       content_bytes: number;
     };
     expect(p.content).toContain("## 采集\n");
@@ -402,7 +402,7 @@ describe("AC-1 结构文档全流程", () => {
     expect(assembled).toBe(expected);
   });
 
-  it("同一文档重复取目录 → 目录文本逐字一致；回带的 section_id 由内容决定、与会话无关（AC-1 第 5 项）", async () => {
+  it("同一文档重复取目录 → 目录文本逐字一致；定位凭据由内容决定、与会话无关（AC-1 第 5 项）", async () => {
     const { client } = await setup();
     const a = await collectOutline(client, BIG_DOC);
     const b = await collectOutline(client, BIG_DOC);
@@ -410,13 +410,20 @@ describe("AC-1 结构文档全流程", () => {
     expect(outlineWire(structureOf(b.firstEnvelope))).toBe(outlineWire(structureOf(a.firstEnvelope)));
     // 行号范围同样不得漂移（它是入口定位凭据）
     expect(b.entries.map((n) => n.line_range.join("-"))).toEqual(a.entries.map((n) => n.line_range.join("-")));
-    // id 不再出大纲，但仍由内容决定：同一节在两次独立调用里读到，回带的 section_id 必须相同
+    // 2026-11-27：section 响应不再回带 section_id（DESIGN 去掉wire上的section_id）。
+    // 同一节两次独立调用仍必须读到同一段正文、同一行号范围——确定性改由可抄凭据承担。
     const target = byTitle(a.entries, "## 采集");
     const inA = await section(client, BIG_DOC, target, { doc_version: a.docVersion });
     const inB = await section(client, BIG_DOC, target, { doc_version: b.docVersion });
-    const idOf = (e: Envelope) => (e.payload as { section_id: string }).section_id;
-    expect(idOf(inB)).toBe(idOf(inA));
-    expect(idOf(inA)).toBe("s-数据管道--采集");
+    expect("section_id" in (inA.payload as Record<string, unknown>)).toBe(false);
+    expect("section_id" in (inB.payload as Record<string, unknown>)).toBe(false);
+    expect((inB.payload as { line_range: [number, number] }).line_range).toEqual(
+      (inA.payload as { line_range: [number, number] }).line_range,
+    );
+    expect((inB.payload as { section_path: string }).section_path).toBe(
+      (inA.payload as { section_path: string }).section_path,
+    );
+    expect((inA.payload as { section_path: string }).section_path).toBe("数据管道 > 采集");
   });
 });
 
@@ -707,7 +714,10 @@ describe("AC-3 降级路径（M2 已覆盖部分）", () => {
       doc_version: opened.doc_version!,
     });
     expect((chunk.payload as { content: string }).content.length).toBeGreaterThan(0);
-    expect((chunk.payload as { section_id: string }).section_id).toBe("chunk-1");
+    // 2026-11-27：降级 chunk 也不再回带 section_id。它的"伪节"身份由 section_path 的假名承担
+    // （降级段落组用「(Paragraph group N)」，与 breadcrumb 的 title 同形），不是靠 null
+    expect("section_id" in (chunk.payload as Record<string, unknown>)).toBe(false);
+    expect((chunk.payload as { section_path: string }).section_path).toBe("(Paragraph group 1)");
   });
 
   it("长散文按预算累加成组：chunk 数量级下降、单 chunk 一跳读完（§5.2）", async () => {
@@ -1027,8 +1037,13 @@ describe("§3.1.5 跨工具文档解析规则（裁定 10；2026-09-28 裁定 28
     const rsB = await section(client, DUP_B, lineB, { doc_version: b.doc_version! });
     expect((rsA.payload as { content: string }).content).toContain("甲的引言内容");
     expect((rsB.payload as { content: string }).content).toContain("乙的引言内容");
-    // 各节回带的 section_id 仍按内容寻址，两份文档里字面量相同（id 不携带文档信息）
-    expect((rsA.payload as { section_id: string }).section_id).toBe((rsB.payload as { section_id: string }).section_id);
+    // 2026-11-27：section 响应不再回带 section_id（该字段已从 wire 移除）。
+    // 跨文档不串台改由 section_path 断言：两份文档标题路径相同 ⇒ 路径字面量相同，内容各读各的
+    expect((rsA.payload as { section_path: string }).section_path).toBe(
+      (rsB.payload as { section_path: string }).section_path,
+    );
+    expect("section_id" in (rsA.payload as Record<string, unknown>)).toBe(false);
+    expect("section_id" in (rsB.payload as Record<string, unknown>)).toBe(false);
 
     // 拿 A 的版本戳去开 B → 裁定 32 §7：一律失败。措辞仍不归因，正是这条用例当年要防的那个歧义
     // （服务端分不出"文件改了"与"戳来自别份文档"，两种可能都摆上、不点名戳值）

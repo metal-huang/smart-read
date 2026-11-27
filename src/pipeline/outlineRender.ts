@@ -40,9 +40,13 @@ export interface OutlineLimits {
   maxLines: number;
 }
 
-/** section 响应 children 数组的唯一条目形状；outline 用同一形状试算折叠例外。 */
+/**
+ * section 响应 children 数组的唯一条目形状；outline 用同一形状试算折叠例外。
+ * 2026-11-27：`section_id` 从 wire 移除（DESIGN 去掉wire上的section_id）。本形状是**纯 wire 形状**——
+ * 内部结构（`IndexedNode` / `OutlineEntry`）仍带 `id` / `section_id`，两者不可混为一谈：
+ * 这里的字段集就是 `readSection` 与 `childrenWouldTruncate` 实际序列化出去的东西。
+ */
 export interface SectionChildWire {
-  section_id: string;
   line: number;
   title: string;
   size_bytes: number;
@@ -97,6 +101,7 @@ export function capSectionChildren<T extends SectionChildWire>(children: readonl
 
 function toEntry(node: IndexedNode, tags: readonly string[]): OutlineEntry {
   return {
+    // 内部结构保留 id（tags 键、去重、draft 内部对账都用它）；它不进 wire：`outlineLine` 只印标题+尾注+tags
     section_id: node.id,
     title: node.title,
     level: node.level,
@@ -123,10 +128,11 @@ function foldLine(_score: StructureScore | undefined, totalEntries: number, degr
   return huge ? CONFIG.outlineFoldKeepLevels : null;
 }
 
-/** 与 section 出网条目完全同形的保守试算（omitted=false），供折叠例外复用同一双闸。 */
+/** 与 section 出网条目完全同形的保守试算（omitted=false），供折叠例外复用同一双闸。
+ * 2026-11-27：wire 形状去掉 `section_id` 后这里同步去掉——双闸量的是**实际出网字节**，
+ * 试算形状若比真实形状胖，闸值就会与 `capSectionChildren` 的实际行为分叉。 */
 function childrenWouldTruncate(node: IndexedNode): boolean {
   const children = node.children.map((child) => ({
-    section_id: child.id,
     line: child.lineRange[0],
     title: truncateHeading(child.title, CONFIG.sectionMetaTitleChars),
     size_bytes: child.sizeBytes,
@@ -213,7 +219,8 @@ export function renderOutline(
  * 同名节显示序号（2026-11-22 DESIGN 高重复标题文档适配 §三）：同一父节下同一标题文本的第 2 个起，
  * 在**显示标题**后印 ` (n)`；第 1 个不印（普通文档因此逐字节不变）。
  *
- * 序号是**印刷层**产物，不是标题的一部分：`section_id`、`title` 元数据、匹配用的原文标题都不变。
+ * 序号是**印刷层**产物，不是标题的一部分：`title` 元数据、匹配用的原文标题、内部 `section_id`
+ * 都不变（2026-11-27 起 wire 已不带 `section_id`）。
  * 它是自印格式，所以剥自印尾巴（裁定 27 第四级）时与尾注、tags 一并剥掉——本文件同时是
  * 印刷与剥除两端的唯一定义处（`stripPrintedOrdinal`），两侧格式不可能各走一路。
  */

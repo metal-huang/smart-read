@@ -1,7 +1,9 @@
 # DESIGN：从 wire 去掉 section_id（内部索引保留）
 
-> 日期：2026-11-27 · 状态：**方向已拍板，设计待用户确认**
+> 日期：2026-11-27 · 状态：**方向已拍板（用户 2026-11-27 批准），实现已落地，待独立审查收口**
 > 范围：`payload.section_id` 与 `children[].section_id` 不再回带。内部 `p.index`、tags 键、paragraph_map 缓存键、search 桶 id 一律不变。
+>
+> **实现记录**：[IMPL 去掉 wire 上的 section_id](../tech/impl/20261127_IMPL_去掉wire上的section_id.md)（字节前后对照、常量重标依据、测试改动清单、验收对照、未验项）。本文只留方案与裁定，落地细节不并回本文。
 
 ## 一、问题（2026-11-27 实测与查证）
 
@@ -19,7 +21,7 @@
 
 ## 三、`sectionEnvelopeBytes` 重标
 
-`CONFIG.sectionEnvelopeBytes = 2000` 由逐字段拆解算得：`children 755 + next_actions_hint 491 + 顶层 340 + breadcrumb 242 + section_path/section_id 160`。去掉 id 后该和变小，必须**实测重标**（不许拍脑袋）：
+`CONFIG.sectionEnvelopeBytes = 2000` 由逐字段拆解算得：`children 755 + next_actions_hint 491 + 顶层 340 + breadcrumb 242 + section_path/section_id 160`。去掉 id 后该和变小，必须**实测重标**（不许拍脑袋）。**落地值 1500**（重算 1,988 → 1,513 取整），实测依据与逐字段重算过程见 [IMPL §三](../tech/impl/20261127_IMPL_去掉wire上的section_id.md)。
 
 - 实测方法：对真实语料跑 section，逐字段统计 `JSON.stringify(payload)` 各字段字节，重算信封固定开销。
 - 该值影响 outline 里「读超过约 N 节不如整读」的盈亏提示（k\*），重标后 PRD/README 中出现的示例数字需同步（示例里的数字若为易腐值，改为不写死或注明标定日期）。
@@ -30,8 +32,8 @@
 - `src/pipeline/sectionReader.ts`：`SectionPayload` 类型去掉 `section_id`；`childrenWire` 每项去掉 `section_id`；preamble 分支的 `section_id: null` 一并去掉。
 - `src/pipeline/outlineRender.ts`：`outlineRender` 产出的 children 结构若含 id，同步去掉（注意它同时服务 outline 内部用途，须区分「内部结构」与「wire 结构」）。
 - `src/types.ts`：wire 侧类型去掉该字段；内部 `IndexedNode.id` **保留不动**。
-- `src/config.ts`：`sectionEnvelopeBytes` 重标 + 注释更新（原拆解式要改写，不能留旧算式）。
-- 测试（15 个文件提到 section_id）：逐条判断是「内部 id 断言」还是「wire 断言」。**内部不动；wire 断言改为断言该字段不存在**（如 `expect("section_id" in payload).toBe(false)`），并保留「preamble 时 section_path 为 null」这类真语义断言。
+- `src/config.ts`：`sectionEnvelopeBytes` 重标 + 注释更新（原拆解式要改写，不能留旧算式）。**已落地：2000 → 1500**，注释里换成新拆解式。
+- 测试（15 个文件提到 section_id）：逐条判断是「内部 id 断言」还是「wire 断言」。**内部不动；wire 断言改为断言该字段不存在**（如 `expect("section_id" in payload).toBe(false)`），并保留「preamble 时 section_path 为 null」这类真语义断言。逐文件判定见 [IMPL §四](../tech/impl/20261127_IMPL_去掉wire上的section_id.md)。
 - 文档：README 双档 §3（响应字段清单、§3.2/§3.3 相关句、240 行附近「cross-reference only」整句改写为「已移除」）、PRD 相应、新 IMPL。
 
 ## 五、不做

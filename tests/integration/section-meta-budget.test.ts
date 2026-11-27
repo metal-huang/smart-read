@@ -1,10 +1,13 @@
 /**
  * 台账 P1-11（2026-10-08 立案，2026-10-09 修）：section 响应的标题类元数据此前零预算——
  * node.title = 标题行原文（长度只受文件上限约束），children[].title / section_path / breadcrumb title
- * 原文直出，children[].section_id 的 slug 同样由标题派生。1 父节 + 10 个 6000 码位标题行子节的
+ * 原文直出。1 父节 + 10 个 6000 码位标题行子节的
  * 合法文档上，section(section_line=1, depth=1) 真实 server 往返响应实测 361,263 字节
  * （40 KB 闸的 8.8 倍；台账复审记录为 379,590 字节，同量级，差异在填充字符）。
  * 修复后同用例实测 11,261 字节（0.3× 闸）。本文件把复现固化为回归钉。
+ *
+ * 2026-11-27（DESIGN 去掉wire上的section_id）：`section_id` 已不再回带，原先钉它的两条断言
+ * （children[].section_id 长度上限、跨响应 id 相等）改为断言该字段不存在 + 用 line/标题定位回读。
  */
 import { beforeAll, describe, expect, it } from "vitest";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -28,10 +31,9 @@ const giantHeading = (i: number): string => {
 };
 
 interface SectionPayload {
-  section_id: string;
   line_range: [number, number];
   section_path: string | null;
-  children: Array<{ section_id: string; line: number; title: string; size_bytes: number; omitted: boolean }>;
+  children: Array<{ line: number; title: string; size_bytes: number; omitted: boolean }>;
   breadcrumb: {
     parent?: { line: number; upto: number; title: string };
     prev?: { line: number; upto: number; title: string };
@@ -94,14 +96,14 @@ describe("台账 P1-11 复现固化：10×6000 码位标题文档的 section 响
       ),
     ).toBe(true);
     expect(payload.children).toHaveLength(10);
+    // 2026-11-27：children 条目不再带 section_id（它曾以 18 KB/条的 slug 占掉响应一半）
+    expect(payload.children.every((child) => !("section_id" in child))).toBe(true);
     const markMax = [...`...(over ${CONFIG.sectionMetaTitleChars} code points; truncated)`].length;
     for (const child of payload.children) {
       const titleChars = [...child.title].length;
       // 标题行 6000 码位 → 截到 200 码位 + 可见标记，绝不原文直出
       expect(titleChars).toBeLessThanOrEqual(CONFIG.sectionMetaTitleChars + markMax);
       expect(child.title.endsWith(`...(over ${CONFIG.sectionMetaTitleChars} code points; truncated)`)).toBe(true);
-      // section_id 的 slug 段同样限长（修复前 6003 码位 ≈ 18 KB）
-      expect([...child.section_id].length).toBeLessThanOrEqual(CONFIG.sectionIdSlugMaxChars + 12);
     }
   });
 
@@ -138,7 +140,8 @@ describe("截断后的元数据回传定位不破（headingForms 剥同族标记
     expect(hit.envelope.error).toBeUndefined();
     const payload = hit.envelope.payload as SectionPayload;
     expect(payload.line_range[0]).toBe(target.line);
-    expect(payload.section_id).toBe(target.section_id);
+    // 2026-11-27：不再有 section_id 可对账，改用同响应里的 line 交叉核对（行号本就是入口凭据）
+    expect("section_id" in (payload as unknown as Record<string, unknown>)).toBe(false);
   });
 
   it("breadcrumb 定位凭据 title（纯文本 + 截断标记）抄回 heading 同样直达", async () => {

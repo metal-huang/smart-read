@@ -34,7 +34,7 @@ interface SectionPayload {
   remaining_bytes: number;
   truncated: boolean;
   next_content_offset: number | null;
-  children: Array<{ section_id: string; line: number; title: string; size_bytes: number; omitted: boolean }>;
+  children: Array<{ line: number; title: string; size_bytes: number; omitted: boolean }>;
   children_total: number;
   children_truncated: boolean;
   children_outline_from_line: number | null;
@@ -172,9 +172,12 @@ describe("1000 个短直接子节", () => {
     expect(payload.children_total).toBe(1000);
     expect(payload.children_truncated).toBe(true);
     expect(payload.children_outline_from_line).toBe(1);
-    expect(payload.children.map((child) => child.section_id)).toEqual(
-      Array.from({ length: CONFIG.sectionChildrenMaxCount }, (_, i) => `s-wide-root--child-${i}`),
+    // 2026-11-27：children 不再回带 section_id（DESIGN 去掉wire上的section_id）。
+    // 清单身份改用 line —— 它就是入口凭据本身，比 id 更贴合"抄了就能读"的契约。
+    expect(payload.children.map((child) => child.line)).toEqual(
+      Array.from({ length: CONFIG.sectionChildrenMaxCount }, (_, i) => 3 + i * 4),
     );
+    expect(payload.children.every((child) => !("section_id" in child))).toBe(true);
     expect(Buffer.byteLength(JSON.stringify(payload.children), "utf8")).toBeLessThanOrEqual(
       CONFIG.sectionChildrenMaxBytes,
     );
@@ -311,7 +314,7 @@ describe("最终序列化回校与跳级恢复", () => {
     let finished = false;
     let firstPayload: SectionPayload | undefined;
     let firstVersion = "";
-    let childIds: string[] = [];
+    let childLines: number[] = [];
     for (let hop = 0; hop < 100; hop++) {
       const sectionMetricsBefore = metrics.filter((metric) => metric.tool === "smart_read_section").length;
       // eslint-disable-next-line no-await-in-loop -- 下一页 offset 必须取上一页回带，逐页验证最终真实响应
@@ -326,13 +329,14 @@ describe("最终序列化回校与跳级恢复", () => {
       const payload = envelope.payload as SectionPayload;
       expect(payload.content_bytes).toBe(Buffer.byteLength(payload.content, "utf8"));
       expect(payload.remaining_bytes).toBe(Buffer.byteLength(expected.slice(offset), "utf8") - payload.content_bytes);
-      expect(payload.children.map((child) => child.section_id)).toEqual(
-        childIds.length > 0 ? childIds : payload.children.map((child) => child.section_id),
+      // 逐跳的 children 清单必须稳定（2026-11-27 起用 line 对账：wire 已不带 section_id）
+      expect(payload.children.map((child) => child.line)).toEqual(
+        childLines.length > 0 ? childLines : payload.children.map((child) => child.line),
       );
       if (firstPayload === undefined) {
         firstPayload = payload;
         firstVersion = envelope.doc_version!;
-        childIds = payload.children.map((child) => child.section_id);
+        childLines = payload.children.map((child) => child.line);
         expect(payload.truncated).toBe(true);
         expect(payload.children_truncated).toBe(true);
         expect(payload.children.every((child) => child.omitted)).toBe(true);

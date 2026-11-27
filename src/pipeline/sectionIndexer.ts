@@ -56,9 +56,10 @@ export function slugify(titleText: string): string {
     .replace(/[^\p{L}\p{N}_-]+/gu, "-")
     .replace(/-{2,}/gu, "-")
     .replace(/^-+|-+$/gu, "");
-  // 2026-10-09 台账 P1-11：slug 由标题派生，不限长时 6000 码位标题带出约 18 KB 的 section_id
-  // （payload.section_id 与 children[].section_id 双双回带，响应 bytes 一半是它们）。id 只作
-  // 交叉引用不作入口，截断不带标记；同前缀撞名由 assignIds 的同名去重后缀保唯一
+  // 2026-10-09 台账 P1-11：slug 由标题派生，不限长时 6000 码位标题带出约 18 KB 的 section_id。
+  // 2026-11-27 起该 id 已不出网（wire 上的 `section_id` 移除，见 DESIGN 去掉wire上的section_id），
+  // 但内部仍按它键控（tags 键、paragraphMapCache 键），18 KB 的键照样吃内存，故闸值保留。
+  // 截断不带标记；同前缀撞名由 assignIds 的「试到空位」去重后缀保唯一。
   const chars = Array.from(slug);
   return chars.length > CONFIG.sectionIdSlugMaxChars ? chars.slice(0, CONFIG.sectionIdSlugMaxChars).join("") : slug;
 }

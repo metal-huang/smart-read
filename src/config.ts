@@ -104,9 +104,11 @@ export const CONFIG = {
   paragraphMapClueMaxChars: 20,
   /**
    * section_id 单个 slug 段的码位限长（2026-10-09 台账 P1-11）：id 由标题派生，不限长则
-   * 6000 码位标题带出 18 KB 的 id（payload.section_id 与 children[].section_id 双双回带）。
-   * id 只作交叉引用、不作入口（定位凭据是标题+行号），截断不带标记；同前缀撞名由既有
-   * 同名去重后缀（-2/-3…）保唯一，稳定性（同版本同节同 id）不受影响。
+   * 6000 码位标题带出 18 KB 的 id。2026-11-27 起 id 已不再回带（wire 上的 `section_id` 移除，
+   * 见 DESIGN 去掉wire上的section_id），本闸仍留着守内部索引：tags 键、paragraphMapCache 键
+   * 都以它为键，6000 码位标题仍会把内存里的键撑到 18 KB。
+   * 截断不带标记；同前缀撞名由既有「试到空位」去重后缀（-dup2/-dup3…）保唯一，
+   * 稳定性（同版本同节同 id）不受影响。
    */
   sectionIdSlugMaxChars: 120,
   /**
@@ -141,12 +143,29 @@ export const CONFIG = {
   degradedChunkByteBudgetMaxCodepoints: 3_000,
   /**
    * 单次 section 调用除正文外的固定开销（裁定 34，2026-10-15）：用于 outline 回带的盈亏节数
-   * k* = N×D / (D + N×E)。实测依据为 174 次 section 响应的逐字段拆解（children 755 + hint 491 +
-   * 顶层字段与 JSON 结构 340 + breadcrumb 242 + section_path/section_id 160 = 1,988B），取整为 2000。
+   * k* = N×D / (D + N×E)。
+   *
+   * **2026-11-27 重标：2000 → 1500**（DESIGN 去掉wire上的section_id）。旧值 1,988 的逐字段拆解
+   * （children 755 + hint 491 + 顶层 340 + breadcrumb 242 + section_path/section_id 160）里有两行
+   * 被本次变更改写，按同一方法重算：
+   *
+   *   children        755 → 356（id 槽占 children 总额 52.9%，实测有子节样本）
+   *   hint            491（未动）
+   *   顶层字段        340（未动）
+   *   breadcrumb      242（未动）
+   *   section_path    160 → 84（section_id 槽占该行 47.6%）
+   *   ────────────────────────
+   *   合计          1,988 → 1,513，取整 1,500
+   *
+   * 实测依据（2026-11-27，本工作区 HEAD 未提交状态）：245 篇真实语料（本仓 README×2 + AGENTS
+   * + docs/ 全部 .md + <local-corpus> 均匀抽样 40 篇）共 2,015 次 section 响应，逐字段可加和拆解。
+   * 同一批节的固定开销（整响应 − 正文）实测 1,255.0B → 1,040.7B（−214.3B，−17.1%），
+   * 与 id 槽合计 214.3B（顶层 104.5 + children 109.8）逐字节对上。详见 IMPL。
+   *
    * 只计调用边际开销：tools/list 与 instructions 在连接建立后是沉没成本，不进此值。
-   * payload 结构若精简（IMPL 裁定 33 §八 的 children/hint 待办），须同步重新标定。
+   * payload 结构若再精简，须同步重新标定（旧拆解式不得沿用）。
    */
-  sectionEnvelopeBytes: 2_000,
+  sectionEnvelopeBytes: 1_500,
   /** 盈亏节数低于此值时走「文档太小、别翻页」档（裁定 34，产品判断而非测量结果） */
   outlineSmallDocThreshold: 8,
   /**

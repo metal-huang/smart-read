@@ -108,7 +108,7 @@ SmartRead MCP 是面向 Agent 的结构感知渐进式文档阅读 MCP Server。
 
    **4.6 文头零散行**
 
-   「查无」不含首标题前的文头零散行（2026-09-27 裁定 27 ①）。行号落在文头零散行（含 frontmatter 信息区）时，section 直读该区域整体原文。它不是章节，`section_id` 与 `section_path` 为 null。这条让 search 印出的任何行号都是有效定位凭据。
+   「查无」不含首标题前的文头零散行（2026-09-27 裁定 27 ①）。行号落在文头零散行（含 frontmatter 信息区）时，section 直读该区域整体原文。它不是章节，`section_path` 为 null（`section_id` 已于 2026-11-27 从 wire 移除，不再回带 null）。这条让 search 印出的任何行号都是有效定位凭据。
 
    **4.7 相对路径解析**（2026-10-01 裁定 29）
 
@@ -124,7 +124,7 @@ SmartRead MCP 是面向 Agent 的结构感知渐进式文档阅读 MCP Server。
 
    **响应回带的两个标识**
 
-   内容寻址的 `section_id`（标题路径 slug + 同名去重）仍然存在，由响应回带用于交叉引用，但从不作入口。
+   内容寻址的 `section_id`（标题路径 slug + 同名去重）仍作内部索引键（`ParsedDoc.index`、tags 键、段落菜单缓存键），但**自 2026-11-27 起不再回带**——它从来不是入口（入参只有 `heading` / `section_line`），且内嵌去重后缀与截断规则，调用方自拼反而拼不出同样的串，是个误导源。不提供替代字段，需要标识的调用方拿目录里的标题链自拼即可。见 [DESIGN 去掉 wire 上的 section_id](docs/design/20261127_DESIGN_去掉wire上的section_id.md)。
 
    breadcrumb 一律回 `{line, upto, title}`（2026-09-27 裁定 25，2026-10-09 按裁定 32 §6.1 回写）。`line` 照抄给 `section_line` 即可接着读。`upto` 是该节结束行，只供导航，不是入参。`title` 是纯标题文本。裁定 25 中 status 与已读记录部分已随裁定 26 作废：status 工具删除，已读记账一并移除。
 

@@ -334,7 +334,7 @@ describe("裁定 24：三态", () => {
     expect(rangeOf(rs)).toEqual(target.line_range);
   });
 
-  it("文头零散行（首标题前）直读：返回该区域原文，不是章节（id/路径为 null），hint 指第一节", async () => {
+  it("文头零散行（首标题前）直读：返回该区域原文，不是章节（路径为 null），hint 指第一节", async () => {
     const { client } = await setup();
     const { env, entries } = await toc(client, DOC);
     const first = entries[0]!;
@@ -347,8 +347,9 @@ describe("裁定 24：三态", () => {
     // 区域 = 第 1 行到首标题前（机器可读坐标钉死，裁定① 2026-09-27：散行行号不再吃查无响应包装）
     expect(rangeOf(rs)).toEqual([1, first.line_range[0] - 1]);
     expect(contentOf(rs)).toContain("开头两句散文");
-    const pl = rs.payload as { section_id: string | null; section_path: string | null };
-    expect(pl.section_id).toBeNull();
+    // 2026-11-27：section_id 已从 wire 移除，此处断言它不存在；"不是章节"的真语义由 section_path 为 null 承担
+    const pl = rs.payload as { section_path: string | null } & Record<string, unknown>;
+    expect("section_id" in pl).toBe(false);
     expect(pl.section_path).toBeNull();
     expect(textOf(rs)).toContain("preamble");
     expect((rs.next_actions_hint ?? []).some((h) => h.includes(`section_line=${first.line_range[0]}`))).toBe(true);

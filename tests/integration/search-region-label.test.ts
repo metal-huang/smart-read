@@ -96,10 +96,12 @@ describe("真实 MCP：frontmatter/preamble/章节 三区标签", () => {
     );
     for (const rs of responses) {
       expect(rs.error).toBeUndefined();
-      const rp = rs.payload as { content: string; section_id: string | null };
+      const rp = rs.payload as { content: string; section_path: string | null } & Record<string, unknown>;
       // 文头零散行直读整段前置区（frontmatter + 散行），不是章节
       expect(rp.content).toContain("目标词在frontmatter里");
-      expect(rp.section_id).toBeNull();
+      // 2026-11-27：section_id 已从 wire 移除；"不是章节"由 section_path 为 null 承担
+      expect("section_id" in rp).toBe(false);
+      expect(rp.section_path).toBeNull();
     }
   });
 });

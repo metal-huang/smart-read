@@ -584,8 +584,10 @@ describe("其余两工具冒烟（不抛异常、走 in-band 响应包装）", (
     });
     expect(rs.structure_level).toBe("full");
     expect((rs.payload as { content: string }).content).toContain("# 架构总览");
-    // 响应仍回带内容寻址的章节标识（裁定 20：id 不作入口，但没死）
-    expect((rs.payload as { section_id: string }).section_id).toBe("s-架构总览");
+    // 2026-11-27：响应不再回带 section_id（DESIGN 去掉wire上的section_id）；内部索引仍按它键控，
+    // 但入口一直是 heading/section_line，wire 上留着只增体积。定位凭据仍由 section_path/line_range 承担。
+    expect("section_id" in (rs.payload as Record<string, unknown>)).toBe(false);
+    expect((rs.payload as { section_path: string }).section_path).toBe("架构总览");
     const search = await callTool(client, "smart_read_search", { query: "架构", path: STRUCTURED });
     expect(search.structure_level).toBe("full");
   });
