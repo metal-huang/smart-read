@@ -168,7 +168,7 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 }
 ```
 
-检索先跑 BM25 主层（中文按 bigram，索引另补 CJK 单字）；全文档零命中时才用英文编辑距离扩展，兜底层不扩 CJK。命中行的 `方式` 不是算法名，而是行级判读：`exact` = 该行含全部查询词、`partial` = 只含部分查询词、`fuzzy` = 英文拼写变体兜底命中。主层与兜底层不混合。命中行号本身就是定位凭据——`smart_read_section(path, section_line=23, doc_version=...)` 一次调用拿回那节正文与全局位置。默认只给命中行，要看前后文传 `context=N`（每条前后各 N 行，上限 50）；`limit` 上限 100、只往下调，与整次响应 40 KB 双闸先到先停。长命中行按命中点聚焦，省略处以 `…` 或 `…[+N matches]…` 呈现；出现时 notices 会解释。查无命中给空清单加换词建议，不报错。无章节归属的命中不印锚点，改在其前印一行区域标签——命中行落在 frontmatter 块内印 `[frontmatter]`，落在首个标题前、frontmatter 之外印 `[preamble]`；同一区域连续命中只印一次、区域切换再印，标签是纯文本、不作定位凭据、不参与打分。它们的命中行号照样能下钻——section 直接返回该区域整体原文（它不是章节，`section_id` 与 `section_path` 为 null）。
+检索先跑 BM25 主层（中文按 bigram，索引另补 CJK 单字）；全文档零命中时才用英文编辑距离扩展，兜底层不扩 CJK。命中行的 `方式` 不是算法名，而是行级判读：`exact` = 该行含全部查询词、`partial` = 只含部分查询词、`fuzzy` = 英文拼写变体兜底命中。主层与兜底层不混合。命中行号本身就是定位凭据——`smart_read_section(path, section_line=23, doc_version=...)` 一次调用拿回那节正文与全局位置。默认只给命中行，要看前后文传 `context=N`（每条前后各 N 行，上限 50）；`limit` 上限 100、只往下调，与整次响应 40 KB 双闸先到先停。长命中行按命中点聚焦，省略处以 `…` 或 `…[+N matches]…` 呈现；出现时 notices 会解释。查无命中给空清单加换词建议，不报错。无章节归属的命中不印锚点，改在其前印一行区域标签——命中行落在 frontmatter 块内印 `[frontmatter]`，落在首个标题前、frontmatter 之外印 `[preamble]`；同一区域连续命中只印一次、区域切换再印，标签是纯文本、不作定位凭据、不参与打分。它们的命中行号照样能下钻——section 直接返回该区域整体原文（它不是章节，`section_path` 为 null）。
 
 **4）没有结构的文档也照样给地图**（`structure_level` 换成 `paragraphs`，原因写在 `structure_level_reason`）：
 
