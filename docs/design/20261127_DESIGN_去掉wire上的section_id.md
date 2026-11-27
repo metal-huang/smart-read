@@ -14,6 +14,7 @@
 - **去掉**：`payload.section_id`、`payload.children[].section_id`。
 - **保留**：内部 `ParsedDoc.index`（section_id → 节点）、tags 键、`paragraphMapCache` 键、`SearchSectionDoc.id`、`SectionHandle`（本就是 line/upto/title，无 id）。
 - **不新增**任何字段替代它。定位凭据仍是 `heading` / `section_line`（不变）。
+- **为什么不提供替代**（2026-11-27 用户判断）：`section_id` 本身就是**由标题路径确定性拼出来的**（`s-根--子--孙` + 同名去重后缀 + 120 码位截断）。任何调用方若真需要这样一个标识，拿目录里的标题链**自己拼即可**，无需服务端回带。反过来说，服务端回带的那个 id 因为内嵌去重后缀与截断规则，**调用方自己拼反而拼不出同样的串**——所以它不但无用，还可能是误导源。故直接移除，不给替代字段。
 - `payload.section_id` 为 null 的语义（文头零散行/preamble）随之消失——该区域本就靠 `section_path: null` + notices 表达，不损失信息。
 
 ## 三、`sectionEnvelopeBytes` 重标
