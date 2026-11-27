@@ -141,7 +141,7 @@
 | :--- | :--- | :--- |
 | `tests/unit/outlineRender.test.ts` | **内部**（`rendered.entries[].section_id`，`OutlineEntry` 是内部结构） | **不动**（8 处全保留） |
 | `tests/unit/sectionIndexer.test.ts` | **内部**（id 生成规则、去重后缀） | **不动** |
-| `tests/integration/duplicate-heading-ordinals.test.ts` | **内部**（显示序号不改 id / title） | **不动**（只改测试名措辞，无断言变化） |
+| `tests/integration/duplicate-heading-ordinals.test.ts` | **内部**（显示序号不改 id / title） | **不动**（本 commit 未触碰该文件；其测试名措辞调整发生在前一 commit `934c689`） |
 | `tests/integration/answer-eval.test.ts` | **内部**（`OutlineEntry` 夹具） | **不动** |
 | `tests/fixtures/small-50-lines.md`、`no-heading-prose.md` | 语料正文里出现该词 | **不动**（fixture 哈希钉死） |
 | `tests/integration/m2-actions.test.ts` | 混合 | ①`children` 类型去掉 `section_id`；②「回带的 section_id 由内容决定」改为断言字段不存在 + 用 `line_range`/`section_path` 对账确定性；③降级 chunk 的 `chunk-1` 断言改为断言字段不存在 + `section_path` 为 `(Paragraph group 1)`；④跨文档 id 相等改为 `section_path` 相等 + 两处断言字段不存在 |

@@ -201,7 +201,8 @@ beforeAll(() => {
   }
   writeFileSync(BIG_DOC, parts.join("\n"), "utf8");
 
-  // §3.1.5 规则 1：两份文档含完全相同的标题路径 → section_id 字面量相同，唯一性是 (文档, id) 二元组
+  // §3.1.5 规则 1：两份文档含完全相同的标题路径 → 内部 section_id 字面量相同，唯一性是 (文档, id) 二元组
+  // （该 id 自 2026-11-27 起不再出现在 response body 里，此处只讲内部索引口径）
   for (const [file, mark] of [
     ["dup-a.md", "甲"],
     ["dup-b.md", "乙"],
