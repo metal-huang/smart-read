@@ -154,3 +154,13 @@ x 1 dependency violations (1 errors, 0 warnings). 52 modules, 147 dependencies c
 ## 九、落地指针回填
 
 DESIGN [§二 批 4](../../design/20261128_DESIGN_src分层与依赖方向守.md) 已回填本 IMPL 指针（头部不标完结——全方案尚余批 5 拆 router）。
+
+## 九、审查前自检发现并修复（LEAD，2026-11-28）
+
+**批 4 实现有一个真实缺陷：`check:full` 档漏跑依赖方向守卫。**
+
+- 事实：`gate/check.mjs` 的 `TIERS` 中，`check: [...CORE, FORMAT, TYPED, TEST, GUARD_DET, DEPS]` 含 DEPS，但 `full: [...CORE, FORMAT, TYPED, TEST, BUILD, KNIP, GUARD]` **不含 DEPS**。AGENTS §4 定「`check:full` 是**再加**构建、knip 与完整性能守卫」，即 full 必须是 check 的超集——最严的档反而漏了最新守卫。实现方注释「full 档项数不变」表明其误以为「只进 check 档」正确。
+- 修复：`full` 追加 `DEPS`，`check:full` 由 13 项变 **14 项**，实测「依赖方向守卫·dependency-cruiser」在 full 档真跑且 ✓。
+- 加不变量测试（`tests/unit/gateChecks.test.ts`）：解析 `gate/check.mjs` 的 TIERS，钉死「check 的每个检查项 full 都必须有」「fast 的每个检查项 check 都必须有」。唯一记录在案的例外：`GUARD_DET`（确定性项）被 `GUARD`（完整性能守卫，已含确定性断言）替代——语义是覆盖非遗漏，在测试里以 `SUPERSEDE` 表显式登记。
+- 验证：`check:fast` 8/8、`check` 12/12、`check:full` 14/14、`gateChecks` 48/48。
+- 教训：**「加了检查项」不等于「所有档都跑了它」**——档位是手工列表，新增项必须核对三档。这条不变量测试即为机器把守。

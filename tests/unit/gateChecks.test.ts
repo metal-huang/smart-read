@@ -391,3 +391,44 @@ describe("deps-allowlist 子进程（R3 运行时依赖白名单）", () => {
     expect(r.out).toContain("bundle 时代常态为空");
   });
 });
+
+/**
+ * 2026-11-28 不变量：check:full 必须是 check 档的超集。
+ * 背景：批 4 加 DEPS（依赖方向守卫）时只挂进 check 档，full 档漏了——AGENTS §4 明写 full 是
+ * 「check 再加构建/knip/完整性能守卫」，即 full ⊇ check。此测试解析 gate/check.mjs 的 TIERS 定义，
+ * 钉死「check 里出现的每个检查项常量名，full 里必须也有」，防止再漏。
+ */
+describe("TIERS 三档不变量：full ⊇ check ⊇ fast（防新增检查项只挂一档）", () => {
+  const src = readFileSync(join(ROOT, "gate/check.mjs"), "utf8");
+  /** 从 TIERS 对象里取某档的展开项名（如 full: [...CORE, FORMAT, ..., DEPS, BUILD] → Set） */
+  const tierItems = (name: string): Set<string> => {
+    const m = src.match(new RegExp(`\\b${name}:\\s*\\[([^\\]]+)\\]`));
+    expect(m, `未在 gate/check.mjs 找到 ${name} 档定义`).toBeTruthy();
+    return new Set(
+      m![1]
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => /^[A-Z_][A-Z0-9_]*$/.test(s)),
+    );
+  };
+  /**
+   * 已知的「更强项替代较弱项」例外：full 用 GUARD（完整性能守卫）替代 check 的 GUARD_DET
+   * （仅确定性项）——GUARD 本身已含确定性断言，语义上是覆盖而非遗漏（见 gate/check.mjs 注）。
+   * 只此一对，且必须是更强替更弱；除此之外 full 必须逐项包含 check。
+   */
+  const SUPERSEDE: Record<string, string> = { GUARD_DET: "GUARD" };
+  it("check 档的每个检查项，full 档都必须包含（允许被记录在案的更强项替代）", () => {
+    const check = tierItems("check");
+    const full = tierItems("full");
+    const missing = [...check].filter((x) => !full.has(x) && !(SUPERSEDE[x] && full.has(SUPERSEDE[x])));
+    expect(missing, `full 档缺少 check 档的检查项：${missing.join(", ")}（AGENTS §4：full 必须是 check 的超集）`).toEqual(
+      [],
+    );
+  });
+  it("fast 档的每个检查项，check 档都必须包含", () => {
+    const fast = tierItems("fast");
+    const check = tierItems("check");
+    const missing = [...fast].filter((x) => !check.has(x));
+    expect(missing, `check 档缺少 fast 档的检查项：${missing.join(", ")}`).toEqual([]);
+  });
+});

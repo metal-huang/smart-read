@@ -147,8 +147,12 @@ const KNIP = { label: "死代码 knip", cmd: "npx", args: ["knip"] };
 const TIERS = {
   fast: [...CORE, FORMAT],
   check: [...CORE, FORMAT, TYPED, TEST, GUARD_DET, DEPS],
-  /** 全量档跑整套守卫（已含确定性断言），不再单独挂一次确定性检查项 */
-  full: [...CORE, FORMAT, TYPED, TEST, BUILD, KNIP, GUARD],
+  /**
+   * 全量档跑整套守卫（已含确定性断言），不再单独挂一次确定性检查项。
+   * 2026-11-28 修：原漏 DEPS（依赖方向守卫）。AGENTS §4 定「full = check 再加构建/knip/完整性能守卫」，
+   * 即 full 必须是 check 的超集。DEPS 加入后 full 也跑依赖方向守卫。
+   */
+  full: [...CORE, FORMAT, TYPED, TEST, DEPS, BUILD, KNIP, GUARD],
 };
 
 async function main() {
