@@ -85,11 +85,11 @@ import type { IndexedNode, ParsedDoc, SectionArgs } from "../types.js";
 用脚本从 `git show HEAD:src/router.ts` 按声明起点 + 花括号配对切出每个函数原文，与两个新模块中的同名声明对比（新模块仅多一个 `export ` 关键字）：
 
 ```
-TOKEN-LEVEL EXACT: 27/27
+TOKEN-LEVEL EXACT: 29/29（27 函数 + 2 常量）
 ```
 
-- 27 个函数全部在去掉 `export ` 后 token 级（忽略空白）逐字一致。
-- 26/27 在字节级也完全一致；唯一差异是 `byLineAsc`：加上 `export ` 后单行超过 prettier `printWidth: 120`，被格式化成两行。函数体表达式与 token 流不变。
+- 27 个函数 + 2 个常量，全部在去掉 `export ` 后 token 级（忽略空白）逐字一致（2026-11-28 审查独立复现 29/29）。
+- **最终 commit 中 29/29 去掉 `export ` 后字节级也完全一致**（审查独立复现）。成文过程中曾记「26/27 字节级」是中间态：当时 `byLineAsc` 曾加 `export` 导致超 prettier 120 列折行；最终收窄导出后 `byLineAsc` 未导出、保持单行，该差异已消失。
 - 常量 `SPACE_CHARS`、`PRINTED_NOTE_INNER` 同样按原文本搬入。
 
 ## 三、编译产物归一化后 0 行差异（最有力）
@@ -177,3 +177,14 @@ union residual diff lines: 0
 - `headingMatch.ts` 实际多依赖 `envelope.ts` 的纯函数 `displayPath`（详见 §1.2）——任务书「只依赖 types/config/util-text」在此项上不可字面满足；不改逻辑无法规避，建议后续把 `displayPath` 下沉 `util/`。
 - `nearestNode` 原在 router 中夹在标题匹配函数之间，但语义属树导航，已归 `treeNav.ts`；`headingMatch.ts` 单向 import `treeNav.ts`，无环。
 - 未发现任何被搬函数依赖 router 里的有状态函数 / 闭包；无「分组错误」需要停下的一类问题。
+
+## 九、审查收口（2026-11-28）
+
+**跨模型独立审查（GLM）放行：P0=0，P1=0，2 条 P2 不阻塞。**
+
+- **函数体逐 token 对比**：审查用真 TypeScript scanner（规避花括号陷阱）核对 27 函数 + 2 常量，**token 级 29/29 一致、去 `export` 后字节级 29/29 全等**（比本文成文时的 27/27 中间态更强）；router 删除的顶层声明恰为 29 项清单，无漏搬、无残留重复、保留声明零改动。
+- **造环**：depcruise 0 violation（54 modules/154 deps）+ 自写 Tarjan SCC 0 环双方法互证；treeNav→types 仅 1 条；headingMatch 依赖 config/envelope/util-text/outlineRender/treeNav/types（与 LEAD 交底一致，`displayPath` 待后续下沉 util）。
+- **编译产物**：审查自定归一化法（按 banner 切 chunk、逐行有序对比，比实现方的行多重集更严）：index.js 39→41 chunk、38 个共有 chunk 逐行全等，router chunk 1187 = 新 router+treeNav+headingMatch 并集 1187，**残差 0**；cli.js 同。
+- **行为等价**：真实 stdio MCP 20 次工具调用（同名节序号整行抄回、第四级剥尾注、真标题撞尾注格式、超长标题截断抄回、breadcrumb、文头零散行、search 命中行下钻、unverified 哨兵、CAS 戳不符、查无、outline 续读），**两树 transcript SHA256 完全相同**。
+- **性能红项**：审查交替采样 4 轮×2 树，base 自己也会红（0.28 vs 上限 0.22），且在安静窗口 `check:full` **14/14 全绿**——确认既有环境噪声，非本批回归，基线零改动。
+- **P2 处置**：① `displayPath`/`outlineRender` 依赖面偏差——实现方已登记未验项，批 5b 下沉 `displayPath` 到 util；② 本文「26/27 字节级」为中间态旧说法，已在 §二 订正为最终 29/29。
