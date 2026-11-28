@@ -133,8 +133,9 @@ const GUARD = { label: "性能守卫（独占串行）", cmd: "npm", args: ["run
 /**
  * 依赖方向守卫（DESIGN src 分层与依赖方向守 · 批 4，2026-11-28）：dependency-cruiser 按真实解析
  * 的依赖图判定，补批 3.5 ESLint `no-restricted-imports` 的两条实测缺口——三层深子目录违规不报、
- * `await import(...)` 动态 import 绕过。只进默认 check 档（快速档不做全图解析，保持 8/8；full 档
- * 项数不变）。配置在 `.dependency-cruiser.cjs`，脚本 `check:deps`。
+ * `await import(...)` 动态 import 绕过。进 check 与 full 两档（快速档不做全图解析，保持 8/8；
+ * 2026-11-28 修：原只进 check、full 漏挂，full 现也跑；check:full 由 13 项变 14 项）。配置在
+ * `.dependency-cruiser.cjs`，脚本 `check:deps`。
  */
 const DEPS = {
   label: "依赖方向守卫·dependency-cruiser（环/任意深度/动态 import）",

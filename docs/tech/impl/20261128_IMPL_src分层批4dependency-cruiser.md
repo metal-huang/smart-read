@@ -37,7 +37,7 @@
 ## 三、挂进 check 档（检查项名与报错文案）
 
 - `package.json` 新增脚本：`"check:deps": "depcruise src"`。
-- `gate/check.mjs` 新增检查项 `DEPS`，**只挂默认 `check` 档**（`TIERS.check` 追加；`fast` 与 `full` 项数不变：`check:fast` 仍 8 项、`check:full` 仍 13 项）。
+- `gate/check.mjs` 新增检查项 `DEPS`，进 `check` 与 `full` 两档（`TIERS.check` 与 `TIERS.full` 均追加；`check:fast` 仍 8 项；`check` 由 11→12 项、`check:full` 由 13→14 项）。**注**：初版只挂 `check` 档、`full` 漏挂，经 LEAD 自检发现并修复（见 §九），并加「full ⊇ check ⊇ fast」不变量测试把守。
   - **检查项名（label）**：`依赖方向守卫·dependency-cruiser（环/任意深度/动态 import）`
   - **调用**：`npm run --silent check:deps`（即 `depcruise src`）。
   - **通过时**：`✓ 依赖方向守卫·dependency-cruiser（环/任意深度/动态 import）`。
@@ -129,7 +129,7 @@ x 1 dependency violations (1 errors, 0 warnings). 52 modules, 147 dependencies c
 | `npm run check:fast` | ✓ **8/8** 通过 |
 | `npm run check`（默认档，含新增 `DEPS`） | ✓ **12/12** 通过（11 并行 + 1 独占串行，含「依赖方向守卫·dependency-cruiser」✓） |
 | `npm test` | ✓ 68 files / 1053 passed / 8 skipped |
-| `npm run check:full` | ✓ **13/13** 通过（含 knip、build、完整性能守卫） |
+| `npm run check:full` | ✓ **14/14** 通过（含 DEPS、knip、build、完整性能守卫；初版 13/13 系 full 漏挂 DEPS，已修，见 §十） |
 | 三类变红 | ✓ 真循环 `no-circular`、三层深 `util-no-business`、动态 import `util-no-business` 均实测红；另抽测 3 条规则亦红；全部还原后恢复绿 |
 
 ## 六、knip 兼容
@@ -148,14 +148,14 @@ x 1 dependency violations (1 errors, 0 warnings). 52 modules, 147 dependencies c
 
 1. **未跑跨模型独立审查**：AGENTS §3 的 CR 步须由实现者之外的独立会话执行，本次未做。
 2. **未穷举全部层组合的注入**：已实测 6 条规则各自会红（环、util→search 三层深、util 动态 import→search、search→pipeline、router→cli、types→src）；`pipeline→search` 反向腿与 `server→cli`、`util→router/server`、`search/pipeline→cli` 等组合未单独注入，但同属同一 `from/to` 正则机制、`--print-config` 式的规则命中经 `depcruise` 解析图证明（`npx depcruise src --output-type err` 首跑无 violation 即全图遍历到），风险低。
-3. **`check:full` 未含 `DEPS`**：按任务口径本项只进默认 `check` 档，`full` 项数保持 13/13；若未来要求全量档也跑全图解析，需再评估项数口径与耗时。
+3. ~~**`check:full` 未含 `DEPS`**~~（**已不成立**：LEAD 自检发现 full 漏挂 DEPS 是缺陷并修复，full 现含 DEPS、由 13→14 项，见 §九；不变量测试「full ⊇ check」已机器把守）。
 4. **未改 `eslint.config.mjs`**：`.dependency-cruiser.cjs` 为 CommonJS 根配置，ESLint flat config 对 `.cjs` 默认提供 `module`/`require` 等 CommonJS 全局，`npx eslint .dependency-cruiser.cjs` 实测 0 error，未新增 lint warning。
 
 ## 九、落地指针回填
 
 DESIGN [§二 批 4](../../design/20261128_DESIGN_src分层与依赖方向守.md) 已回填本 IMPL 指针（头部不标完结——全方案尚余批 5 拆 router）。
 
-## 九、审查前自检发现并修复（LEAD，2026-11-28）
+## 十、审查前自检发现并修复（LEAD，2026-11-28）
 
 **批 4 实现有一个真实缺陷：`check:full` 档漏跑依赖方向守卫。**
 
