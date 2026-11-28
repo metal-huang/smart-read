@@ -1,5 +1,3 @@
-import type { SearchIndex } from "./search/searchIndex.js";
-
 /**
  * 结构化提取程度（2026-10-06 裁定 32，原 `Mode`）。
  * 只表达"这份文档被提取出了多少结构"，**不再兼任成败标记**——失败与否由 `Envelope.error` 的有无表达。
@@ -249,6 +247,70 @@ export interface StructureScore {
   score: number;
   metrics: ScoreMetrics;
   strategy_hint: string;
+}
+
+/**
+ * 代码区间（UTF-16 码元偏移，左闭右开；2026-11-22 DESIGN 高重复标题文档适配 §四）。
+ * 只由 mdast 的 `code`（围栏 / 缩进，含围栏行与语言标记）与 `inlineCode` 节点产出——
+ * 绝不按 ``` 正则认围栏（§2.3）。tags 的「代码块词」判据读它。
+ *
+ * 2026-11-28 从 pipeline/structureParser.ts 下沉：它是 `SearchIndex.codeSpans` 的元素类型，
+ * 留在 pipeline 会让最底层的类型模块反过来依赖 pipeline（DESIGN 批 1）。
+ */
+export interface CodeSpan {
+  start: number;
+  end: number;
+}
+
+/** 搜索索引的一个建档桶（节；`PREAMBLE_DOC_ID` 桶表示首标题前的散行）。纯数据形状，2026-11-28 从 search/searchIndex.ts 下沉 */
+export interface SearchSectionDoc {
+  /** section_id；PREAMBLE_DOC_ID 表示首标题前的散行 */
+  id: string;
+  /** 属主行号（升序） */
+  lines: number[];
+  /** 词频表（本桶全部行的索引侧 token 计数） */
+  tf: Map<string, number>;
+  /** 按词切的词频表（大纲 tags 的候选源，DESIGN 20261009 裁定 T1；搜索打分不读它） */
+  wordTf: Map<string, number>;
+}
+
+/**
+ * 按节建立的搜索索引（`ParsedDoc.search` 的类型；DESIGN M4 search §5，裁定 2/3）。
+ * 纯数据形状，2026-11-28 从 search/searchIndex.ts 下沉到最底层类型模块——它只是 `ParsedDoc`
+ * 的一个字段类型，留在 search 会让 `types ↔ search/searchIndex` 成环。
+ */
+export interface SearchIndex {
+  docs: SearchSectionDoc[];
+  /** 行号 → 属主桶 id */
+  lineOwner: Map<number, string>;
+  /** 词 → 出现在几个桶里（BM25 的 df；大纲 tags 的功能词过滤同用这份统计——裁定 4"共用索引"） */
+  docFreq: Map<string, number>;
+  /** wordTf 词表自己的 df（tags 候选的 df 比率过滤，裁定 T5 读这份，与 bigram docFreq 分开记） */
+  wordDocFreq: Map<string, number>;
+  /** 全文词表（fuzzy 扩展的候选池） */
+  vocab: Set<string>;
+  /** 可印锚点的节（结构化模式的真标题节；chunk 与 PREAMBLE 不在内）：id → 节点 */
+  anchorable: Map<string, IndexedNode>;
+  /**
+   * 行号 → 该行作为真标题行（可锚定节点 lineRange[0]）时的节嵌套深度（根=1）。
+   * 只收真标题行；body 行与 tag 行不在表内。结构奖励与字段判定（title 行）都读它。
+   */
+  titleLineDepth: Map<number, number>;
+  /** 节 id → 嵌套深度（根节=1；PREAMBLE=0；chunk 桶=1）。正则 rank=structure 排序用 */
+  depthByDocId: Map<string, number>;
+  /**
+   * frontmatter 块行区间（1-based 含围栏）：判定 tag 行用。由 buildParsedDoc 建索引后回填
+   * （ParsedDoc.frontmatterRange 透传），无 frontmatter 时为 undefined。
+   */
+  frontmatterRange?: { startLine: number; endLine: number };
+  /** 原文与行偏移表（ParsedDoc 那份的引用，随文档版本共生死；命中行取词与渲染取原文都靠它） */
+  source: string;
+  lineStarts: number[];
+  /**
+   * 全文代码区间（UTF-16 码元偏移，左闭右开；来自 ParsedDoc.codeSpans，2026-11-22 DESIGN §四）。
+   * 大纲 tags 的「代码块词」判据用它算每个候选词落在代码里的占比；搜索打分不读它。
+   */
+  codeSpans: CodeSpan[];
 }
 
 /**

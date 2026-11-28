@@ -15,7 +15,7 @@
  *   不做按字过滤；只拦「为什么」「这些」这类整词即虚词的词。取值依据记 IMPL。
  * 同频决胜：先按 df 降序（在全文档更多节出现的词更有代表性），再按码元字典序（确定性）。
  */
-import type { SearchIndex, SearchSectionDoc } from "./searchIndex.js";
+import type { SearchIndex, SearchSectionDoc } from "../types.js";
 import { CJK_RUN, TOKEN_RE } from "./tokenizer.js";
 import { createIcuTokenizer, type WordTokenizer } from "./wordTokenizer.js";
 import { takeChars } from "./text.js";

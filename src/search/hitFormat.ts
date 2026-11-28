@@ -28,8 +28,9 @@
  */
 import { sliceLines } from "../pipeline/sectionIndexer.js";
 import { truncateHeading } from "../pipeline/outlineRender.js";
-import type { SearchHit, SearchIndex } from "./searchIndex.js";
+import type { SearchHit } from "./searchIndex.js";
 import { PREAMBLE_DOC_ID } from "./searchIndex.js";
+import type { SearchIndex } from "../types.js";
 import { takeChars, cpLength, buildCpText, type CpText } from "./text.js";
 import { buildSnapEnv } from "./hitSnap.js";
 import { mergeGroups, singleWindow, multiSection, headTruncated } from "./hitWindow.js";

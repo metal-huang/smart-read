@@ -21,6 +21,9 @@
 
 ### 批 1：解开 types ↔ search 类型环（消 3/4 循环）
 
+> **落地记**：[IMPL 批 1 类型下沉](../tech/impl/20261128_IMPL_src分层批1类型下沉.md)（2026-11-28）。
+> 实测循环数 **4 → 0**，非本节原写的「4 → 1」；差额原因与「批 2 是否还做」见该 IMPL §2.4，待拍板。
+
 - 把纯数据形状**下沉到 `types.ts`**：`SearchIndex`、`SearchSectionDoc`、`IndexedNode`（若不在 types）、`CodeSpan`（若不在 types）。
 - 判据：这些形状是 `ParsedDoc` 的组成部分或纯数据描述，本就属于最底层的类型模块。
 - `search/searchIndex.ts` 改为从 `types.ts` import 这些类型（方向变成 `search → types` 单向）。
@@ -28,6 +31,10 @@
 - **不动任何运行时逻辑**，全是类型搬家；`import type` 擦除后运行时零变化。
 
 ### 批 2：解开 accessPolicy ↔ wordTokenizer 类型环
+
+> **状态（2026-11-28 实测）**：批 1 落地后文件级循环已为 0，`accessPolicy ↔ wordTokenizer` 本就不是二元环
+> （`accessPolicy` 不 import `wordTokenizer`，后者只借回边 `wordTokenizer → accessPolicy` 闭合批 1 的那两条链）。
+> 本批已无环可解，是否仍做见 [IMPL 批 1](../tech/impl/20261128_IMPL_src分层批1类型下沉.md) §2.4 与 §五-1。
 
 - `TagTokenizerChoice`（`accessPolicy.ts:47`）下沉到 `types.ts`；`wordTokenizer.ts` 改从 types 拿。
 - 验收：**文件级循环 0 个**。

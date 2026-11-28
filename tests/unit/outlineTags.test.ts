@@ -6,7 +6,8 @@
 import { describe, expect, it } from "vitest";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
 import { buildLineStarts, indexSections } from "../../src/pipeline/sectionIndexer.js";
-import { buildSearchIndex, type SearchSectionDoc } from "../../src/search/searchIndex.js";
+import { buildSearchIndex } from "../../src/search/searchIndex.js";
+import type { SearchSectionDoc } from "../../src/types.js";
 import { buildAllTags, codeWordCounts, isCodeWord, sectionTags } from "../../src/search/outlineTags.js";
 import { createIcuTokenizer } from "../../src/search/wordTokenizer.js";
 

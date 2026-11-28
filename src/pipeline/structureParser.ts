@@ -8,6 +8,7 @@ import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkFrontmatter from "remark-frontmatter";
 import type { Heading } from "mdast";
+import type { CodeSpan } from "../types.js";
 
 export interface HeadingDraft {
   level: number;
@@ -39,15 +40,9 @@ export interface BlockSpan extends Span {
   codeFirstLine?: string;
 }
 
-/**
- * 代码区间（UTF-16 码元偏移，左闭右开；2026-11-22 DESIGN 高重复标题文档适配 §四）。
- * 只由 mdast 的 `code`（围栏 / 缩进，含围栏行与语言标记）与 `inlineCode` 节点产出——
- * 绝不按 ``` 正则认围栏（§2.3）。tags 的「代码块词」判据读它。
- */
-export interface CodeSpan {
-  start: number;
-  end: number;
-}
+// `CodeSpan`（代码区间：UTF-16 码元偏移，左闭右开；2026-11-22 DESIGN §四）2026-11-28 形状下沉到
+// `types.ts`——它是 `SearchIndex.codeSpans` 的元素类型，留在这里会让最底层的类型模块反过来依赖 pipeline。
+// 本文件仍产出它（`ParseResult.codeSpans`），因此保留这条 import。
 
 export interface ParseResult {
   headings: HeadingDraft[]; // 树（≥2 个标题时使用）
