@@ -57,6 +57,9 @@
 
 ### 批 3.5：加 ESLint 依赖方向守卫（零新增依赖）
 
+> **落地记**：[IMPL 批 3.5 依赖方向守卫](../tech/impl/20261128_IMPL_src分层批3.5依赖方向守卫.md)（2026-11-28）。
+> 实测首跑全绿（lint 0 error / warning 仍 124、`check:fast` 8/8、`npm test` 68 files 全绿）；四条规则块均注入违规实测会红并点名文件；只改 `eslint.config.mjs`、零新依赖、未动业务源码与性能基线。
+
 - 用 `no-restricted-imports`（门禁 skill `reference-layering.md` 推荐的首选写法，不引新包）。
 - 规则（**批 3 落地后才可加**，否则首跑即红）：
   - `src/util/**` **不得 import 任何业务层**（`search/`、`pipeline/`、`cli/`、`router.ts`、`server.ts`）。
