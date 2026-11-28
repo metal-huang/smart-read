@@ -30,25 +30,37 @@
 - 验收：循环数 4 → 1（仅剩 `accessPolicy ↔ wordTokenizer`）。
 - **不动任何运行时逻辑**，全是类型搬家；`import type` 擦除后运行时零变化。
 
-### 批 2：解开 accessPolicy ↔ wordTokenizer 类型环
+### 批 2（原「TagTokenizerChoice 下沉」）—— 已并入批 3
 
-> **状态（2026-11-28 实测）**：批 1 落地后文件级循环已为 0，`accessPolicy ↔ wordTokenizer` 本就不是二元环
-> （`accessPolicy` 不 import `wordTokenizer`，后者只借回边 `wordTokenizer → accessPolicy` 闭合批 1 的那两条链）。
-> 本批已无环可解，是否仍做见 [IMPL 批 1](../tech/impl/20261128_IMPL_src分层批1类型下沉.md) §2.4 与 §五-1。
+> **状态（2026-11-28 实测，批 1 落地后）**：文件级循环已为 0。原批 2 前提「存在 `accessPolicy ↔ wordTokenizer` 二元环」被证伪——`accessPolicy` 根本不 import `wordTokenizer`，后者只借回边闭合批 1 那两条链。**本批已无环可解，`TagTokenizerChoice` 的搬迁并入批 3 的 `util/text` 下沉，不再单列。**
 
-- `TagTokenizerChoice`（`accessPolicy.ts:47`）下沉到 `types.ts`；`wordTokenizer.ts` 改从 types 拿。
-- 验收：**文件级循环 0 个**。
+### 批 3：建 `src/util/text/` 地基层，切断 search ↔ pipeline 双向依赖
 
-### 批 3：加 ESLint 依赖方向守卫（零新增依赖）
+**为什么必须做**（2026-11-28 实测）：批 1 后循环已 0，但 `search/` 与 `pipeline/` 之间仍有 **9 条真实运行时跨目录边**（非环，是双向互依）：
+
+- `pipeline → search`（8）：`cpLength`、`takeChars`（`search/text.ts`）、`wordStarts`、`WordTokenizer`、`createIcuTokenizer`（`search/wordTokenizer.ts`）、`jaccard`（`search/tokenizer.ts`）、`isWordCandidate`、`WordFilterContext`（`search/outlineTags.ts`）
+- `search → pipeline`（2）：`sliceLines`（`pipeline/sectionIndexer.ts`）、`truncateHeading`（`pipeline/outlineRender.ts`）
+
+这些是**跨层共享的纯文本/分词工具**，既不属于 search 也不属于 pipeline，是两者共享的地基。放在两个业务目录里才导致互相 import。
+
+**做法**：建 `src/util/text/`，把这些共享纯工具下沉进去；`search/` 与 `pipeline/` 都只**向下**依赖 `util/text/`，彼此不再互相 import。
+
+- 目录形态：`util` 是「跨层纯工具」这一**层**，`text` 是**域**；将来别的域（`util/math/` 等）有位置，避免 `util/` 变垃圾筐。（用户 2026-11-28 定：`util/text` 两层）
+- 下沉清单与来源文件：见上 9+1 条。`TagTokenizerChoice`（现 `accessPolicy.ts`）随 `wordTokenizer` 一并下沉。`jaccard` 是集合相似度，随其唯一消费者 `pipeline/structureScorer.ts` 放入 `util/text/`（注释注明它是通用集合相似度，非文本专属）。
+- **纪律**（写进 AGENTS 或本 DESIGN）：`util/text/` 只收「无业务语义、不 import 任何业务层、被两个及以上层使用」的纯函数；带业务判断的不进。
+- 搬迁必须逐个核对依赖树：被搬函数若依赖原文件内的私有 helper 或 CONFIG，须一并处理（搬 helper 或改为接收参数），不留悬空引用。
+- **运行时行为必须零变化**：搬迁后 `npm test` 全量绿、性能守卫不红；某函数若在性能守卫覆盖路径上，须实测证明耗时未变（红了先证噪声/设计成本，不得擅自调基线）。
+- 验收：`search/` 与 `pipeline/` 之间**零运行时跨目录 import**（只允许各自 import `util/text/`、`types`、`config` 等底层）。
+
+### 批 3.5：加 ESLint 依赖方向守卫（零新增依赖）
 
 - 用 `no-restricted-imports`（门禁 skill `reference-layering.md` 推荐的首选写法，不引新包）。
-- 规则：
-  - `src/types.ts` **不得 import 任何 src 内模块**（纯类型最底层）。
-  - `src/search/**` 不得 import `src/pipeline/**` 或 `src/cli/**`。
-  - `src/pipeline/**` 不得 import `src/cli/**`。
+- 规则（**批 3 落地后才可加**，否则首跑即红）：
+  - `src/util/**` **不得 import 任何业务层**（`search/`、`pipeline/`、`cli/`、`router.ts`、`server.ts`）。
+  - `src/search/**` 与 `src/pipeline/**` 不得互相 import（只准依赖 `util/`、`types`、`config` 等底层）。
   - `src/cli/**` 可依赖其余，但不得被它们依赖。
-- 进 `npm run check` 默认档（ESLint 已在档内，规则生效即被 lint 棘轮计数）。
-- 文档写清「违反时报什么错」。
+  - `src/types.ts` 不得 import 任何 src 内模块（**例外**：`types.ts` 含既有运行时导出 `UNVERIFIED_DOC_VERSION`，措辞须写「纯类型 + 该哨兵常量」，不是字面纯类型模块——2026-11-28 审查 P2-B）。
+- 进 `npm run check` 默认档。
 - 验收：故意加一条违规 import → lint 当场红；移除 → 绿。
 
 ### 批 4：加 dependency-cruiser（用户要求后续加）
@@ -82,6 +94,6 @@
 
 ## 五、顺序与依赖
 
-批 1 → 批 2（解环）→ 批 3（ESLint 守卫，此时应首跑全绿）→ 批 4（dep-cruiser）→ 批 5（拆 router，最后做，风险最高）。
+批 1（已完成）→ 批 3（建 `util/text/` 切断 search↔pipeline）→ 批 3.5（ESLint 守卫，此时应首跑全绿）→ 批 4（dep-cruiser）→ 批 5（拆 router，最后做，风险最高）。
 
-**批 3 必须在批 1、2 之后**，否则守卫首跑就红，会被当成"守卫坏了"。
+**批 3.5 守卫必须在批 3 之后**，否则首跑就红（search↔pipeline 那 9 条运行时边会被拦），会被当成"守卫坏了"。
