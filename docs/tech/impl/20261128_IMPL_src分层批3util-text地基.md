@@ -167,3 +167,15 @@ search 检索、tags、命中格式化、段落词频线索、目录渲染与翻
   `takeChars`（`Array.from` 实现）语义等价但各自独立存在，属**改动前既有**的重复实现。本批把前者下沉到
   `util/text/codePoints.ts`；后者的本地实现保持不动（仅服务 `firstLineRow`，不是跨层共享）。非 bug，记录备查。
 - 本批未发现被搬函数存在逻辑缺陷。
+
+## 八、审查收口（2026-11-28）
+
+**跨模型独立审查（GLM）放行：P0=0，P1=0，3 条 P2 观察不阻塞。**
+
+- **跨目录边独立复现**：自写扫描脚本（静态 import/export-from + 动态 import，Tarjan SCC）对 23b351f 全量扫描——`search↔pipeline` 跨目录 import **0 条**、文件级循环 **0**、re-export 转发 **0**；`util/text` 7 文件中 5 个零相对 import，`truncateHeading` 仅 import `config.ts`（叶子），`wordTokenizer` 仅 import 同目录 `./tokenizer.js`，**无任何业务层 import**。
+- **搬迁等价性逐函数核对**（基线 6f6bf16 vs 23b351f 逐字对比）：全部逐字一致、零逻辑改动。含带 helper 的 wordFilter（STOPWORDS 60 词 / CJK_FUNCTION_WORDS 45 词 / STOP_DF_RATIO=0.5 / fails* 三 helper）、wordTokenizer（makeWords/segmentCjkIcu + 模块级 `let segmenter`）、truncateHeading（truncMark）、tokenizer（CJK_RUN/TOKEN_RE）。唯一可见差异：`makeWords` 从私有改导出（为 jieba 侧复用，无行为影响）。
+- **原文件保留部分完好**：text.ts 留 CpText/buildCpText、wordTokenizer.ts 留 jieba 探测族、outlineTags.ts 留 tags 渲染、tokenizer.ts 留 tokenize 族、sectionIndexer/outlineRender 留索引/渲染，均编译通过、测试覆盖、行为未变。
+- **真实 MCP 新旧对照**：两侧各跑 stdio 探针（listTools + 4 份 outline + heading/line 两种 section 定位 + 中/英/无命中 3 组 search），响应逐字节 diff——差异**全部**可归因于 worktree 目录名差 2 字符（payload_bytes +2）与 doc_version（mtime 不同）；其余逐字节一致，tags/命中行/标题截断/行切片全部正常。
+- **性能守卫**：`section_chunk_hot` 间歇假红，审查用双侧交替采样（3 轮中位、每轮独立子进程）证明两侧分布重叠（0.20~0.30ms，基线自己也红），属既有在案的环境噪声（IMPL 20261007 已登记）；本 commit 未触碰 bench/gate，**性能基线零改动**。
+
+**P2 观察（不阻塞，记录备查）**：① `makeWords` 私有改导出使 util/text 面变宽，批 3.5 加守卫时可确认无需收窄；② `section_chunk_hot` 探针 0.22ms 上限余量近零，后续遇红先按双侧交替采样排除噪声；③ `takeChars` 双实现并存为改动前既有重复，非本批引入。
