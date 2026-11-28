@@ -19,7 +19,8 @@ import { Runtime } from "../../src/runtime.js";
 import { handleOutline, handleSection } from "../../src/router.js";
 import { CONFIG } from "../../src/config.js";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
-import { buildLineStarts, indexSections, sliceLines } from "../../src/pipeline/sectionIndexer.js";
+import { buildLineStarts, indexSections } from "../../src/pipeline/sectionIndexer.js";
+import { sliceLines } from "../../src/util/text/sliceLines.js";
 import type { Envelope } from "../../src/types.js";
 
 const TMP = fileURLToPath(new URL("../.tmp/dual-gate-budget/", import.meta.url));

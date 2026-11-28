@@ -20,6 +20,7 @@
  * 被折叠的深层靠父节点的 `children_count` 表意，展开路径 = `smart_read_section(被折叠行的行号, depth=1)`。
  */
 import { CONFIG } from "../config.js";
+import { truncateHeading, truncMark } from "../util/text/truncateHeading.js";
 import type { IndexedNode, OutlineEntry, Presentation, RenderedOutline, StructureScore } from "../types.js";
 
 export type { OutlineEntry, RenderedOutline } from "../types.js";
@@ -258,16 +259,6 @@ function takeChars(text: string, n: number): string {
   return chars.length > n ? chars.slice(0, n).join("") : text;
 }
 
-/**
- * 裁定 22⑥ 的截断标记：砍了要看得见，后缀里的数字就是闸值本身。
- * 2026-10-09 台账 P1-11 起按闸值参数化——section 元数据（sectionMetaTitleChars）与
- * section_path（sectionPathMaxChars）用各自的闸，标记同族。抄回来的标题可能带着这个尾巴，
- * 入口匹配先剥（见 stripTruncMark / router 的 headingForms）。
- */
-function truncMark(limit: number): string {
-  return `...(over ${limit} code points; truncated)`;
-}
-
 /** 大纲行闸值的截断标记（裁定 22⑥ 的原始形态，存量引用保持不变） */
 export const LINE_TRUNC_MARK = truncMark(CONFIG.outlineLineMaxChars);
 
@@ -301,18 +292,6 @@ export function stripTruncMark(raw: string): string {
  * 且砍了要看得见（后缀自带闸值）。尾注永远完整：里面装着这一节的入口，砍它等于把门一起拆了。
  * 这是 D1 逐字保真唯一的例外（整行因此最多比闸值多出"标记 + 尾注"那几十字符）。
  */
-/**
- * 标题单行限长（裁定 22⑥）：超出即截并加后缀。大纲行与 search 锚点共用同一把尺子（默认
- * outlineLineMaxChars）——锚点行由此与目录行逐字可比对（2026-09-26 审查返修：锚点此前印未截断
- * 全文标题）。2026-10-09 台账 P1-11 起闸值做成参数：section 响应的标题类元数据走
- * `sectionMetaTitleChars` 的独立限长，截断标记同族（`truncMark`），入口匹配照样能剥。
- */
-export function truncateHeading(title: string, limit: number = CONFIG.outlineLineMaxChars): string {
-  const chars = Array.from(title);
-  if (chars.length <= limit) return title;
-  return `${chars.slice(0, limit).join("")}${truncMark(limit)}`;
-}
-
 export function outlineLine(entry: OutlineEntry): string {
   const [start, end] = entry.line_range;
   const tags = entry.tags.length > 0 ? ` [${entry.tags.join(", ")}]` : "";

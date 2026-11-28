@@ -13,9 +13,10 @@
  * 1.59，且结果随用户机器是否装包而变，评分不可复现。锁 ICU 后同一份文档在任何机器上同分。
  */
 import { CONFIG } from "../config.js";
-import { jaccard } from "../search/tokenizer.js";
-import { createIcuTokenizer } from "../search/wordTokenizer.js";
-import { sliceLines, buildLineStarts } from "./sectionIndexer.js";
+import { jaccard } from "../util/text/jaccard.js";
+import { createIcuTokenizer } from "../util/text/wordTokenizer.js";
+import { buildLineStarts } from "./sectionIndexer.js";
+import { sliceLines } from "../util/text/sliceLines.js";
 import type { ParseResult, HeadingDraft } from "./structureParser.js";
 import type { StructureScore } from "../types.js";
 

@@ -11,7 +11,7 @@ import { AccessPolicy } from "./accessPolicy.js";
 import { noopMetricsSink, type MetricsSink } from "./metrics.js";
 import { ParseCache } from "./session/parseCache.js";
 import { createFileSink } from "./telemetry.js";
-import { createIcuTokenizer, type WordTokenizer } from "./search/wordTokenizer.js";
+import { createIcuTokenizer, type WordTokenizer } from "./util/text/wordTokenizer.js";
 import type { EncodingDetector } from "./pipeline/encodingDetector.js";
 
 export class Runtime {

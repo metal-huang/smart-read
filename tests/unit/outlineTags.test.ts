@@ -9,7 +9,7 @@ import { buildLineStarts, indexSections } from "../../src/pipeline/sectionIndexe
 import { buildSearchIndex } from "../../src/search/searchIndex.js";
 import type { SearchSectionDoc } from "../../src/types.js";
 import { buildAllTags, codeWordCounts, isCodeWord, sectionTags } from "../../src/search/outlineTags.js";
-import { createIcuTokenizer } from "../../src/search/wordTokenizer.js";
+import { createIcuTokenizer } from "../../src/util/text/wordTokenizer.js";
 
 const OPTS = { maxTags: 5, maxChars: 20 };
 const doc = (wordTf: Record<string, number>): SearchSectionDoc => ({

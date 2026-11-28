@@ -6,6 +6,7 @@
  * 前文改动会让后续组漂移——只承诺"文件不变期间稳定"，文件一改即整体重建（mtime 失效 notice 兜底）。
  */
 import { CONFIG } from "../config.js";
+import { sliceLines } from "../util/text/sliceLines.js";
 import type { ParseResult, Span, HeadingDraft } from "./structureParser.js";
 import type { IndexedNode, SectionMeta } from "../types.js";
 
@@ -27,25 +28,6 @@ export function buildLineStarts(source: string): number[] {
     if (source[i] === "\n") starts.push(i + 1);
   }
   return starts;
-}
-
-export function sliceLines(
-  source: string,
-  lineStarts: number[],
-  startLine: number, // 1-based inclusive
-  endLine: number, // 1-based inclusive
-): string {
-  const startOffset = lineStarts[startLine - 1] ?? source.length;
-  let endOffset: number;
-  if (endLine >= lineStarts.length) {
-    endOffset = source.length;
-  } else {
-    endOffset = lineStarts[endLine] ?? source.length;
-    // 去掉末尾换行符（保持拼接可控）
-    if (source[endOffset - 1] === "\n") endOffset--;
-    if (source[endOffset - 1] === "\r") endOffset--;
-  }
-  return source.slice(startOffset, endOffset);
 }
 
 /** §5.1 slug：NFC → ASCII 小写 → 保留 \p{L}\p{N}_-（含 CJK）→ 其余折叠为单个 - → 去首尾 */

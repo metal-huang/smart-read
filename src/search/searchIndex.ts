@@ -22,8 +22,8 @@
 import { CONFIG } from "../config.js";
 import { tokenize, tokenizeForIndex, tokenizePreservingCase } from "./tokenizer.js";
 import { bm25Score, fuzzyExpand } from "./bm25.js";
-import { sliceLines } from "../pipeline/sectionIndexer.js";
-import { createIcuTokenizer, type WordTokenizer } from "./wordTokenizer.js";
+import { sliceLines } from "../util/text/sliceLines.js";
+import { createIcuTokenizer, type WordTokenizer } from "../util/text/wordTokenizer.js";
 import { parseQuerySyntax, type QueryField, type TermClause, type TermQuerySpec } from "./querySyntax.js";
 import type { CodeSpan, IndexedNode, SearchIndex, SearchRank, SearchSectionDoc } from "../types.js";
 

@@ -5,8 +5,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { tokenize } from "../../src/search/tokenizer.js";
+import { createIcuTokenizer } from "../../src/util/text/wordTokenizer.js";
 import {
-  createIcuTokenizer,
   createJiebaTokenizer,
   loadJieba,
   resolveTagTokenizer,

@@ -1,7 +1,8 @@
 /** SectionReader 单测：depth 组装边界、预算截断、content_offset 续读闭环、代理对切点。 */
 import { describe, expect, it } from "vitest";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
-import { buildLineStarts, indexSections, sliceLines, type IndexedNode } from "../../src/pipeline/sectionIndexer.js";
+import { buildLineStarts, indexSections, type IndexedNode } from "../../src/pipeline/sectionIndexer.js";
+import { sliceLines } from "../../src/util/text/sliceLines.js";
 import { readPreamble, readSection, truncateAtBudget } from "../../src/pipeline/sectionReader.js";
 import { CONFIG } from "../../src/config.js";
 

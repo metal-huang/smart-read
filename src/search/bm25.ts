@@ -6,7 +6,7 @@
  * k1 与结构评分器的 HEADING_DENSITY_CAP 等同属算法校准常量，按仓惯例留在模块内（取值依据见 IMPL）。
  */
 
-import { CJK_RUN } from "./tokenizer.js";
+import { CJK_RUN } from "../util/text/tokenizer.js";
 
 /** 裁定 3：k1 控制词频饱和速度（tf 越大增量越小，趋于 k1+1 倍 idf）。b 旋钮存在过且被定为 0（见头注） */
 export const BM25_K1 = 1.2;

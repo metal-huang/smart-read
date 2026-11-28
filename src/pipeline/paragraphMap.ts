@@ -14,10 +14,10 @@
 import { unified } from "unified";
 import remarkParse from "remark-parse";
 import { CONFIG } from "../config.js";
-import { sliceLines } from "./sectionIndexer.js";
-import { isWordCandidate, type WordFilterContext } from "../search/outlineTags.js";
-import { wordStarts, type WordTokenizer } from "../search/wordTokenizer.js";
-import { cpLength, takeChars } from "../search/text.js";
+import { sliceLines } from "../util/text/sliceLines.js";
+import { isWordCandidate, type WordFilterContext } from "../util/text/wordFilter.js";
+import { wordStarts, type WordTokenizer } from "../util/text/wordTokenizer.js";
+import { cpLength, takeChars } from "../util/text/codePoints.js";
 import type { ParagraphMap, ParagraphMapEntry } from "../types.js";
 
 /** remark-parse 复用的最小 mdast 结构面：只读 type/value/children 三样，不引第三方 any */

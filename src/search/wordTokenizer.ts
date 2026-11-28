@@ -10,74 +10,17 @@
  */
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { CJK_RUN, TOKEN_RE } from "./tokenizer.js";
-import type { TagTokenizerChoice } from "../accessPolicy.js";
-
-/** 词级切词策略。`words` 输入任意文本、输出词元流（英文小写、CJK 整词；单字 CJK 词元原样保留，由下游长度过滤剔除） */
-export interface WordTokenizer {
-  /** 策略名（icu / jieba），回退发生时用于确定实际生效的策略 */
-  readonly name: "icu" | "jieba";
-  words(text: string): string[];
-}
+import { CJK_RUN } from "../util/text/tokenizer.js";
+import {
+  createIcuTokenizer,
+  makeWords,
+  type TagTokenizerChoice,
+  type WordTokenizer,
+} from "../util/text/wordTokenizer.js";
 
 /** jieba 适配缝：只依赖 cut 一个入口，测试用假探针打桩，不真装包也能测派发与回退 */
 export interface JiebaProbe {
   cut(text: string): string[];
-}
-
-/** CJK run → 词元流。icu 的词元可能带单字（词典未收录的词拆字），过滤留给 tags 的长度闸 */
-function segmentCjkIcu(run: string): string[] {
-  segmenter ??= new Intl.Segmenter("zh", { granularity: "word" });
-  const out: string[] = [];
-  for (const seg of segmenter.segment(run)) {
-    if (seg.isWordLike) out.push(seg.segment);
-  }
-  return out;
-}
-let segmenter: Intl.Segmenter | undefined;
-
-/** 英文/数字照 tokenize 的正则走，CJK run 交策略——英文词元行为因此与既有 tokenize 逐字一致 */
-function makeWords(segmentCjk: (run: string) => string[]): (text: string) => string[] {
-  return (text) => {
-    const out: string[] = [];
-    for (const match of text.toLowerCase().matchAll(TOKEN_RE)) {
-      const run = match[0];
-      if (CJK_RUN.test(run)) out.push(...segmentCjk(run));
-      else out.push(run);
-    }
-    return out;
-  };
-}
-
-export function createIcuTokenizer(): WordTokenizer {
-  return { name: "icu", words: makeWords(segmentCjkIcu) };
-}
-
-/**
- * 词边界集合（UTF-16 码元下标，每个词元的起点）：搜索命中行多片段取窗的省略切点只落词边界
- * （2026-10-10 用户裁定：切点用可插拔分词器定界，不按字硬切——中文两字词不许切半）。
- * 沿 makeWords 的同款迭代定位词元起点；策略词元定位失败（理论不可达）时跳过该词元。
- * CJK/拉丁接缝 TOKEN_RE 恒切开（「安装node」有 {0,2} 两个词起点）；真正内部无边界的是
- * 纯 `[a-z0-9_]` 长 run（如长标识符），切点落在 run 边缘。
- */
-export function wordStarts(t: WordTokenizer, text: string): Set<number> {
-  const starts = new Set<number>();
-  for (const match of text.toLowerCase().matchAll(TOKEN_RE)) {
-    const run = match[0];
-    const base = match.index ?? 0;
-    if (!CJK_RUN.test(run)) {
-      starts.add(base);
-      continue;
-    }
-    let cursor = 0;
-    for (const w of t.words(run)) {
-      const i = run.indexOf(w, cursor);
-      if (i < 0) break;
-      starts.add(base + i);
-      cursor = i + w.length;
-    }
-  }
-  return starts;
 }
 
 /** jieba 可能吐出标点/空白/拉丁碎片（词颗粒度不纯），只留整段 CJK run 内的词 */

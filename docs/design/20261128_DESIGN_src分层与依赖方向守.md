@@ -36,6 +36,9 @@
 
 ### 批 3：建 `src/util/text/` 地基层，切断 search ↔ pipeline 双向依赖
 
+> **落地记**：[IMPL 批 3 util-text 地基层](../tech/impl/20261128_IMPL_src分层批3util-text地基.md)（2026-11-28）。
+> 实测 search ↔ pipeline 跨目录 import 语句 **9 → 0**，文件级循环 **0 → 0**；纯搬家，编译产物归一化后逐行等价，全量测试与性能守卫全绿。
+
 **为什么必须做**（2026-11-28 实测）：批 1 后循环已 0，但 `search/` 与 `pipeline/` 之间仍有 **9 条真实运行时跨目录边**（非环，是双向互依）：
 
 - `pipeline → search`（8）：`cpLength`、`takeChars`（`search/text.ts`）、`wordStarts`、`WordTokenizer`、`createIcuTokenizer`（`search/wordTokenizer.ts`）、`jaccard`（`search/tokenizer.ts`）、`isWordCandidate`、`WordFilterContext`（`search/outlineTags.ts`）

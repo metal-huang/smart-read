@@ -16,7 +16,7 @@ import { parseStructure } from "../../src/pipeline/structureParser.js";
 import { buildLineStarts, indexSections } from "../../src/pipeline/sectionIndexer.js";
 import { readSection } from "../../src/pipeline/sectionReader.js";
 import { buildParagraphMap } from "../../src/pipeline/paragraphMap.js";
-import { createIcuTokenizer } from "../../src/search/wordTokenizer.js";
+import { createIcuTokenizer } from "../../src/util/text/wordTokenizer.js";
 import type { Envelope, ParagraphMap } from "../../src/types.js";
 
 const TMP = fileURLToPath(new URL("../.tmp/paragraph-map/", import.meta.url));

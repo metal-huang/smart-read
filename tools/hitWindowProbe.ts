@@ -15,12 +15,12 @@
  *     内缩子情形 B 的钳位合法落点，纯文本检查不可分辨，见 IMPL 第三轮验证节）；
  * - E：展示片段为原文单调连续切片（越界/乱序/拼接即违）。
  */
-import { cpLength } from "../src/search/text.js";
+import { cpLength } from "../src/util/text/codePoints.js";
 import { buildSearchIndex, type SearchHit } from "../src/search/searchIndex.js";
 import { formatHits, type HitFormatOptions } from "../src/search/hitFormat.js";
 import { parseStructure } from "../src/pipeline/structureParser.js";
 import { buildLineStarts, indexSections } from "../src/pipeline/sectionIndexer.js";
-import { createIcuTokenizer, wordStarts } from "../src/search/wordTokenizer.js";
+import { createIcuTokenizer, wordStarts } from "../src/util/text/wordTokenizer.js";
 
 interface ProbeViolation {
   caseIdx: number;

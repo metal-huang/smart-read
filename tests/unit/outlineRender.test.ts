@@ -17,8 +17,8 @@ import {
   renderOutlineLines,
   stripPrintedOrdinal,
   stripTruncMark,
-  truncateHeading,
 } from "../../src/pipeline/outlineRender.js";
+import { truncateHeading } from "../../src/util/text/truncateHeading.js";
 import { CONFIG } from "../../src/config.js";
 import { outlineEntries } from "../../tools/csv.js";
 import type { StructureScore } from "../../src/types.js";

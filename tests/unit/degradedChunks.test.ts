@@ -4,7 +4,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { parseStructure } from "../../src/pipeline/structureParser.js";
-import { buildLineStarts, indexSections, sliceLines } from "../../src/pipeline/sectionIndexer.js";
+import { buildLineStarts, indexSections } from "../../src/pipeline/sectionIndexer.js";
+import { sliceLines } from "../../src/util/text/sliceLines.js";
 import { CONFIG } from "../../src/config.js";
 import type { BlockSpan, Span } from "../../src/pipeline/structureParser.js";
 

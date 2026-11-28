@@ -15,6 +15,7 @@ import { isAbsolute, join, relative } from "node:path";
 import { canonicalize, matchKey } from "./pathIdentity.js";
 import { CONFIG } from "./config.js";
 import { displayPath } from "./envelope.js";
+import type { TagTokenizerChoice } from "./util/text/wordTokenizer.js";
 
 /** 配置文件默认位置（测试一律显式传 configPath，避免读到开发者本人的家目录配置） */
 function defaultConfigPath(): string {
@@ -42,9 +43,6 @@ function isWithin(dir: string, target: string): boolean {
   const rel = relative(matchKey(dir), matchKey(target));
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
-
-/** 配置文件里 tagTokenizer 的合法取值（DESIGN 20261009 裁定 T3） */
-export type TagTokenizerChoice = "icu" | "jieba" | "auto";
 
 /** 配置文件里 encodingDetector 的合法取值（DESIGN 20261116 非UTF8编码处理 §四）：off 默认 */
 export type EncodingDetectorChoice = "off" | "chardet" | "auto";

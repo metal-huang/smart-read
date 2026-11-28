@@ -3,8 +3,9 @@
  * content_offset = 节完整原文 content 字符串上的 UTF-16 code unit 偏移（String.slice 语义）。
  */
 import { CONFIG } from "../config.js";
-import { capSectionChildren, truncateHeading, type SectionChildWire } from "./outlineRender.js";
-import { sliceLines } from "./sectionIndexer.js";
+import { capSectionChildren, type SectionChildWire } from "./outlineRender.js";
+import { truncateHeading } from "../util/text/truncateHeading.js";
+import { sliceLines } from "../util/text/sliceLines.js";
 import type { IndexedNode, ParagraphMap, SectionHandle } from "../types.js";
 
 /**

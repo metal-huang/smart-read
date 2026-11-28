@@ -9,7 +9,7 @@ import { parseStructure } from "../../src/pipeline/structureParser.js";
 import { buildLineStarts, indexSections } from "../../src/pipeline/sectionIndexer.js";
 import { buildSearchIndex, type SearchHit } from "../../src/search/searchIndex.js";
 import { formatHits, type HitFormatOptions } from "../../src/search/hitFormat.js";
-import { createIcuTokenizer, wordStarts } from "../../src/search/wordTokenizer.js";
+import { createIcuTokenizer, wordStarts } from "../../src/util/text/wordTokenizer.js";
 import { LINE_TRUNC_MARK } from "../../src/pipeline/outlineRender.js";
 
 const DOC = [

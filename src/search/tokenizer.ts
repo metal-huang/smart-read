@@ -1,20 +1,11 @@
 /**
- * 词法切分：英文按词边界，CJK（Han/Hiragana/Katakana/Hangul）按双字滑窗 bigram
+ * 词法切分（bigram）：英文按词边界，CJK（Han/Hiragana/Katakana/Hangul）按双字滑窗 bigram
  * （设计 §2.1 裁定，禁止重型 NLP 分词依赖）。
  * M2 供结构评分器使用；M4 供 BM25/语义混合检索使用。
- */
-
-/** CJK 单字符（ surrogate 对按整字处理：正则带 u 标志匹配码位，切片按 `Array.from` 码位循环） */
-export const CJK_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/u;
-/**
- * 全量 token 正则：英文/数字/下划线连串 + CJK 连串。wordTokenizer（大纲 tags 的词级切分）
- * 复用它保证英文词元行为与 tokenize 逐字一致——两边只允许 CJK run 的处理方式不同。
  *
- * 字符类含大写 A-Z（2026-11-16 case_sensitive 落地）：保留大小写的切词必须能识别大写字母，
- * 否则 `Install` 只会切出 `nstall`。既有调用方（tokenize / tokenizeForIndex / wordTokenizer /
- * wordStarts）一律先 `toLowerCase()` 再匹配，折叠后不再有大写字母，故加入 A-Z 对它们逐字节无影响。
+ * 正则底座 `CJK_RUN` / `TOKEN_RE` 已下沉到 util/text/tokenizer（跨层共享纯常量），此处直接引用。
  */
-export const TOKEN_RE = /[a-zA-Z0-9_]+|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+import { CJK_RUN, TOKEN_RE } from "../util/text/tokenizer.js";
 
 /**
  * 一个 CJK run 的 token 流：双字滑窗 bigram；`withUnigrams` 时再按**字位**补单字
@@ -69,13 +60,4 @@ export function tokenizePreservingCase(text: string, withUnigrams = false): stri
     tokens.push(...(CJK_RUN.test(run) ? cjkTokens(run, withUnigrams) : [run]));
   }
   return tokens;
-}
-
-/** 集合 Jaccard 相似度（空集对空集记 0，避免「无词=完全相似」的虚高） */
-export function jaccard(a: Set<string>, b: Set<string>): number {
-  if (a.size === 0 && b.size === 0) return 0;
-  let inter = 0;
-  for (const t of a) if (b.has(t)) inter++;
-  const union = a.size + b.size - inter;
-  return union === 0 ? 0 : inter / union;
 }

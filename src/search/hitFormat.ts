@@ -26,12 +26,13 @@
  * 候选按真预算实装、怎么缩都装不下退行首截），远小于闸，不会死锁。
  * 文本不印 section_id 与字符偏移（裁定 2 定案）。
  */
-import { sliceLines } from "../pipeline/sectionIndexer.js";
-import { truncateHeading } from "../pipeline/outlineRender.js";
+import { sliceLines } from "../util/text/sliceLines.js";
+import { truncateHeading } from "../util/text/truncateHeading.js";
 import type { SearchHit } from "./searchIndex.js";
 import { PREAMBLE_DOC_ID } from "./searchIndex.js";
 import type { SearchIndex } from "../types.js";
-import { takeChars, cpLength, buildCpText, type CpText } from "./text.js";
+import { takeChars, cpLength } from "../util/text/codePoints.js";
+import { buildCpText, type CpText } from "./text.js";
 import { buildSnapEnv } from "./hitSnap.js";
 import { mergeGroups, singleWindow, multiSection, headTruncated } from "./hitWindow.js";
 

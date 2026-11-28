@@ -37,7 +37,8 @@ import { makeDocVersion, parseCacheKey, parsedWeight } from "./session/parseCach
 import { parseStructure } from "./pipeline/structureParser.js";
 import { detect } from "./pipeline/formatDetector.js";
 import { decodeBytes, sniffBom } from "./pipeline/textDecoder.js";
-import { buildLineStarts, indexSections, sliceLines } from "./pipeline/sectionIndexer.js";
+import { buildLineStarts, indexSections } from "./pipeline/sectionIndexer.js";
+import { sliceLines } from "./util/text/sliceLines.js";
 import {
   ordinalSuffix,
   paginateOutline,
@@ -45,10 +46,10 @@ import {
   renderOutlineLines,
   stripPrintedOrdinal,
   stripTruncMark,
-  truncateHeading,
   type OutlineLimits,
   type OutlineWindow,
 } from "./pipeline/outlineRender.js";
+import { truncateHeading } from "./util/text/truncateHeading.js";
 import { scoreStructure } from "./pipeline/structureScorer.js";
 import { readPreamble, readSection, type ContentBudget, type ReadSectionPayload } from "./pipeline/sectionReader.js";
 import { buildParagraphMap } from "./pipeline/paragraphMap.js";
@@ -57,7 +58,7 @@ import { parseQuerySyntax } from "./search/querySyntax.js";
 import { fuzzyExpandable } from "./search/bm25.js";
 import { formatHits, type FormattedHits } from "./search/hitFormat.js";
 import { buildAllTags } from "./search/outlineTags.js";
-import { wordStarts, type WordTokenizer } from "./search/wordTokenizer.js";
+import { wordStarts, type WordTokenizer } from "./util/text/wordTokenizer.js";
 import { tokenize } from "./search/tokenizer.js";
 import {
   UNVERIFIED_DOC_VERSION,
