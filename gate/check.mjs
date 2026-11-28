@@ -130,12 +130,23 @@ const TYPED = { label: "类型检查（含 tests/bench）", cmd: "npm", args: ["
 const TEST = { label: "全量测试", cmd: "npm", args: ["run", "--silent", "test"] };
 const BUILD = { label: "构建", cmd: "npm", args: ["run", "--silent", "build"] };
 const GUARD = { label: "性能守卫（独占串行）", cmd: "npm", args: ["run", "--silent", "check:perf"], serial: true };
+/**
+ * 依赖方向守卫（DESIGN src 分层与依赖方向守 · 批 4，2026-11-28）：dependency-cruiser 按真实解析
+ * 的依赖图判定，补批 3.5 ESLint `no-restricted-imports` 的两条实测缺口——三层深子目录违规不报、
+ * `await import(...)` 动态 import 绕过。只进默认 check 档（快速档不做全图解析，保持 8/8；full 档
+ * 项数不变）。配置在 `.dependency-cruiser.cjs`，脚本 `check:deps`。
+ */
+const DEPS = {
+  label: "依赖方向守卫·dependency-cruiser（环/任意深度/动态 import）",
+  cmd: "npm",
+  args: ["run", "--silent", "check:deps"],
+};
 /** 存量死导出已清退（2026-10-05），knip 转严：全量档零报告才放行 */
 const KNIP = { label: "死代码 knip", cmd: "npx", args: ["knip"] };
 
 const TIERS = {
   fast: [...CORE, FORMAT],
-  check: [...CORE, FORMAT, TYPED, TEST, GUARD_DET],
+  check: [...CORE, FORMAT, TYPED, TEST, GUARD_DET, DEPS],
   /** 全量档跑整套守卫（已含确定性断言），不再单独挂一次确定性检查项 */
   full: [...CORE, FORMAT, TYPED, TEST, BUILD, KNIP, GUARD],
 };

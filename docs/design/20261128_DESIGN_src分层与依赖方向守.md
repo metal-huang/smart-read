@@ -71,8 +71,11 @@
 
 ### 批 4：加 dependency-cruiser（用户要求后续加）
 
+> **落地记**：[IMPL 批 4 dependency-cruiser](../tech/impl/20261128_IMPL_src分层批4dependency-cruiser.md)（2026-11-28）。
+> 实测首跑绿（`depcruise src` 52 modules / 146 deps、0 violation）；六条规则（`no-circular`、`util-no-business`、`search-pipeline-separation`/反向腿、`business-no-cli`、`types-orphan`）各自注入必红，**三层深 `src/util/a/b/x.ts` 与动态 `await import(...)` 两类缺口实测都被兜住**；只进默认 `check` 档（检查项 `依赖方向守卫·dependency-cruiser（环/任意深度/动态 import）`，`check:fast` 仍 8/8、`check:full` 仍 13/13）；devDependency 只进 `devDependencies`，knip 无告警。
+
 - 新增 devDependency，须在门禁设计 §6.1 登记表挂号（AGENTS §2.7）。
-- 用途：比 ESLint 更强的能力——**检测任意层级的环**（ESLint 只能管我手写的规则，管不了"任何新环"）。
+- 用途：比 ESLint 更强的能力——**检测任意层级的环**（ESLint 只能管我手写的规则，管不了"任何新环"），并补 ESLint 漏报的**三层深目录**与**动态 import** 两类缺口。
 - 配置 `.dependency-cruiser.cjs`：`no-circular` 规则 + 分层规则，挂进 `check` 档。
 - 验收：故意造一个环 → 红。
 
