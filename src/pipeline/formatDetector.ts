@@ -7,7 +7,7 @@
  * 而"能进缓存"的条目在写入时已过魔数检查，重复嗅探没有信息量。
  */
 import { extname, resolve } from "node:path";
-import { displayPath } from "../envelope.js";
+import { displayPath } from "../util/path/displayPath.js";
 
 export type DetectResult = { ok: true; absPath: string } | { ok: false; reason: string };
 

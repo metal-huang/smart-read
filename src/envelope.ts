@@ -1,6 +1,9 @@
 /** 响应包装构造器 + next_actions_hint 生成（设计 §4.1）。 */
 import { recordMetric, type MetricsSink } from "./metrics.js";
+import { displayPath } from "./util/path/displayPath.js";
 import type { Envelope, StructureLevel, ToolName } from "./types.js";
+
+export { displayPath } from "./util/path/displayPath.js";
 
 export interface EnvelopeInput {
   tool: ToolName;
@@ -74,16 +77,6 @@ export function makeEnvelope(input: EnvelopeInput, sink: MetricsSink): Envelope 
 
 /** hint 串会被 Agent 当工具名直接调用（PRD §3.2），故一律用真名 + JSON 转义的值 */
 const q = (v: string): string => JSON.stringify(v);
-
-/**
- * 路径印刷安全化（2026-10-05 反斜杠静默无响应条治本；2026-10-07 台账 P2 #16 补平台闸）：
- * 响应包装本体是 JSON，Windows 反斜杠路径经客户端解码后显示为单反斜杠，Agent 照抄回新请求就是非法
- * JSON 转义（\P、\.），SDK stdio 层 parse 失败且无法回响应。Node 在 Windows 接受正斜杠，等价。
- * 反斜杠在 POSIX 是合法文件名字符——`a\b.md` 转换后会错印成 `a/b.md`（响应包装正常、路径错误的安静
- * 失败），故只在 win32 转换，POSIX 原样印。platform 形参供测试两分支，缺省取运行时平台。
- */
-export const displayPath = (p: string, platform: NodeJS.Platform = process.platform): string =>
-  platform === "win32" ? p.replace(/\\/g, "/") : p;
 
 /** hint 与响应包装文案里印路径一律先过 displayPath；doc_version 等材料不含反斜杠，照旧走 q() */
 const qPath = (p: string): string => q(displayPath(p));

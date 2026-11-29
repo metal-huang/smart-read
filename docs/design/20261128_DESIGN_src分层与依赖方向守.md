@@ -93,6 +93,7 @@
 - **5c 抽三工具编排 + router 瘦成接线**：`handleOutline`/`handleSection`/`handleSearch` 的处理逻辑分别抽到 `src/orchestrate/outline.ts`、`section.ts`、`search.ts`；`router.ts` 只留三个导出 handler 的接线（入参准备 → 调编排 → 套信封），不再直接 import `CONFIG`/`parseCache`。
 - **每子步验收**：`npx depcruise src` 0 violation、`check:fast` 8/8、`npm test` 全量绿、`check:full` 全绿；5a/5b 额外要求编译产物归一化后 0 行差异（证明纯搬家）；5c 要求 `git grep -n "CONFIG\|parseCache" src/router.ts` 为空。
 - **落地记（5a）**：[IMPL 批 5a 纯 helper 抽取](../tech/impl/20261128_IMPL_src分层批5a纯helper抽取.md)（2026-11-28）。实测纯搬家成立：27 个函数 token 级逐字一致、两个 bundle 按模块归一化后 0 行差、`depcruise src` 0 violation、`router.ts` 1843 → 1426 行；`check:full` 13/14，唯一红项为既有 `section_chunk_hot` 环境噪声（A/B 双侧都红，性能基线未动）；5b/5c 未做。
+- **落地记（5b）**：[IMPL 批 5b 加载编排抽取](../tech/impl/20261129_IMPL_src分层批5b加载编排抽取.md)（2026-11-29）。加载/失败包装与 `parseCache` 直接持有已移出 router，`displayPath` 已下沉 `util/path`；**5c 未做**。
 
 **已知代价**：`orchestrate/` 是新目录名（不套 `services/`/`store/` 范式，因为它装的是「本工具集的编排」，不是业务服务/数据访问）。命名待实现时按 AGENTS 文档体系确认，若用户有更好命名可改。
 

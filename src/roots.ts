@@ -18,7 +18,7 @@ import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { RootsListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
-import { displayPath } from "./envelope.js";
+import { displayPath } from "./util/path/displayPath.js";
 
 export type ResolvedPath = { ok: true; absPath: string; notice?: string } | { ok: false; reason: string };
 

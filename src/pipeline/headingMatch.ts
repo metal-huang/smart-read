@@ -2,10 +2,10 @@
  * 纯标题解析/匹配（src 分层批 5a，2026-11-28）：标题形态归一、自印尾注/序号剥除与定位消歧。
  * 从 router.ts 纯机械搬出，函数体逐字未改。
  * 依赖面：types / config / util/text（truncateHeading）、同目录纯 helper（outlineRender 的印刷端剥除、
- * treeNav 的树导航），以及 envelope.ts 的纯函数 displayPath（既有先例：pipeline/formatDetector.ts 同样依赖它）。
+ * treeNav 的树导航），以及 util/path 的纯函数 displayPath（批 5b 从 envelope.ts 下沉）。
  */
 import { CONFIG } from "../config.js";
-import { displayPath } from "../envelope.js";
+import { displayPath } from "../util/path/displayPath.js";
 import { truncateHeading } from "../util/text/truncateHeading.js";
 import { ordinalSuffix, stripPrintedOrdinal, stripTruncMark } from "./outlineRender.js";
 import { nearestNode, sectionAtLine } from "./treeNav.js";

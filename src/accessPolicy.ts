@@ -14,7 +14,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import { canonicalize, matchKey } from "./pathIdentity.js";
 import { CONFIG } from "./config.js";
-import { displayPath } from "./envelope.js";
+import { displayPath } from "./util/path/displayPath.js";
 import type { TagTokenizerChoice } from "./util/text/wordTokenizer.js";
 
 /** 配置文件默认位置（测试一律显式传 configPath，避免读到开发者本人的家目录配置） */
