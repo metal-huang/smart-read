@@ -30,6 +30,7 @@ import { buildSearchIndex } from "../search/searchIndex.js";
 import { buildAllTags } from "../search/outlineTags.js";
 import { makeDocVersion, parseCacheKey, parsedWeight } from "../session/parseCache.js";
 import { displayPath } from "../util/path/displayPath.js";
+import { stripHeadingHashes } from "../util/text/stripHeadingHashes.js";
 import type { Envelope, IndexedNode, ParsedDoc, StructureLevel, ToolName } from "../types.js";
 
 /** 主题线索：首个根标题纯文本（剥 "# " 前缀），无标题时用文件名——降级也不丢"这是在讲什么" */
@@ -38,9 +39,7 @@ function deriveTitle(roots: IndexedNode[], absPath: string, structureLevel: Stru
   if (structureLevel !== "full") return basename(absPath);
   const first = roots[0];
   if (!first) return basename(absPath);
-  // 同 plainTitle：roots[0] 由 remark 的 heading 节点给出，这里只剥它行首的井号，不用正则判定结构
-  // eslint-disable-next-line smart-read/no-regex-markdown -- 输入已是 AST 认定的标题文本，仅剥显示前缀
-  const text = first.title.replace(/^#+\s*/, "").trim();
+  const text = stripHeadingHashes(first.title).trim();
   return text.length > 0 ? text : basename(absPath);
 }
 
