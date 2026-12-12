@@ -2,6 +2,7 @@
  * Class 5（自动化统计替代手数）与 Class 6（CI 门禁一致性）测试。
  */
 import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -27,5 +28,18 @@ describe("gate/report-stats.mjs（机器产出精确规模统计，替代人工�
     expect(stats.dirs.src.files).toBeGreaterThan(20);
     expect(stats.dirs.tests.files).toBeGreaterThan(20);
     expect(stats.src_eslint_disables["smart-read/no-regex-markdown"]).toBeUndefined();
+  });
+});
+
+describe("CI 工作流与本地门禁命令一致（Class 6）", () => {
+  const ciPath = join(ROOT, ".github/workflows/ci.yml");
+
+  it(".github/workflows/ci.yml 存在并执行与本地一致的门禁链", () => {
+    expect(existsSync(ciPath), "缺少 .github/workflows/ci.yml").toBe(true);
+    const yml = readFileSync(ciPath, "utf8");
+    expect(yml).toContain("npm run build");
+    expect(yml).toContain("npm run bench:gen");
+    expect(yml).toContain("npm run check");
+    expect(yml).toContain("npx knip");
   });
 });
