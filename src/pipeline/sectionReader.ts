@@ -48,7 +48,7 @@ export interface ReadSectionPayload {
   children_outline_from_line: number | null;
   /**
    * 平铺超长节段落线索菜单（2026-11-18 DESIGN 方案乙）：仅当本节响应 truncated=true 且无真子节时出现，
-   * 由 router 在读后按需重解析本节直接内容区间构造后挂上；有子节的节与文头零散行不带此字段。
+   * 由 orchestrate/section.ts 在读后按需重解析本节直接内容区间构造后挂上；有子节的节与文头零散行不带此字段。
    */
   paragraph_map?: ParagraphMap;
   /**
@@ -240,7 +240,7 @@ export function truncateAtBudget(full: string, offset: number, budget: ContentBu
   }
 
   let cut = fit.cutChars;
-  // 段间隔兼容 CRLF（2026-10-06 P0-3 修复，与 router.paragraphStartOffset 同源同改）：
+  // 段间隔兼容 CRLF（2026-10-06 P0-3 修复，与 orchestrate/section.ts 的 paragraphStartOffset 同源同改）：
   // CRLF 文档只找 "\n\n" 永不命中会一路退到硬切
   const lfBoundary = window.lastIndexOf("\n\n", cut - 1);
   const crlfBoundary = window.lastIndexOf("\r\n\r\n", cut - 1);
@@ -270,7 +270,7 @@ export function truncateAtBudget(full: string, offset: number, budget: ContentBu
 }
 
 /**
- * 解析本次使用的内容预算：router 显式传入（40KB 回校时收紧字节）优先；
+ * 解析本次使用的内容预算：orchestrate/section.ts 显式传入（40KB 回校时收紧字节）优先；
  * 否则按 depth 取配置里的字节 + 码元双闸。
  */
 function resolveContentBudget(depth: number, explicit: ContentBudget | undefined): ContentBudget {
@@ -295,7 +295,7 @@ function childrenGateLabel(limitedBy: string | null): string {
 }
 
 /**
- * read_section 主入口。返回 payload；"已到节末尾"等非致命情形由 notices 承载（router 侧拼响应包装）。
+ * read_section 主入口。返回 payload；"已到节末尾"等非致命情形由 notices 承载（orchestrate/section.ts 拼响应包装）。
  */
 export function readSection(
   node: IndexedNode,
@@ -306,7 +306,7 @@ export function readSection(
   contentOffset: number | undefined,
   contentBudget?: ContentBudget,
 ): { payload: ReadSectionPayload; notices: string[] } {
-  // 默认双闸预算；router 在最终 JSON 超 40KB 闸时用更小的字节预算重建整份 payload（码元闸保持配置值），
+  // 默认双闸预算；orchestrate/section.ts 在最终 JSON 超 40KB 闸时用更小的字节预算重建整份 payload（码元闸保持配置值），
   // 因为整响应闸是字节口径，收紧字节预算即可收敛。
   const budget = resolveContentBudget(depth, contentBudget);
   const { full, pieces } = assemblePieces(node, depth, source, lineStarts);

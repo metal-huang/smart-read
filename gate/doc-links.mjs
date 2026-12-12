@@ -39,10 +39,8 @@ function filesGuard(out) {
   return files;
 }
 
-/** markdown 行内链接目的地：`](docs/x.md)`、`[x](a.md "title")` 取首个非空白目标段 */
-const INLINE_TARGET = /\]\(([^)]*)\)/g;
-/** reference-style 定义行的 URL 段：`[x]: ../design/y.md` */
-const REF_TARGET = /^\s*\[[^\]]*\]:\s*(\S+)/;
+/** reference-style 定义行的 URL 段：`[x]: <../design/with space.md>` 或 `[x]: ../design/y.md` */
+const REF_TARGET = /^\s*\[[^\]]*\]:\s*(<[^>\r\n]+>|\S+)/;
 /** 条目点名形态（2026-10-10 改判）：逐行判，围栏代码块也不豁免 */
 const MENTION = /本地工程台账|台账[『「“”"]|_BACKLOG_/;
 /** 跨行形态的行首线索（2026-10-09 CR P2-1） */
@@ -50,8 +48,65 @@ const OPEN_INLINE = /\]\([ \t]*$/;
 const OPEN_REF = /^\s*\[[^\]]*\]:[ \t]*$/;
 const FENCE_RE = /^\s*(`{3,}|~{3,})/;
 
+/**
+ * 扫描行内链接 `](destination ...)`：按 CommonMark 支持尖括号 `<path with space.md>`
+ * 与非尖括号中的平衡圆括号 `foo(1).md`，避免简单 `[^)]*` 截断带括号路径或拆分尖括号内空格。
+ */
+function extractInlineTargets(text) {
+  const targets = [];
+  let idx = 0;
+  while (idx < text.length) {
+    const open = text.indexOf("](", idx);
+    if (open === -1) break;
+    let p = open + 2;
+    while (p < text.length && (text[p] === " " || text[p] === "\t" || text[p] === "\n" || text[p] === "\r")) p++;
+    if (p >= text.length) break;
+    if (text[p] === "<") {
+      const close = text.indexOf(">", p + 1);
+      if (close === -1) {
+        idx = p + 1;
+        continue;
+      }
+      const endParen = text.indexOf(")", close + 1);
+      if (endParen === -1) {
+        idx = close + 1;
+        continue;
+      }
+      targets.push(text.slice(p, close + 1));
+      idx = endParen + 1;
+      continue;
+    }
+    const start = p;
+    let depth = 0;
+    while (p < text.length) {
+      const ch = text[p];
+      if (ch === "\\" && p + 1 < text.length) {
+        p += 2;
+        continue;
+      }
+      if (ch === "(") depth++;
+      else if (ch === ")") {
+        if (depth === 0) break;
+        depth--;
+      } else if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") {
+        break;
+      }
+      p++;
+    }
+    const closeParen = text.indexOf(")", p);
+    if (closeParen === -1) {
+      idx = p + 1;
+      continue;
+    }
+    const dest = text.slice(start, p).trim();
+    if (dest) targets.push(dest);
+    idx = closeParen + 1;
+  }
+  return targets;
+}
+
 function extractTargets(text) {
-  const targets = [...text.matchAll(INLINE_TARGET)].map((m) => m[1].trim());
+  const targets = extractInlineTargets(text);
   const ref = REF_TARGET.exec(text);
   if (ref) targets.push(ref[1].trim());
   return targets;
@@ -67,10 +122,17 @@ function targetIsBacklog(dest) {
   }
 }
 
-/** 剥除 markdown 链接可选标题（`path "title"`）与 `<...>` 包裹，再去掉 #anchor/?query */
+/** 先处理 `<...>` 包裹（允许内部空格），再剥除普通形态后的标题段与 `#anchor` / `?query` */
 function normalizeLocalPath(rawDest) {
-  const firstToken = rawDest.trim().split(/\s+/)[0] ?? "";
-  const unwrapped = firstToken.startsWith("<") && firstToken.endsWith(">") ? firstToken.slice(1, -1) : firstToken;
+  const trimmed = rawDest.trim();
+  let unwrapped;
+  if (trimmed.startsWith("<")) {
+    const close = trimmed.indexOf(">");
+    if (close <= 1) return null;
+    unwrapped = trimmed.slice(1, close).trim();
+  } else {
+    unwrapped = trimmed.split(/\s+/)[0] ?? "";
+  }
   if (!unwrapped || unwrapped.startsWith("#")) return null;
   if (/^(https?:|mailto:|file:|data:|tel:|conversation:)/i.test(unwrapped)) return null;
   if (/[<>]/.test(unwrapped)) return null;

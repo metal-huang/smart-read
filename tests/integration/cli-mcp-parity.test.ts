@@ -150,17 +150,30 @@ describe("漂移守卫 ②：每个非位置旗标 CLI 真能解析", () => {
   });
 });
 
-describe("漂移守卫 ③：README 中英文契约文档覆盖 tools/list 全部入参", () => {
+describe("漂移守卫 ③：README 中英文契约文档按工具参数表覆盖 tools/list 全部入参", () => {
   const ROOT = fileURLToPath(new URL("../../", import.meta.url));
   const READMES = ["README.md", "README.zh-CN.md"];
 
-  it("每个工具的每个入参都在 README.md 与 README.zh-CN.md 中出现", () => {
+  /** 截取 `### 3.x \`<toolName>\`` 到下一个 `### ` / `## ` / EOF 之间的工具专属章节 */
+  const toolSection = (content: string, toolName: string): string => {
+    const header = new RegExp(`^###\\s+[^\\n]*\`${toolName}\`[^\\n]*$`, "m");
+    const m = header.exec(content);
+    expect(m, `缺少工具章节标题 \`${toolName}\``).toBeTruthy();
+    const rest = content.slice(m!.index + m![0].length);
+    const next = /^#{2,3}\s+/m.exec(rest);
+    return next ? rest.slice(0, next.index) : rest;
+  };
+
+  it("每个工具的每个入参都出现在 README.md 与 README.zh-CN.md 对应工具章节的参数表首列", () => {
     for (const file of READMES) {
       const content = readFileSync(join(ROOT, file), "utf8");
       for (const tool of TOOLS) {
-        expect(content, `${file} 缺少工具名 "${tool.name}"`).toContain(`\`${tool.name}\``);
+        const section = toolSection(content, tool.name);
         for (const prop of Object.keys(tool.inputSchema?.properties ?? {})) {
-          expect(content, `${file} 缺少 ${tool.name} 的入参 "${prop}" 文档，请同步更新`).toContain(`\`${prop}\``);
+          const tableRow = new RegExp(`^\\|\\s*[^|\\n]*\`${prop}\`[^|\\n]*\\|`, "m");
+          expect(tableRow.test(section), `${file} 的 ${tool.name} 章节参数表首列缺少入参 "${prop}"，请同步更新`).toBe(
+            true,
+          );
         }
       }
     }

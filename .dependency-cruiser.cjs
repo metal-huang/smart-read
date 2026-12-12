@@ -18,12 +18,23 @@ module.exports = {
       name: "no-unclassified-src-dir",
       severity: "error",
       comment:
-        "src/ 下新建子目录必须在 .dependency-cruiser.cjs 登记其分层拓扑（已知目录：util/session/search/pipeline/orchestrate/cli），避免新目录静默逃出依赖守卫。",
+        "src/ 下新建子目录必须在 .dependency-cruiser.cjs 登记其分层拓扑（已知目录：util/session/search/pipeline/orchestrate/cli），禁止被引用。",
       from: {},
       to: {
         path: "^src/[^/]+/",
         pathNot: "^src/(util|session|search|pipeline|orchestrate|cli)/",
       },
+    },
+    {
+      name: "no-unclassified-src-dir-from",
+      severity: "error",
+      comment:
+        "src/ 下未登记的新子目录同样禁止向外依赖已登记模块（孤立 0 边目录由 tests/unit/depGuard.test.ts 目录白名单兜底）。",
+      from: {
+        path: "^src/[^/]+/",
+        pathNot: "^src/(util|session|search|pipeline|orchestrate|cli)/",
+      },
+      to: {},
     },
     {
       name: "util-no-business",

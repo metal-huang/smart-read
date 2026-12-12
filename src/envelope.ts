@@ -7,7 +7,6 @@ export { displayPath } from "./util/path/displayPath.js";
 
 interface EnvelopeBaseInput {
   tool: ToolName;
-  docVersion?: string;
   /** 结构化提取程度（裁定 32，原 `mode`）：失败响应照实填，见 DESIGN §3分类表 */
   structureLevel: StructureLevel;
   /** 档位成因（裁定 32，原 `modeReason`）：只在档位非 `full` 时出现 */
@@ -27,10 +26,10 @@ interface EnvelopeBaseInput {
   score?: number;
 }
 
-/** 判别联合：成功响应恒不带 error；业务失败响应必带 error 且 payload 只能为 null 或回声对象 */
+/** 判别联合：成功响应必带 docVersion 且不带 error；业务失败响应必带 error、docVersion 按读到文档与否可选、payload 只能为 null 或回声对象 */
 export type EnvelopeInput =
-  | (EnvelopeBaseInput & { error?: undefined; payload: unknown })
-  | (EnvelopeBaseInput & { error: string; payload: null | { requested?: string } });
+  | (EnvelopeBaseInput & { docVersion: string; error?: undefined; payload: unknown })
+  | (EnvelopeBaseInput & { docVersion?: string; error: string; payload: null | { requested?: string } });
 
 /** 纯构造：响应包装对象本身（无副作用——撞闸回校会构造多个候选响应包装，只有最终交付的那个该被计量） */
 export function buildEnvelope(input: EnvelopeInput): Envelope {

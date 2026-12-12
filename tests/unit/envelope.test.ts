@@ -58,10 +58,17 @@ describe("必带 doc_version 的 hint 与 EnvelopeInput 类型守卫", () => {
       // @ts-expect-error -- 业务失败响应只允许 payload: null 或 { requested }，不得塞正文对象
       payload: { content: "should-not-compile" },
     };
+    // @ts-expect-error -- 成功响应必带 docVersion，漏传必须编译失败
+    const badSuccess: EnvelopeInput = {
+      tool: "smart_read_outline",
+      structureLevel: "full",
+      payload: { ok: true },
+    };
     expect(typeof badUnfold).toBe("function");
     expect(typeof badOutline).toBe("function");
     expect(typeof badSection).toBe("function");
     expect(buildEnvelope(badFailure).error).toBe("boom");
+    expect(buildEnvelope(badSuccess).structure_level).toBe("full");
   });
 });
 
@@ -82,6 +89,23 @@ describe("withLoadedDoc 单出口回归：早退失败分支不丢 anchorNotice"
         anchor,
       );
       expect(res.error).toContain("doc_version does not match");
+      expect(res.notices).toContain(anchorNotice);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("相对路径经 cwd 回退解析后文件不存在（loadDocByPath 失败），仍保留 cwd 锚定说明", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "smart-read-missing-notice-"));
+    try {
+      const missingPath = join(dir, "does-not-exist.md");
+      const rt = new Runtime({ configPath: join(dir, "absent.json") });
+      const anchorNotice = `Relative path "does-not-exist.md" resolved against server cwd to ${displayPath(missingPath)}`;
+      const anchor: PathAnchor = {
+        resolvePath: () => Promise.resolve({ ok: true, absPath: missingPath, notice: anchorNotice }),
+      };
+      const res = await handleOutline({ path: "does-not-exist.md" }, rt, anchor);
+      expect(res.error).toBeTruthy();
       expect(res.notices).toContain(anchorNotice);
     } finally {
       rmSync(dir, { recursive: true, force: true });

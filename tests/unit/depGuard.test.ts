@@ -6,7 +6,7 @@
  */
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -59,9 +59,18 @@ describe("依赖方向守卫单一事实源（.dependency-cruiser.cjs）", () =>
     expect(triggeredRules("src/search/bm25.ts", "src/orchestrate/docLoad.ts")).toContain("leaf-layers-no-orchestrate");
   });
 
-  it("负向证明：未登记的新 src 子目录会被 no-unclassified-src-dir 拦截", () => {
+  it("负向证明：未登记的新 src 子目录无论入站、出站或孤立存在均被拦截", () => {
     expect(triggeredRules("src/router.ts", "src/newlayer/helper.ts")).toContain("no-unclassified-src-dir");
+    expect(triggeredRules("src/newlayer/helper.ts", "src/types.ts")).toContain("no-unclassified-src-dir-from");
     expect(triggeredRules("src/router.ts", "src/orchestrate/docLoad.ts")).not.toContain("no-unclassified-src-dir");
+
+    // 兜底完全孤立（0 入边且 0 出边）的新子目录：直接校验 src/ 真实子目录集合
+    const KNOWN_SRC_DIRS = new Set(["util", "session", "search", "pipeline", "orchestrate", "cli"]);
+    const actualDirs = readdirSync(join(ROOT, "src"), { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name);
+    const unknown = actualDirs.filter((d) => !KNOWN_SRC_DIRS.has(d));
+    expect(unknown, `src/ 存在未在 .dependency-cruiser.cjs 登记的新子目录：${unknown.join(", ")}`).toEqual([]);
   });
 
   it("负向证明：三工具编排（outline/section/search）彼此互相依赖会被拦截", () => {

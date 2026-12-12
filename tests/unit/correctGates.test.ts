@@ -41,5 +41,7 @@ describe("CI 工作流与本地门禁命令一致（Class 6）", () => {
     expect(yml).toContain("npm run bench:gen");
     expect(yml).toContain("npm run check");
     expect(yml).toContain("npx knip");
+    // dependency-cruiser@18 要求 Node >=22，矩阵不得包含会被其直接拒绝的 Node 20
+    expect(yml).not.toMatch(/node-version:\s*\[[^\]]*\b20\b/);
   });
 });

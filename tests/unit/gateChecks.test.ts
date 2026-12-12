@@ -256,6 +256,20 @@ describe("doc-links 本地相对断链守卫（主仓 .md 相对链接目标必�
     expect(rBad.code).toBe(1);
     expect(rBad.out).toContain("fence-backlog.md:2");
   });
+  it("尖括号含空格断链必拦，带平衡括号的真实路径放行", { timeout: 20000 }, () => {
+    const dir = mkdtempSync(join(tmpdir(), "gate-links-cm-"));
+    writeFileSync(join(dir, "foo(1).md"), "# ok\n");
+    const okParens = join(dir, "ok-parens.md");
+    writeFileSync(okParens, "见[带括号文档](./foo(1).md)。\n");
+    const rOk = runGate("gate/doc-links.mjs", [`--files=${okParens}`]);
+    expect(rOk.code, rOk.out).toBe(0);
+
+    const badAngle = join(dir, "bad-angle.md");
+    writeFileSync(badAngle, "见[空格缺失](<./missing file.md>)。\n");
+    const rBad = runGate("gate/doc-links.mjs", [`--files=${badAngle}`]);
+    expect(rBad.code).toBe(1);
+    expect(rBad.out).toContain("bad-angle.md:1");
+  });
 });
 
 describe("棘轮变松判据（2026-10-09 台账 P1-12：init 护栏与基线完整性守卫共用）", () => {

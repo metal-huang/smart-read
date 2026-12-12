@@ -305,7 +305,7 @@ export async function withLoadedDoc(req: LoadDocRequest, run: (ctx: LoadedDocCon
   const opened = await openTarget(req.args, req.rt, req.anchor, req.tool);
   if (!opened.ok) return opened.envelope;
   const loaded = await loadDocByPath(req.rt, opened.absPath, req.tool);
-  if (!loaded.ok) return loaded.envelope;
+  if (!loaded.ok) return finalizeEnvelope(loaded.envelope, opened.notice);
   return finalizeEnvelope(
     run({
       docVersion: loaded.docVersion,
