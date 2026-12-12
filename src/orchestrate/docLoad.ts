@@ -1,6 +1,6 @@
 /**
  * 三个阅读工具共用的文档加载、解析缓存与失败响应编排（src 分层批 5b，2026-11-29）。
- * 从 router.ts 纯机械搬出，函数体与对外 wire 行为不变；router.ts 只保留三工具 handler 及其响应组装。
+ * 从 router.ts 纯机械搬出，函数体与对外 wire 行为不变；三工具编排已随批 5c 迁入同目录 outline/section/search.ts。
  * displayPath 直接依赖 util/path 底层，不经过 envelope 转发。
  */
 import { createHash } from "node:crypto";

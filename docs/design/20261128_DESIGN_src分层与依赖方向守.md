@@ -81,7 +81,7 @@
 
 ### 批 5：拆 `router.ts`（1843 行）
 
-- 按职责拆：**接线**（入参校验、响应包装组装）与**编排**（版本核对、解析缓存、分页截断决策）分开。
+- 按职责拆：**入口导出**与**编排**（版本核对、解析缓存、分页截断与响应组装）分开（2026-12-13 按 5c 实落注记：40KB 迭代回校与响应组装强耦合，故响应组装归 `orchestrate/*.ts`，`router.ts` 瘦为直接重导出入口）。
 - 判据来自立项条目：拆完后 `router.ts` 不再直接持有 `parseCache` 或 `CONFIG`（2026-09-24 于 555 行时立，2026-11-28 用户拍板仍按此判据执行，选「完整重写」而非轻量拆分）。
 - **风险**：`router.ts` 在性能守卫的 import 图覆盖范围内，拆分可能触发耗时项重测。**不得因此调基线**（须用户拍板）。
 - 验收：`npm test` + `check:full` 全绿；性能守卫不因搬家而红（真红则先证是噪声或设计成本）。
@@ -90,11 +90,11 @@
 
 - **5a 抽纯 helper（先破环）**：把纯树导航（`maxTreeDepth`、`sectionAtLine`、`nextInDocOrder`、`nextAfterSubtree`、`nearestNode`）抽到 `src/pipeline/treeNav.ts`；把纯标题解析/匹配族（`stripMarker`、`headingForms`、`peeledHeadingForms`、`printedTailStartLine`、`nodeForms`、`nodeHeading`、`echoTitle`、`nodeDisplayTitle`、`headingLabel`、`copyableRanges`、`stripPrintedTail`、`matchByHeading`、`headingCandidates`、`disambiguate`、`byOrdinal`、`byLineAsc`、`printedTitleAgrees`、`matchPeeled`、`resolveByHeading`、`resolveByLine`、`mismatchedCoordinate`、`coordinateDriftNotice`）抽到 `src/pipeline/headingMatch.ts`。纯机械搬运、零逻辑改动；这两个模块只依赖 `types`/`config`/`util/text`，不依赖 router。
 - **5b 抽加载编排**：`decodeLoadedBytes`、`buildParsedDoc`、`resolveInputPath`、`openTarget`、`loadDocByPath`、`truncateFrontmatterRaw`、`frontmatterField`、`pushFrontmatterHint`、失败包装族（`businessFailure`、`withNotice`、`readFailureReason`、`unresolvedFailure`、`readFailure`、`finalizeEnvelope`）抽到 `src/orchestrate/docLoad.ts`。**这一步让 `parseCache` 离开 `router.ts`。**
-- **5c 抽三工具编排 + router 瘦成接线**：`handleOutline`/`handleSection`/`handleSearch` 的处理逻辑分别抽到 `src/orchestrate/outline.ts`、`section.ts`、`search.ts`；`router.ts` 只留三个导出 handler 的接线（入参准备 → 调编排 → 套信封），不再直接 import `CONFIG`/`parseCache`。
+- **5c 抽三工具编排 + router 瘦成入口重导出**：`handleOutline`/`handleSection`/`handleSearch` 的处理逻辑与响应组装分别抽到 `src/orchestrate/outline.ts`、`section.ts`、`search.ts`；`router.ts` 仅直接重导出三个 handler，不再直接 import `CONFIG`/`parseCache`。
 - **每子步验收**：`npx depcruise src` 0 violation、`check:fast` 8/8、`npm test` 全量绿、`check:full` 全绿；5a/5b 额外要求编译产物归一化后 0 行差异（证明纯搬家）；5c 要求 `git grep -n "CONFIG\|parseCache" src/router.ts` 为空。
 - **落地记（5a）**：[IMPL 批 5a 纯 helper 抽取](../tech/impl/20261128_IMPL_src分层批5a纯helper抽取.md)（2026-11-28）。实测纯搬家成立：27 个函数 token 级逐字一致、两个 bundle 按模块归一化后 0 行差、`depcruise src` 0 violation、`router.ts` 1843 → 1426 行；`check:full` 13/14，唯一红项为既有 `section_chunk_hot` 环境噪声（A/B 双侧都红，性能基线未动）；5b/5c 未做。
 - **落地记（5b）**：[IMPL 批 5b 加载编排抽取](../tech/impl/20261129_IMPL_src分层批5b加载编排抽取.md)（2026-11-29）。加载/失败包装与 `parseCache` 直接持有已移出 router，`displayPath` 已下沉 `util/path`；**5c 状态见下条**。
-- **落地记（5c）**：[IMPL 批 5c 三工具编排抽取](../tech/impl/20261203_IMPL_src分层批5c三工具编排抽取.md)（2026-12-03）。三个 handler 及专属 helper 已分别移入 `orchestrate/outline.ts`、`section.ts`、`search.ts`，router 只留同签名薄转发，不再直接引用 `CONFIG`/`parseCache`；本批尚待独立审查。
+- **落地记（5c）**：[IMPL 批 5c 三工具编排抽取](../tech/impl/20261203_IMPL_src分层批5c三工具编排抽取.md)（2026-12-03；2026-12-13 独立对抗审查收口）。三个 handler 及专属 helper 已分别移入 `orchestrate/outline.ts`、`section.ts`、`search.ts`，router 改为同签名直接重导出，不再直接引用 `CONFIG`/`parseCache`；P1 守卫缺口紧随合并入 `.dependency-cruiser.cjs`。
 
 **已知代价**：`orchestrate/` 是新目录名（不套 `services/`/`store/` 范式，因为它装的是「本工具集的编排」，不是业务服务/数据访问）。命名待实现时按 AGENTS 文档体系确认，若用户有更好命名可改。
 
