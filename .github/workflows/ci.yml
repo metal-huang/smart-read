@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: [20, 22]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build single-file bundles
+        run: npm run build
+
+      - name: Generate benchmark corpus for deterministic guard
+        run: npm run bench:gen
+
+      - name: Run local gate suite (same command as pre-commit)
+        run: npm run check
+
+      - name: Dead-code check (knip)
+        run: npx knip

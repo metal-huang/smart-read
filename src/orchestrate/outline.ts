@@ -11,14 +11,7 @@ import {
   unfoldHint,
   type EnvelopeInput,
 } from "../envelope.js";
-import {
-  businessFailure,
-  finalizeEnvelope,
-  frontmatterField,
-  loadDocByPath,
-  openTarget,
-  pushFrontmatterHint,
-} from "./docLoad.js";
+import { businessFailure, frontmatterField, pushFrontmatterHint, withLoadedDoc } from "./docLoad.js";
 import { cwdAnchor, type PathAnchor } from "../roots.js";
 import { type Runtime } from "../runtime.js";
 import { maxTreeDepth } from "../pipeline/treeNav.js";
@@ -31,77 +24,69 @@ import {
 import { type Envelope, type OutlineArgs, type ParsedDoc } from "../types.js";
 
 export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: PathAnchor = cwdAnchor): Promise<Envelope> {
-  const opened = await openTarget(args, rt, anchor, "smart_read_outline");
-  if (!opened.ok) return opened.envelope;
-  const loaded = await loadDocByPath(rt, opened.absPath, "smart_read_outline");
-  if (!loaded.ok) return loaded.envelope;
-  const { docVersion, parsed: p, cacheHit, parseMs } = loaded;
+  return withLoadedDoc({ args, rt, anchor, tool: "smart_read_outline" }, (ctx) => {
+    const { docVersion, parsed: p, cacheHit, parseMs } = ctx;
 
-  // 裁定 30 目录分页带戳：带 outline_from_line 续读时 doc_version 必填（zod 层已挡缺失），
-  // 戳不符 ⇒ 跨页游标建立在旧版本上（目录跨页撕裂与正文同族）⇒ in-band 响应包装让它从第一页重取
-  if (args.outline_from_line !== undefined && args.doc_version !== docVersion) {
-    return businessFailure(
-      "smart_read_outline",
-      `The outline continuation cursor is invalid because doc_version does not match the current version (the file may have changed after you obtained the stamp, or the stamp may belong to another document). Combining windows from different versions would tear the outline. This window was rejected — restart from the first window without outline_from_line`,
-      [outlineHint(p.absPath)],
-      rt.metricsSink,
-      // 裁定 32 §3.1 第 3 项：文档已解析在手，档位是已知事实，照实填
-      { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
-    );
-  }
+    // 裁定 30 目录分页带戳：带 outline_from_line 续读时 doc_version 必填（zod 层已挡缺失），
+    // 戳不符 ⇒ 跨页游标建立在旧版本上（目录跨页撕裂与正文同族）⇒ in-band 响应包装让它从第一页重取
+    if (args.outline_from_line !== undefined && args.doc_version !== docVersion) {
+      return businessFailure(
+        "smart_read_outline",
+        `The outline continuation cursor is invalid because doc_version does not match the current version (the file may have changed after you obtained the stamp, or the stamp may belong to another document). Combining windows from different versions would tear the outline. This window was rejected — restart from the first window without outline_from_line`,
+        [outlineHint(p.absPath)],
+        rt.metricsSink,
+        // 裁定 32 §3.1 第 3 项：文档已解析在手，档位是已知事实，照实填
+        { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
+      );
+    }
 
-  // 管线顺序钉死：先按评分折叠出呈现序列（已随文档缓存），再在序列上截窗（裁定 11）
-  const limits: OutlineLimits = { maxBytes: CONFIG.outlineWindowMaxBytes, maxLines: CONFIG.outlineWindowMaxLines };
-  const firstLineChars = rt.policy.convenience.outlineFirstLineChars;
-  const isFirstWindow = args.outline_from_line === undefined;
-  // DESIGN 20261116：frontmatter 原文按需返回，参数缺省 false（省下每次 outline 的固定成本）
-  const includeFrontmatterRaw = args.frontmatter_raw === true;
-  // DESIGN 20261117：教学样例按需开关，参数缺省 false（默认不附，省固定教学成本）
-  const includeHints = args.include_hints === true;
-  const build = (window: OutlineWindow, fromLine: number | undefined, envelopeOnly = false) =>
-    outlineEnvelope({
-      docVersion,
-      p,
-      cacheHit,
-      window,
-      fromLine,
-      isFirstWindow,
-      firstLineChars,
-      parseMs,
-      envelopeOnly,
-      frontmatterRaw: includeFrontmatterRaw,
-      includeHints,
-    });
-  // 主闸量的是**整次响应**的字节（裁定 22），而响应包装其余部分（frontmatter 信息区原文、评分、指南、hint）不随窗口变：
-  // 撞闸时把这部分真实开销从字节闸里扣掉、重装一次。2026-09-26 审查返修：截断态翻转本身会多长
-  // hint/续读提示（约百字节），"第二次只会更少"不成立——改为迭代回校，每轮按当前响应包装实算 reserve，
-  // 响应包装形状最多变一次，三轮内收敛；遥测只对最终交付的响应包装记一次（弃用候选不进 metrics）。
-  let window = paginateOutline(p.outline.entries, args.outline_from_line, limits, firstLineChars);
-  let built = build(window, args.outline_from_line);
-  for (let round = 0; round < 2; round++) {
-    const bytes = Buffer.byteLength(JSON.stringify(built.envelope), "utf8");
-    if (bytes <= limits.maxBytes) break;
-    const reserve = bytes - Buffer.byteLength(renderOutlineLines(window.entries, firstLineChars), "utf8");
-    window = paginateOutline(
-      p.outline.entries,
-      args.outline_from_line,
-      { ...limits, maxBytes: limits.maxBytes - reserve },
-      firstLineChars,
-    );
-    built = build(window, args.outline_from_line);
-  }
-  // 终局兜底（2026-10-05 本地工程台账『§三』：双闸"回校一次"没有后置断言——预留开销逼近闸值时第二轮
-  // 字节预算可 ≤0，「首条无条件交付」会合法越闸）：两轮后仍越闸就退化为只给响应包装不给目录文本；
-  // 续读游标照留（truncated 时 pagingNote/hint 不变），fromLine 传 undefined 以免误报"越过最后一条"
-  if (Buffer.byteLength(JSON.stringify(built.envelope), "utf8") > limits.maxBytes) {
-    built = build({ ...window, entries: [] }, undefined, true);
-    built.envelope.notices = [
-      ...(built.envelope.notices ?? []),
-      "Fixed response overhead exhausted the budget: only the envelope and metadata are returned; outline text omitted",
-    ];
-  }
-  recordEnvelopeMetric(built.input, built.envelope, rt.metricsSink);
-  return finalizeEnvelope(built.envelope, opened.notice);
+    // 管线顺序钉死：先按评分折叠出呈现序列（已随文档缓存），再在序列上截窗（裁定 11）
+    const limits: OutlineLimits = { maxBytes: CONFIG.outlineWindowMaxBytes, maxLines: CONFIG.outlineWindowMaxLines };
+    const firstLineChars = rt.policy.convenience.outlineFirstLineChars;
+    const isFirstWindow = args.outline_from_line === undefined;
+    // DESIGN 20261116：frontmatter 原文按需返回，参数缺省 false（省下每次 outline 的固定成本）
+    const includeFrontmatterRaw = args.frontmatter_raw === true;
+    // DESIGN 20261117：教学样例按需开关，参数缺省 false（默认不附，省固定教学成本）
+    const includeHints = args.include_hints === true;
+    const build = (window: OutlineWindow, fromLine: number | undefined, envelopeOnly = false) =>
+      outlineEnvelope({
+        docVersion,
+        p,
+        cacheHit,
+        window,
+        fromLine,
+        isFirstWindow,
+        firstLineChars,
+        parseMs,
+        envelopeOnly,
+        frontmatterRaw: includeFrontmatterRaw,
+        includeHints,
+      });
+    // 主闸量的是**整次响应**的字节（裁定 22），撞闸时迭代回校实算 reserve；遥测只记最终交付响应。
+    let window = paginateOutline(p.outline.entries, args.outline_from_line, limits, firstLineChars);
+    let built = build(window, args.outline_from_line);
+    for (let round = 0; round < 2; round++) {
+      const bytes = Buffer.byteLength(JSON.stringify(built.envelope), "utf8");
+      if (bytes <= limits.maxBytes) break;
+      const reserve = bytes - Buffer.byteLength(renderOutlineLines(window.entries, firstLineChars), "utf8");
+      window = paginateOutline(
+        p.outline.entries,
+        args.outline_from_line,
+        { ...limits, maxBytes: limits.maxBytes - reserve },
+        firstLineChars,
+      );
+      built = build(window, args.outline_from_line);
+    }
+    if (Buffer.byteLength(JSON.stringify(built.envelope), "utf8") > limits.maxBytes) {
+      built = build({ ...window, entries: [] }, undefined, true);
+      built.envelope.notices = [
+        ...(built.envelope.notices ?? []),
+        "Fixed response overhead exhausted the budget: only the envelope and metadata are returned; outline text omitted",
+      ];
+    }
+    recordEnvelopeMetric(built.input, built.envelope, rt.metricsSink);
+    return built.envelope;
+  });
 }
 
 /** 盈亏节数：读 k 节走本服务更省，超过就整读更省。空文档/无节文档钳到 1 */

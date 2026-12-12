@@ -5,16 +5,13 @@ import type { Envelope, StructureLevel, ToolName } from "./types.js";
 
 export { displayPath } from "./util/path/displayPath.js";
 
-export interface EnvelopeInput {
+interface EnvelopeBaseInput {
   tool: ToolName;
   docVersion?: string;
   /** 结构化提取程度（裁定 32，原 `mode`）：失败响应照实填，见 DESIGN §3分类表 */
   structureLevel: StructureLevel;
   /** 档位成因（裁定 32，原 `modeReason`）：只在档位非 `full` 时出现 */
   structureLevelReason?: string;
-  /** 业务失败原因（裁定 32 新增）：仅业务失败响应出现；成功响应恒不带 */
-  error?: string;
-  payload: unknown;
   nextActionsHint?: string[];
   notices?: string[];
   /** 仅供裁定 13 的度量钩子，不进响应包装 */
@@ -29,6 +26,11 @@ export interface EnvelopeInput {
   presentation?: string;
   score?: number;
 }
+
+/** 判别联合：成功响应恒不带 error；业务失败响应必带 error 且 payload 只能为 null 或回声对象 */
+export type EnvelopeInput =
+  | (EnvelopeBaseInput & { error?: undefined; payload: unknown })
+  | (EnvelopeBaseInput & { error: string; payload: null | { requested?: string } });
 
 /** 纯构造：响应包装对象本身（无副作用——撞闸回校会构造多个候选响应包装，只有最终交付的那个该被计量） */
 export function buildEnvelope(input: EnvelopeInput): Envelope {
@@ -107,7 +109,7 @@ export function frontmatterRawHint(path: string): string {
  * 此时再传 frontmatter_raw=true 是空操作（仍会截断），故改指按行号读文头零散行：
  * 行号落在首标题前的文头零散行（含 frontmatter 信息区）时，section 直接返回该区域整体原文。
  */
-export function frontmatterTruncatedHint(path: string, docVersion?: string): string {
+export function frontmatterTruncatedHint(path: string, docVersion: string): string {
   return `The frontmatter raw text exceeds the 4000-character cap and was truncated at a line boundary. To read the rest, read the preamble verbatim with smart_read_section(section_line=1, path=${qPath(path)}${stamp(docVersion)}) — the frontmatter block is not a section.`;
 }
 
@@ -116,33 +118,33 @@ export function frontmatterTruncatedHint(path: string, docVersion?: string): str
  * 调用能直接成功——path 就是正在读的这份文档（路径经 q() JSON 转义）。
  * 2026-10-06 裁定 32 §6.1/§6.2：入参名 `line` → `section_line`；`upto` 已删（照抄会吃 -32602），
  * 故hint 只印起始行，结束行仍印在目录行尾注 {起-止} 里供导航。
+ * docVersion 为类型层必填：防止调用点漏传戳生成照抄即 -32602 的废提示。
  */
-export function sectionHint(path: string, range: [number, number], depth = 0, docVersion?: string): string {
+export function sectionHint(path: string, range: [number, number], depth: number, docVersion: string): string {
   return `smart_read_section(section_line=${range[0]}, depth=${depth}, path=${qPath(path)}${stamp(docVersion)})`;
 }
 
 /** truncated 时的续读示例（PRD §3.2：截断必须含 content_offset 续读示例） */
-export function sectionOffsetHint(path: string, range: [number, number], offset: number, docVersion?: string): string {
+export function sectionOffsetHint(path: string, range: [number, number], offset: number, docVersion: string): string {
   return `smart_read_section(section_line=${range[0]}, content_offset=${offset}, path=${qPath(path)}${stamp(docVersion)})`;
 }
 
 /**
  * 大纲截断时的续读示例（PRD §3.2：大纲截断必须含续读示例）。
  * 游标就是源文件行号、从 1 数（裁定 22⑤），与下钻入口同一个坐标系，调用方不必换算。
- * doc_version 必印（2026-10-05 修）：server schema 对 outline_from_line 挂了「doc_version 必填」的
- * refine，hint 漏戳就是照抄即 -32602 的废提示——同 stamp() 注释里那条「缺一个就是废提示」。
+ * doc_version 类型层必传（2026-10-05 修；2026-12-12 升类型约束）：server schema 对 outline_from_line
+ * 挂了「doc_version 必填」的 refine，hint 漏戳就是照抄即 -32602 的废提示。
  */
-export function outlineFromLineHint(path: string, fromLine: number, docVersion?: string): string {
+export function outlineFromLineHint(path: string, fromLine: number, docVersion: string): string {
   return `smart_read_outline(path=${qPath(path)}, outline_from_line=${fromLine}${stamp(docVersion)})`;
 }
 
 /**
  * 折叠可逆是裁定 3 接受误折叠风险的前提，必须把展开路径显式告诉 Agent（path 必填后一并写实）。
- * 两条指示都带戳（2026-10-07 台账P2 #2）：outline_from_line 半截曾漏 doc_version，而 server schema
- * 对它挂了「doc_version 必填」的 refine——照抄构造调用必吃 -32602，与 stamp() 注释那条同款废提示。
- * 裁定 32 §6.2：不再印 upto= 参数位（已删该入参），只给起始行。
+ * 两条指示都带戳（2026-10-07 台账P2 #2；2026-12-12 升类型必填）：outline_from_line 半截曾漏 doc_version，
+ * 照抄构造调用必吃 -32602。裁定 32 §6.2：不再印 upto= 参数位，只给起始行。
  */
-export function unfoldHint(path: string, docVersion?: string): string {
+export function unfoldHint(path: string, docVersion: string): string {
   return `To expand folded deep subsections, copy the target outline row's start line: smart_read_section(section_line=<start_line>, depth=1, path=${qPath(path)}${stamp(docVersion)}) expands one level. Alternatively, continue the outline with outline_from_line=<next_window_first_start_line>${stamp(docVersion)}`;
 }
 
@@ -163,16 +165,16 @@ export function sectionRetryHint(path: string, docVersion?: string): string {
  * search 命中后的下钻示例（批 B 裁定 2：命中行号本身就是合法定位凭据）。
  * 行号落在哪一节就被哪一节吸收（裁定 24 证据 A），一次调用同时拿回正文与全局位置。
  */
-export function sectionLineHint(path: string, line: number, docVersion?: string): string {
+export function sectionLineHint(path: string, line: number, docVersion: string): string {
   return `smart_read_section(section_line=${line}, path=${qPath(path)}${stamp(docVersion)})`;
 }
 
 /** 巨节中点入场（2026-10-04 P4）：search 命中的属主节超一跳预算时， hint 直接教 start_from_line */
-export function sectionStartHint(path: string, line: number, docVersion?: string): string {
+export function sectionStartHint(path: string, line: number, docVersion: string): string {
   return `smart_read_section(section_line=${line}, start_from_line=${line}, path=${qPath(path)}${stamp(docVersion)})`;
 }
 
 /** outline 首次响应的 hint 必须包含"如何下钻"的示例（PRD §3.2） */
-export function outlineHints(path: string, sampleRange: [number, number], docVersion?: string): string[] {
+export function outlineHints(path: string, sampleRange: [number, number], docVersion: string): string[] {
   return [sectionHint(path, sampleRange, 0, docVersion), searchHint(path)];
 }

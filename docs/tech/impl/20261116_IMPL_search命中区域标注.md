@@ -1,6 +1,6 @@
 # IMPL：search 命中行区域归属标注
 
-> 日期：2026-11-16 · 对应方案：[DESIGN search 命中区域标注](../design/20261116_DESIGN_search命中区域标注.md)
+> 日期：2026-11-16 · 对应方案：[DESIGN search 命中区域标注](../../design/20261116_DESIGN_search命中区域标注.md)
 > 范围：`smart_read_search` 的命中呈现，只加区域标签行，不改召回、排序、命中行格式、取窗、预算与计数口径。
 
 ## 一、背景与目标

@@ -10,7 +10,7 @@ import {
   sectionStartHint,
   type EnvelopeInput,
 } from "../envelope.js";
-import { businessFailure, finalizeEnvelope, loadDocByPath, openTarget } from "./docLoad.js";
+import { businessFailure, withLoadedDoc, type LoadedDocContext } from "./docLoad.js";
 import { cwdAnchor, type PathAnchor } from "../roots.js";
 import { type Runtime } from "../runtime.js";
 import { sliceLines } from "../util/text/sliceLines.js";
@@ -33,7 +33,6 @@ function directContentExceedsOneCallBudget(p: ParsedDoc, node: IndexedNode): boo
   return Array.from(text).length > CONFIG.sectionByteBudgetMaxCodepoints;
 }
 
-// eslint-disable-next-line complexity -- 句柄本身是校验+装载+分派的长编排，查询语法校验只多加一个早退分支
 export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAnchor = cwdAnchor): Promise<Envelope> {
   // DESIGN 20261118：先解析查询语法（纯字符串、无需文档）。MCP 侧 server 的 zod refine 已把非法语法
   // 转成 -32602；这里再判一次是给 CLI 直接调用 handleSearch 的兜底——非法语法回 in-band 失败，不崩。
@@ -41,15 +40,22 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
   if (!parsedSyntax.ok) {
     return businessFailure("smart_read_search", parsedSyntax.error, [], rt.metricsSink);
   }
-  const regexMode = parsedSyntax.spec.mode === "regex";
+  return withLoadedDoc({ args, rt, anchor, tool: "smart_read_search" }, (ctx) =>
+    runSearchInDoc(args, rt, ctx, parsedSyntax.spec),
+  );
+}
+
+function runSearchInDoc(
+  args: SearchArgs,
+  rt: Runtime,
+  ctx: LoadedDocContext,
+  spec: Extract<ReturnType<typeof parseQuerySyntax>, { ok: true }>["spec"],
+): Envelope {
+  const regexMode = spec.mode === "regex";
   // 语法 term 模式（含 -/+/field: 等 sigil）：走 runTermSearch，本身就不跑 fuzzy 兜底。
-  const syntaxTermMode = parsedSyntax.spec.mode === "terms" && parsedSyntax.spec.usedSyntax;
+  const syntaxTermMode = spec.mode === "terms" && spec.usedSyntax;
   const rank = args.rank ?? "bm25";
-  const opened = await openTarget(args, rt, anchor, "smart_read_search");
-  if (!opened.ok) return opened.envelope;
-  const loaded = await loadDocByPath(rt, opened.absPath, "smart_read_search");
-  if (!loaded.ok) return loaded.envelope;
-  const { docVersion, parsed: p, cacheHit, parseMs } = loaded;
+  const { docVersion, parsed: p, cacheHit, parseMs } = ctx;
 
   // terms 取本层实际命中的词集（主层=切词，兜底层=扩展词）：命中行长行窗口聚焦的定位词源。
   // 语法模式 / 正则模式由 runSearch 内部按解析结果分派（默认无语法时逐字节等同现状）。
@@ -222,5 +228,5 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
     ];
   }
   recordEnvelopeMetric(built.input, built.envelope, rt.metricsSink);
-  return finalizeEnvelope(built.envelope, opened.notice);
+  return built.envelope;
 }

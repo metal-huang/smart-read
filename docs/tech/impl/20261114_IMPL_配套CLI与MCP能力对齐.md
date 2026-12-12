@@ -1,6 +1,6 @@
 # IMPL：配套 CLI（与 MCP 能力对齐）
 
-> 日期：2026-11-14 · 对应 DESIGN：[20261114_DESIGN_配套CLI与MCP能力对齐](../design/20261114_DESIGN_配套CLI与MCP能力对齐.md)（定稿 `b2bdd45`）
+> 日期：2026-11-14 · 对应 DESIGN：[20261114_DESIGN_配套CLI与MCP能力对齐](../../design/20261114_DESIGN_配套CLI与MCP能力对齐.md)（定稿 `b2bdd45`）
 > 范围：新增 `smart-read` 命令行入口。MCP 服务端行为、工具集、参数、wire 字段与响应文案一字未改。
 
 ## 一、落地前的现状：本仓没有 CLI

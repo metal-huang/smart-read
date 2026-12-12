@@ -4,6 +4,8 @@
  */
 import { CONFIG } from "../config.js";
 import { capSectionChildren, type SectionChildWire } from "./outlineRender.js";
+import { cpLength } from "../util/text/codePoints.js";
+import { stripHeadingHashes } from "../util/text/stripHeadingHashes.js";
 import { truncateHeading } from "../util/text/truncateHeading.js";
 import { sliceLines } from "../util/text/sliceLines.js";
 import type { IndexedNode, ParagraphMap, SectionHandle } from "../types.js";
@@ -63,18 +65,13 @@ export interface ReadSectionPayload {
  * 曾把 section 响应撑到 40 KB 闸的 9 倍。截断后回传定位不破：抄回 heading 时入口先剥同族标记
  * （stripTruncMark）、再走既有的前缀匹配一级；同前缀撞名由同响应里的 line 消歧。
  */
-const cpLength = (text: string): number => Array.from(text).length;
-
 function metaTitle(text: string): string {
   return truncateHeading(text, CONFIG.sectionMetaTitleChars);
 }
 
-/** 标题去掉 "# " 前缀（wire 的 section_path 用纯文本） */
+/** 标题去掉 "# " 前缀（wire 的 section_path 用纯文本），复用零正则纯 helper */
 function plainTitle(node: IndexedNode): string {
-  // 剥的是**已知标题**行首的井号：节点由 remark 的 heading 节点给出，此处不判定任何结构，
-  // 属裁定 20「标题逐字保真、消费侧自行剥前缀」的消费端动作，不是正则解析结构。
-  // eslint-disable-next-line smart-read/no-regex-markdown -- 输入已是 AST 认定的标题文本，仅剥显示前缀
-  return node.title.replace(/^#+\s*/, "");
+  return stripHeadingHashes(node.title);
 }
 
 /**

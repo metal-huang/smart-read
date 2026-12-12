@@ -1,6 +1,6 @@
 # IMPL：outline 的 file_meta 增加 char_count 与 line_count
 
-> 日期：2026-11-21 · 类型：IMPL（实现落地记录）· 方案：[DESIGN outline 的 char_count 与 line_count](../design/20261121_DESIGN_outline_char_count与line_count.md)
+> 日期：2026-11-21 · 类型：IMPL（实现落地记录）· 方案：[DESIGN outline 的 char_count 与 line_count](../../design/20261121_DESIGN_outline_char_count与line_count.md)
 > 落地提交：`feat(outline): file_meta增加char_count与line_count`（见 git log）
 
 ## 一、落地范围

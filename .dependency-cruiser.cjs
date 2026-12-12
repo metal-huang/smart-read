@@ -1,13 +1,9 @@
 /**
- * dependency-cruiser 配置（DESIGN src 分层与依赖方向守 · 批 4，2026-11-28）。
- * 落地记见 docs/tech/impl/20261128_IMPL_src分层批4dependency-cruiser.md
+ * dependency-cruiser 配置（src 分层与依赖方向守卫的单一事实源）。
  *
- * 为什么在 ESLint no-restricted-imports（批 3.5）之外还要这一层：
- * ESLint 的 patterns 只到人手写的两层相对路径（`../`、`../../`），三层深子目录的违规不报；
- * 且 `await import(...)` 不被 no-restricted-imports 检查。dependency-cruiser 按真实解析出的
- * 依赖图判定，不受 import 写法与目录深度限制，正好兜住这两类缺口。
- *
- * 只做依赖方向守卫，不引运行时依赖、不碰业务源码。
+ * 按真实解析出的依赖图判定，不受相对路径深度与动态 `await import(...)` 限制。
+ * 原 eslint.config.mjs 中重复维护的 `no-restricted-imports` 已删除，避免双真源漂移；
+ * 新增任何 `src/<sub-dir>/` 时若未登记进本拓扑，`no-unclassified-src-dir` 会直接判红。
  */
 module.exports = {
   forbidden: [
@@ -19,13 +15,24 @@ module.exports = {
       to: { circular: true },
     },
     {
+      name: "no-unclassified-src-dir",
+      severity: "error",
+      comment:
+        "src/ 下新建子目录必须在 .dependency-cruiser.cjs 登记其分层拓扑（已知目录：util/session/search/pipeline/orchestrate/cli），避免新目录静默逃出依赖守卫。",
+      from: {},
+      to: {
+        path: "^src/[^/]+/",
+        pathNot: "^src/(util|session|search|pipeline|orchestrate|cli)/",
+      },
+    },
+    {
       name: "util-no-business",
       severity: "error",
       comment:
-        "src/util/** 是跨层纯工具地基层，不得依赖任何业务层（search/pipeline/cli/router/server）。允许依赖 config 等叶子模块。",
+        "src/util/** 是跨层纯工具地基层，不得依赖任何业务层（search/pipeline/orchestrate/cli/router/server）。允许依赖 config 等叶子模块。",
       from: { path: "^src/util/" },
       to: {
-        path: "^src/(search|pipeline|cli)/|^src/router\\.ts$|^src/server\\.ts$",
+        path: "^src/(search|pipeline|orchestrate|cli)/|^src/router\\.ts$|^src/server\\.ts$",
       },
     },
     {
@@ -43,11 +50,28 @@ module.exports = {
       to: { path: "^src/search/" },
     },
     {
+      name: "leaf-layers-no-orchestrate",
+      severity: "error",
+      comment:
+        "search / pipeline / session 是下层业务与缓存模块，不得反向依赖编排/路由层（orchestrate/router/server）。",
+      from: { path: "^src/(search|pipeline|session)/" },
+      to: { path: "^src/orchestrate/|^src/router\\.ts$|^src/server\\.ts$" },
+    },
+    {
+      name: "orchestrate-sibling-isolation",
+      severity: "error",
+      comment:
+        "三工具编排（orchestrate/outline.ts、section.ts、search.ts）彼此独立，禁止互相依赖；共享编排逻辑放 docLoad.ts。",
+      from: { path: "^src/orchestrate/(outline|section|search)\\.ts$" },
+      to: { path: "^src/orchestrate/(outline|section|search)\\.ts$" },
+    },
+    {
       name: "business-no-cli",
       severity: "error",
-      comment: "业务层（search/pipeline/util/router/server）不得依赖 src/cli/**；cli 是顶层入口，只能它依赖业务层。",
+      comment:
+        "业务与编排层（search/pipeline/util/session/orchestrate/router/server）不得依赖 src/cli/**；cli 是顶层入口，只能它依赖业务层。",
       from: {
-        path: "^src/(search|pipeline|util)/|^src/router\\.ts$|^src/server\\.ts$",
+        path: "^src/(search|pipeline|util|session|orchestrate)/|^src/router\\.ts$|^src/server\\.ts$",
       },
       to: { path: "^src/cli/" },
     },

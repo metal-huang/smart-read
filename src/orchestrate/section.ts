@@ -12,7 +12,13 @@ import {
   sectionOffsetHint,
   type EnvelopeInput,
 } from "../envelope.js";
-import { businessFailure, finalizeEnvelope, loadDocByPath, openTarget, unresolvedFailure } from "./docLoad.js";
+import {
+  businessFailure,
+  finalizeEnvelope,
+  unresolvedFailure,
+  withLoadedDoc,
+  type LoadedDocContext,
+} from "./docLoad.js";
 import { cwdAnchor, type PathAnchor } from "../roots.js";
 import { type Runtime } from "../runtime.js";
 import { type MetricsSink } from "../metrics.js";
@@ -235,33 +241,35 @@ function paragraphStartOffset(
 }
 
 export async function handleSection(args: SectionArgs, rt: Runtime, anchor: PathAnchor = cwdAnchor): Promise<Envelope> {
-  const opened = await openTarget(args, rt, anchor, "smart_read_section");
-  if (!opened.ok) return opened.envelope;
-  const loaded = await loadDocByPath(rt, opened.absPath, "smart_read_section");
-  if (!loaded.ok) return loaded.envelope;
-  const { docVersion, parsed: p, cacheHit, parseMs } = loaded;
-
-  // 2026-11-13：只有完整字符串 "unverified" 跳过比对。大小写、首尾空白与 latest 仍是普通不符戳。
-  // 响应仍回带真实戳，hint 不印哨兵。真实戳一致时不多发这条 notice。
-  const versionNotice = args.doc_version === UNVERIFIED_DOC_VERSION ? UNVERIFIED_VERSION_NOTICE : undefined;
-  // 2026-10-06 裁定 32 §7（改判裁定 30 的三分叉）：doc_version 与当前版本不符时**一律回业务失败响应**，
-  // 无论带的是定位凭据还是任何游标参数。软照读机制整体删除（§7.2）——
-  // 旧口径让 Agent 拿着过期目录读新文件还只收一条 notice，白烧一轮且内容可能错。
-  // 不归因措辞保留："文件改了"与"戳来自别份文档"服务端分不出来，两种可能都摆给调用方。
-  if (versionNotice === undefined && args.doc_version !== docVersion) {
-    // 第三参数省略：不符戳不是哨兵，不得加 unverified notice。只保留 cwd 锚定说明。
-    return finalizeEnvelope(
-      businessFailure(
+  return withLoadedDoc({ args, rt, anchor, tool: "smart_read_section" }, (ctx) => {
+    const { docVersion, parsed: p } = ctx;
+    // 2026-11-13：只有完整字符串 "unverified" 跳过比对。大小写、首尾空白与 latest 仍是普通不符戳。
+    // 响应仍回带真实戳，hint 不印哨兵。真实戳一致时不多发这条 notice。
+    const versionNotice = args.doc_version === UNVERIFIED_DOC_VERSION ? UNVERIFIED_VERSION_NOTICE : undefined;
+    // 2026-10-06 裁定 32 §7：doc_version 与当前版本不符时一律回业务失败；不符戳不加 unverified notice，
+    // 外层 withLoadedDoc 自动保留 cwd 锚定说明。
+    if (versionNotice === undefined && args.doc_version !== docVersion) {
+      return businessFailure(
         "smart_read_section",
         `doc_version does not match the current version (the file may have changed after you obtained the stamp, or the stamp may belong to another document); this call was rejected. Using old coordinates or continuation cursors on the current version could return mismatched content. Fetch the outline again to obtain the current doc_version, then retry`,
         [outlineHint(p.absPath)],
         rt.metricsSink,
         // 裁定 32 §3.1：当前版本已解析在手，档位照实填（不归因于失败这件事本身）
         { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
-      ),
-      opened.notice,
-    );
-  }
+      );
+    }
+    // 单一出口：版本放行后的所有成功/失败分支由外层统一附加 versionNotice（anchorNotice 由 withLoadedDoc 兜底）
+    return finalizeEnvelope(runVerifiedSection(args, rt, ctx, versionNotice), ctx.anchorNotice, versionNotice);
+  });
+}
+
+function runVerifiedSection(
+  args: SectionArgs,
+  rt: Runtime,
+  ctx: LoadedDocContext,
+  versionNotice: string | undefined,
+): Envelope {
+  const { docVersion, parsed: p, cacheHit, parseMs } = ctx;
 
   // 文头零散行读取（2026-09-27 裁定①）：行号落在首标题之前（frontmatter 信息区与无属主行）时直接返回
   // 该区域原文——它不是章节（无 id/路径/面包屑），但 search 印出的行号必须是有效定位凭据，不许吃查无响应包装。
@@ -282,17 +290,13 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
           `start_from_line=${args.start_from_line} and content_offset were both provided: content_offset takes precedence; start_from_line was ignored`,
         );
       } else if (args.start_from_line > preambleEnd) {
-        return finalizeEnvelope(
-          businessFailure(
-            "smart_read_section",
-            `start_from_line=${args.start_from_line} is outside the preamble (lines 1-${preambleEnd}). It must fall within the area being read. Move start_from_line into that range, or omit it and enter directly with section_line=<line_in_preamble>`,
-            [outlineHint(p.absPath)],
-            rt.metricsSink,
-            // 裁定 32 §3.1 第 5 项：文档已解析在手，档位照实填
-            { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
-          ),
-          opened.notice,
-          versionNotice,
+        return businessFailure(
+          "smart_read_section",
+          `start_from_line=${args.start_from_line} is outside the preamble (lines 1-${preambleEnd}). It must fall within the area being read. Move start_from_line into that range, or omit it and enter directly with section_line=<line_in_preamble>`,
+          [outlineHint(p.absPath)],
+          rt.metricsSink,
+          // 裁定 32 §3.1 第 5 项：文档已解析在手，档位照实填
+          { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
         );
       } else {
         const { offset, paraLine } = paragraphStartOffset(p.source, p.lineStarts, 1, preambleEnd, args.start_from_line);
@@ -313,42 +317,34 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
       `Line ${args.section_line} is in the preamble before the first heading (frontmatter and unowned lines), not in any section. The whole preamble (lines 1-${preambleEnd}) was returned`,
     );
     const firstRoot = p.roots[0];
-    return finalizeEnvelope(
-      sectionEnvelope(
-        p,
-        {
-          docVersion,
-          payload,
-          hints: payload.truncated
-            ? [sectionOffsetHint(p.absPath, payload.line_range, payload.next_content_offset ?? 0, docVersion)]
-            : [sectionHint(p.absPath, firstRoot.lineRange, 0, docVersion), searchHint(p.absPath)],
-          notices,
-          truncated: payload.truncated,
-          cacheHit,
-          continueCursor: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
-          parseMs,
-        },
-        rt.metricsSink,
-      ),
-      opened.notice,
-      versionNotice,
+    return sectionEnvelope(
+      p,
+      {
+        docVersion,
+        payload,
+        hints: payload.truncated
+          ? [sectionOffsetHint(p.absPath, payload.line_range, payload.next_content_offset ?? 0, docVersion)]
+          : [sectionHint(p.absPath, firstRoot.lineRange, 0, docVersion), searchHint(p.absPath)],
+        notices,
+        truncated: payload.truncated,
+        cacheHit,
+        continueCursor: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
+        parseMs,
+      },
+      rt.metricsSink,
     );
   }
 
   const located = locateSection(p, args, versionNotice !== undefined);
   if ("miss" in located) {
-    return finalizeEnvelope(
-      unresolvedFailure("smart_read_section", located.miss, rt.metricsSink, {
-        requested: args.heading ?? String(args.section_line ?? ""),
-        docVersion,
-        path: p.absPath,
-        // 裁定 32 §3.1 第 1 项：查无时文档往往结构完好，档位照实填（这是冷启动误判的案发场景）
-        structureLevel: p.structureLevel,
-        structureLevelReason: p.structureLevelReason,
-      }),
-      opened.notice,
-      versionNotice,
-    );
+    return unresolvedFailure("smart_read_section", located.miss, rt.metricsSink, {
+      requested: args.heading ?? String(args.section_line ?? ""),
+      docVersion,
+      path: p.absPath,
+      // 裁定 32 §3.1 第 1 项：查无时文档往往结构完好，档位照实填（这是冷启动误判的案发场景）
+      structureLevel: p.structureLevel,
+      structureLevelReason: p.structureLevelReason,
+    });
   }
   const { node, notices: locateNotices } = located;
 
@@ -364,17 +360,13 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
         `start_from_line=${sfl} and content_offset were both provided: content_offset takes precedence; start_from_line was ignored`,
       );
     } else if (sfl < node.lineRange[0] || sfl > node.lineRange[1]) {
-      return finalizeEnvelope(
-        businessFailure(
-          "smart_read_section",
-          `start_from_line=${sfl} is outside "${echoTitle(node.title)}" (lines ${node.lineRange[0]}-${node.lineRange[1]}). It must fall within this section's direct content`,
-          [sectionHint(p.absPath, node.lineRange, 0, docVersion), outlineHint(p.absPath)],
-          rt.metricsSink,
-          // 裁定 32 §3.1 第 4 项：文档已解析在手，档位照实填
-          { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
-        ),
-        opened.notice,
-        versionNotice,
+      return businessFailure(
+        "smart_read_section",
+        `start_from_line=${sfl} is outside "${echoTitle(node.title)}" (lines ${node.lineRange[0]}-${node.lineRange[1]}). It must fall within this section's direct content`,
+        [sectionHint(p.absPath, node.lineRange, 0, docVersion), outlineHint(p.absPath)],
+        rt.metricsSink,
+        // 裁定 32 §3.1 第 4 项：文档已解析在手，档位照实填
+        { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
       );
     } else if (sfl > node.meta.directEndLine) {
       // 落进某个子节：递那一节的定位凭据（找包含该行的最深子节）
@@ -423,7 +415,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     versionNotice,
     cacheHit,
     parseMs,
-    anchorNotice: opened.notice,
+    anchorNotice: ctx.anchorNotice,
     tokenizer: rt.tagTokenizer,
     wordDocFreq: p.search.wordDocFreq,
     docCount: p.search.docs.length,
@@ -455,16 +447,12 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
   }
   if (responseBytes() > CONFIG.outlineWindowMaxBytes) {
     // 固定包装自身已耗尽其余额度时不能静默越闸，也不能丢正文后给不前进的游标；退回可诊断的业务失败。
-    return finalizeEnvelope(
-      businessFailure(
-        "smart_read_section",
-        `Fixed response overhead exhausted the ${CONFIG.outlineWindowMaxBytes}-byte response budget; no partial content was returned. Use smart_read_outline to navigate smaller units`,
-        [outlineHint(p.absPath)],
-        rt.metricsSink,
-        { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
-      ),
-      opened.notice,
-      versionNotice,
+    return businessFailure(
+      "smart_read_section",
+      `Fixed response overhead exhausted the ${CONFIG.outlineWindowMaxBytes}-byte response budget; no partial content was returned. Use smart_read_outline to navigate smaller units`,
+      [outlineHint(p.absPath)],
+      rt.metricsSink,
+      { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
     );
   }
   recordEnvelopeMetric(candidate.input, candidate.envelope, rt.metricsSink);
