@@ -45,6 +45,7 @@
     "check:deps": "depcruise src",
     "check": "node gate/check.mjs",
     "check:full": "node gate/check.mjs --full",
+    "stats": "node gate/report-stats.mjs",
     "ratchet:init": "node gate/ratchet.mjs init",
     "ratchet:tighten": "node gate/ratchet.mjs tighten",
     "release": "node gate/release.mjs",
