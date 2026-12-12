@@ -228,10 +228,33 @@ describe("doc-links 子进程（2026-10-07；2026-10-10 改判：不写链接，
     expect(r.code).toBe(1);
     expect(r.out).toContain("dead-cross-3line.md:1");
   });
-  it("跨行但目的地与 backlog 无关 ⇒ 放行（拼接复判不误伤普通换行链接）", { timeout: 20000 }, () => {
-    const ok = tmpFile("ok-cross.md", "见[设计文档](\ndocs/design/some-design.md)一节。\n");
+  it("跨行且指向真实存在目标（与 backlog 无关）⇒ 放行（拼接复判不误伤普通换行链接）", { timeout: 20000 }, () => {
+    const dir = mkdtempSync(join(tmpdir(), "gate-links-ok-"));
+    writeFileSync(join(dir, "target.md"), "# ok\n");
+    const ok = join(dir, "ok-cross.md");
+    writeFileSync(ok, "见[设计文档](\n./target.md)一节。\n");
     const r = runGate("gate/doc-links.mjs", [`--files=${ok}`]);
     expect(r.code, r.out).toBe(0);
+  });
+});
+
+describe("doc-links 本地相对断链守卫（主仓 .md 相对链接目标必须存在）", () => {
+  it("负向证明：主仓本地相对链接目标不存在 ⇒ 退出 1 并报断链位置", { timeout: 20000 }, () => {
+    const broken = tmpFile("broken-local.md", "见[缺失文档](../design/no-such-file.md)一节。\n");
+    const r = runGate("gate/doc-links.mjs", [`--files=${broken}`]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("本地相对断链");
+    expect(r.out).toContain("broken-local.md:1 -> ../design/no-such-file.md");
+  });
+  it("围栏代码块内的普通相对链接示例放行（但 backlog 引用仍不豁免）", { timeout: 20000 }, () => {
+    const okFence = tmpFile("fence-example.md", "```md\n[示例](../design/example-only.md)\n```\n");
+    const rOk = runGate("gate/doc-links.mjs", [`--files=${okFence}`]);
+    expect(rOk.code, rOk.out).toBe(0);
+
+    const badFence = tmpFile("fence-backlog.md", "```md\n[草稿](../backlog/secret.md)\n```\n");
+    const rBad = runGate("gate/doc-links.mjs", [`--files=${badFence}`]);
+    expect(rBad.code).toBe(1);
+    expect(rBad.out).toContain("fence-backlog.md:2");
   });
 });
 
@@ -421,9 +444,10 @@ describe("TIERS 三档不变量：full ⊇ check ⊇ fast（防新增检查项�
     const check = tierItems("check");
     const full = tierItems("full");
     const missing = [...check].filter((x) => !full.has(x) && !(SUPERSEDE[x] && full.has(SUPERSEDE[x])));
-    expect(missing, `full 档缺少 check 档的检查项：${missing.join(", ")}（AGENTS §4：full 必须是 check 的超集）`).toEqual(
-      [],
-    );
+    expect(
+      missing,
+      `full 档缺少 check 档的检查项：${missing.join(", ")}（AGENTS §4：full 必须是 check 的超集）`,
+    ).toEqual([]);
   });
   it("fast 档的每个检查项，check 档都必须包含", () => {
     const fast = tierItems("fast");

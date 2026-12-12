@@ -1,19 +1,19 @@
 /**
- * 文档引用守卫（2026-10-07；2026-10-10 改判扩展）：仓内 .md 不引用本地待办目录 `docs/backlog/` 的
- * 内容——开源读者看不到该目录（AGENTS.md §3，原「只写条目名」约定作废）。拦两类形态：
- * ① 链接：行内 `](…backlog/…)`、reference-style 定义行 `[x]: …backlog/…`、URL 编码形 `backlog%2F`
- *    （先归一化再判），以及 `](` / `]:` 后换行再接目的地的跨行形态（opener 悬空行拼后续至多两行复判，
- *    坐标报 opener 行）。
- * ② 点名（2026-10-10 新增）：条目名引用——「本地工程台账」字样、「台账」后紧跟 『「"" 引号——与按
- *    `BACKLOG_` 样式命名的条目文件名。裸「台账」泛指散文（如「台账 §二-4 注」）不拦：内容自足的
- *    历史批注，避免大面积触碰快照。
- * 全仓扫描（git ls-files：docs/backlog 自身被 gitignore，天然不在其列；core.quotePath=false 与
- * fixture-hashes 同因——中文路径不被转义才能读文件）；--files=a.md,b.md 供测试注入（argv 注入先例
- * 同 fixture-hashes 的 --manifest）。
+ * 文档引用守卫（2026-10-07；2026-10-10 改判扩展；2026-12-12 扩本地相对断链检查）：
+ * 守两类文档引用质量（全仓受控 .md，git ls-files）：
+ *
+ * A. 禁止引用本地待办目录 `docs/backlog/`（正文、行内代码与围栏代码块一律不豁免，AGENTS.md §3）：
+ *    ① 链接：行内 `](…backlog/…)`、reference-style `[x]: …backlog/…`、URL 编码形 `backlog%2F`、
+ *       以及 `](` / `]:` 后换行再接目的地的跨行形态（坐标报 opener 行）。
+ *    ② 点名：「本地工程台账」字样、「台账」后紧跟 『「"" 引号、按 `_BACKLOG_` 样式命名的文件名。
+ *
+ * B. 禁止主仓本地相对链接断链（非围栏代码块内的行内/reference-style/跨行链接）：
+ *    跳过 http(s)/mailto/file/纯 #anchor/<占位符>；对相对路径剥去 #anchor/?query、URL 解码后，
+ *    以当前 .md 文件所在目录为基准校验 existsSync，目标文件不存在即判红。
  */
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -39,28 +39,26 @@ function filesGuard(out) {
   return files;
 }
 
-/** markdown 行内链接目的地：`](docs/backlog/x.md)`、`](../backlog/…)` 等相对形态全覆盖 */
+/** markdown 行内链接目的地：`](docs/x.md)`、`[x](a.md "title")` 取首个非空白目标段 */
 const INLINE_TARGET = /\]\(([^)]*)\)/g;
-/**
- * reference-style 定义行的 URL 段（2026-10-09 台账 P2尾巴①）：`[x]: ../backlog/y.md` 不含 `](`，
- * 行内模式抓不到它。只认行首定义形态（CommonMark 允许至多 3 空格缩进，\s* 覆盖）；URL 取首个非空白词。
- */
+/** reference-style 定义行的 URL 段：`[x]: ../design/y.md` */
 const REF_TARGET = /^\s*\[[^\]]*\]:\s*(\S+)/;
-
-/**
- * 条目点名形态（2026-10-10 改判）：逐行判，不走链接解析——点名不依赖 markdown 链接语法。
- * 三种触发：`本地工程台账` 整词；`台账` 后紧跟条目名引号（『「“”" 弯直引号都认）；`_BACKLOG_`
- * 文件名样式。裸「台账」泛指散文（「台账 §二-4 注」「台账各条注记」）不命中。
- */
+/** 条目点名形态（2026-10-10 改判）：逐行判，围栏代码块也不豁免 */
 const MENTION = /本地工程台账|台账[『「“”"]|_BACKLOG_/;
+/** 跨行形态的行首线索（2026-10-09 CR P2-1） */
+const OPEN_INLINE = /\]\([ \t]*$/;
+const OPEN_REF = /^\s*\[[^\]]*\]:[ \t]*$/;
+const FENCE_RE = /^\s*(`{3,}|~{3,})/;
 
-/**
- * 单个链接目的地判违规：原文含 backlog/ 直接抓；否则 URL 解码后重判——`backlog%2F` 解码落成
- * `backlog/`（同上 ①）。**只解码目的地、不整行解码**（2026-10-09 CR P1）：整行解码时同行任何
- * 一处非法 %（如「完成度 100%」）会让 decodeURIComponent 抛 URIError，把本行已含的有效编码链接
- * 一起放掉。目的地自身解码失败时退一档按编码字面量抓（大小写都认）。
- */
-function targetIsDead(dest) {
+function extractTargets(text) {
+  const targets = [...text.matchAll(INLINE_TARGET)].map((m) => m[1].trim());
+  const ref = REF_TARGET.exec(text);
+  if (ref) targets.push(ref[1].trim());
+  return targets;
+}
+
+/** 单个链接目的地判 backlog 违规：原文或 URL 解码后含 backlog/ */
+function targetIsBacklog(dest) {
   if (dest.includes("backlog/")) return true;
   try {
     return decodeURIComponent(dest).includes("backlog/");
@@ -69,56 +67,104 @@ function targetIsDead(dest) {
   }
 }
 
-/** 逐行判定（不走跨行全文匹配）：行号天然正确。抽出本行全部链接目的地逐个判 */
-function lineIsDeadLink(line) {
-  const targets = [...line.matchAll(INLINE_TARGET)].map((m) => m[1]);
-  const ref = REF_TARGET.exec(line);
-  if (ref) targets.push(ref[1]);
-  return targets.some(targetIsDead);
+/** 剥除 markdown 链接可选标题（`path "title"`）与 `<...>` 包裹，再去掉 #anchor/?query */
+function normalizeLocalPath(rawDest) {
+  const firstToken = rawDest.trim().split(/\s+/)[0] ?? "";
+  const unwrapped = firstToken.startsWith("<") && firstToken.endsWith(">") ? firstToken.slice(1, -1) : firstToken;
+  if (!unwrapped || unwrapped.startsWith("#")) return null;
+  if (/^(https?:|mailto:|file:|data:|tel:|conversation:)/i.test(unwrapped)) return null;
+  if (/[<>]/.test(unwrapped)) return null;
+  const withoutFrag = unwrapped.split("#")[0].split("?")[0];
+  if (!withoutFrag) return null;
+  try {
+    return decodeURIComponent(withoutFrag);
+  } catch {
+    return withoutFrag;
+  }
 }
 
-/**
- * 跨行形态的行首线索（2026-10-09 CR P2-1）：CommonMark 允许 `](` 后与 reference 定义 `]:` 后
- * 至多一个换行再接目的地（目的地与 `)` 之间同理）。逐行判定抓不到这种合法换行——行内形态
- * 旧版大正则的 [^)]* 能跨行，逐行化后丢了这个面。只对 opener 悬空的行做拼接复判，普通行零成本。
- */
-const OPEN_INLINE = /\]\([ \t]*$/;
-const OPEN_REF = /^\s*\[[^\]]*\]:[ \t]*$/;
+function findBrokenLocalTargets(targets, baseDir) {
+  const broken = [];
+  for (const raw of targets) {
+    if (targetIsBacklog(raw)) continue;
+    const localPath = normalizeLocalPath(raw);
+    if (!localPath) continue;
+    if (!existsSync(resolve(baseDir, localPath))) broken.push(raw);
+  }
+  return broken;
+}
+
+function collectLineTargets(lines, i) {
+  const direct = extractTargets(lines[i]);
+  if (direct.length > 0) return direct;
+  if (!OPEN_INLINE.test(lines[i]) && !OPEN_REF.test(lines[i])) return [];
+  for (let extra = 1; extra <= 2 && i + extra < lines.length; extra++) {
+    const joined = extractTargets(lines.slice(i, i + extra + 1).join("\n"));
+    if (joined.length > 0) return joined;
+  }
+  return [];
+}
+
+function checkFile(rel, backlogBad, brokenBad) {
+  const absFile = resolve(ROOT, rel);
+  const baseDir = dirname(absFile);
+  const lines = readFileSync(absFile, "utf8").split("\n");
+  let fenceChar = null;
+  let fenceLen = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fence = FENCE_RE.exec(line);
+    if (fence) {
+      const marker = fence[1];
+      if (!fenceChar) {
+        fenceChar = marker[0];
+        fenceLen = marker.length;
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+    }
+
+    if (MENTION.test(line)) {
+      backlogBad.push(`${rel}:${i + 1}`);
+      continue;
+    }
+    const targets = collectLineTargets(lines, i);
+    if (targets.some(targetIsBacklog)) {
+      backlogBad.push(`${rel}:${i + 1}`);
+      continue;
+    }
+    // 本地断链只校验非围栏代码块内的真实 markdown 链接，避免代码片段里的示例路径误报
+    if (!fenceChar && targets.length > 0) {
+      for (const broken of findBrokenLocalTargets(targets, baseDir)) {
+        brokenBad.push(`${rel}:${i + 1} -> ${broken}`);
+      }
+    }
+  }
+}
 
 function check() {
   const files = listMarkdown();
-  const bad = [];
+  const backlogBad = [];
+  const brokenBad = [];
   for (const rel of files) {
-    const text = readFileSync(resolve(ROOT, rel), "utf8");
-    const lines = text.split("\n");
-    lines.forEach((line, i) => {
-      if (MENTION.test(line)) {
-        bad.push(`${rel}:${i + 1}`);
-        return;
-      }
-      if (lineIsDeadLink(line)) {
-        bad.push(`${rel}:${i + 1}`);
-        return;
-      }
-      // 跨行复判：opener 悬空时把后续至多两行拼进来，用同一套目的地判据（编码形照常 decode），
-      // 坐标仍报 opener 所在行。拼两行是为了覆盖 `](` 换行 `目的地` 换行 `)` 的三行合法形态。
-      if (!OPEN_INLINE.test(line) && !OPEN_REF.test(line)) return;
-      for (let extra = 1; extra <= 2 && i + extra < lines.length; extra++) {
-        if (lineIsDeadLink(lines.slice(i, i + extra + 1).join("\n"))) {
-          bad.push(`${rel}:${i + 1}`);
-          return;
-        }
-      }
-    });
+    checkFile(rel, backlogBad, brokenBad);
   }
-  if (bad.length) {
-    console.error(`文档引用守卫：仓内 .md 引用了本地待办目录的内容（链接或条目点名）：\n  - ${bad.join("\n  - ")}`);
+  if (backlogBad.length) {
+    console.error(
+      `文档引用守卫：仓内 .md 引用了本地待办目录的内容（链接或条目点名）：\n  - ${backlogBad.join("\n  - ")}`,
+    );
     console.error(
       "AGENTS.md §3：主仓受控 .md 不得引用本地待办目录的内容——链接、条目名引用、条目文件名都不写；需要提及时只描述事件本身。",
     );
-    process.exit(1);
   }
-  console.log(`文档引用守卫：${files.length} 个受控 .md 无指向 docs/backlog/ 的链接与条目点名 ✓`);
+  if (brokenBad.length) {
+    console.error(`文档引用守卫：发现主仓本地相对断链（目标文件不存在）：\n  - ${brokenBad.join("\n  - ")}`);
+    console.error("请修正相对路径层级（如 docs/tech/impl/ 引用 docs/design/ 须写 ../../design/）或更新目标文件名。");
+  }
+  if (backlogBad.length || brokenBad.length) process.exit(1);
+  console.log(`文档引用守卫：${files.length} 个受控 .md 无 backlog 引用且无本地断链 ✓`);
 }
 
 check();

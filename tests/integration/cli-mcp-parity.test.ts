@@ -15,7 +15,7 @@
  * 这类漂移漏掉。走协议才是从外部看到的契约。
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -146,6 +146,31 @@ describe("漂移守卫 ②：每个非位置旗标 CLI 真能解析", () => {
         result.ok,
         `入参 "${param}"→"${form.token}" 的 CLI 未认该旗标（parseArgs 拒绝）：${result.ok ? "" : result.message}`,
       ).toBe(true);
+    }
+  });
+});
+
+describe("漂移守卫 ③：README 中英文契约文档覆盖 tools/list 全部入参", () => {
+  const ROOT = fileURLToPath(new URL("../../", import.meta.url));
+  const READMES = ["README.md", "README.zh-CN.md"];
+
+  it("每个工具的每个入参都在 README.md 与 README.zh-CN.md 中出现", () => {
+    for (const file of READMES) {
+      const content = readFileSync(join(ROOT, file), "utf8");
+      for (const tool of TOOLS) {
+        expect(content, `${file} 缺少工具名 "${tool.name}"`).toContain(`\`${tool.name}\``);
+        for (const prop of Object.keys(tool.inputSchema?.properties ?? {})) {
+          expect(content, `${file} 缺少 ${tool.name} 的入参 "${prop}" 文档，请同步更新`).toContain(`\`${prop}\``);
+        }
+      }
+    }
+  });
+
+  it("README 参数表不再把已删除旧参数（upto / session_id / document_id）列为有效参数行", () => {
+    const retiredRow = /^\|\s*`(?:upto|session_id|document_id)`\s*\|/m;
+    for (const file of READMES) {
+      const content = readFileSync(join(ROOT, file), "utf8");
+      expect(retiredRow.test(content), `${file} 的参数表里残留已删除旧参数行`).toBe(false);
     }
   });
 });
