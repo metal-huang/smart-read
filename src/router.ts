@@ -27,10 +27,10 @@ import {
   businessFailure,
   finalizeEnvelope,
   frontmatterField,
-  loadDocByPath,
-  openTarget,
   pushFrontmatterHint,
   unresolvedFailure,
+  withLoadedDoc,
+  type LoadedDocContext,
 } from "./orchestrate/docLoad.js";
 import { cwdAnchor, type PathAnchor } from "./roots.js";
 import { type Runtime } from "./runtime.js";
@@ -82,77 +82,75 @@ const PARAGRAPH_MAP_NOTICE =
   "paragraph_map lists one locator per paragraph in this section: each clue is a verbatim snippet taken from that paragraph's own text (a bold phrase, link text, first sentence, or top word, in that priority order). These clues are NOT summaries; use them only to locate a paragraph, and read the delivered body to judge what a paragraph actually says";
 
 export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: PathAnchor = cwdAnchor): Promise<Envelope> {
-  const opened = await openTarget(args, rt, anchor, "smart_read_outline");
-  if (!opened.ok) return opened.envelope;
-  const loaded = await loadDocByPath(rt, opened.absPath, "smart_read_outline");
-  if (!loaded.ok) return loaded.envelope;
-  const { docVersion, parsed: p, cacheHit, parseMs } = loaded;
+  return withLoadedDoc({ args, rt, anchor, tool: "smart_read_outline" }, (ctx) => {
+    const { docVersion, parsed: p, cacheHit, parseMs } = ctx;
 
-  // 裁定 30 目录分页带戳：带 outline_from_line 续读时 doc_version 必填（zod 层已挡缺失），
-  // 戳不符 ⇒ 跨页游标建立在旧版本上（目录跨页撕裂与正文同族）⇒ in-band 响应包装让它从第一页重取
-  if (args.outline_from_line !== undefined && args.doc_version !== docVersion) {
-    return businessFailure(
-      "smart_read_outline",
-      `The outline continuation cursor is invalid because doc_version does not match the current version (the file may have changed after you obtained the stamp, or the stamp may belong to another document). Combining windows from different versions would tear the outline. This window was rejected — restart from the first window without outline_from_line`,
-      [outlineHint(p.absPath)],
-      rt.metricsSink,
-      // 裁定 32 §3.1 第 3 项：文档已解析在手，档位是已知事实，照实填
-      { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
-    );
-  }
+    // 裁定 30 目录分页带戳：带 outline_from_line 续读时 doc_version 必填（zod 层已挡缺失），
+    // 戳不符 ⇒ 跨页游标建立在旧版本上（目录跨页撕裂与正文同族）⇒ in-band 响应包装让它从第一页重取
+    if (args.outline_from_line !== undefined && args.doc_version !== docVersion) {
+      return businessFailure(
+        "smart_read_outline",
+        `The outline continuation cursor is invalid because doc_version does not match the current version (the file may have changed after you obtained the stamp, or the stamp may belong to another document). Combining windows from different versions would tear the outline. This window was rejected — restart from the first window without outline_from_line`,
+        [outlineHint(p.absPath)],
+        rt.metricsSink,
+        // 裁定 32 §3.1 第 3 项：文档已解析在手，档位是已知事实，照实填
+        { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
+      );
+    }
 
-  // 管线顺序钉死：先按评分折叠出呈现序列（已随文档缓存），再在序列上截窗（裁定 11）
-  const limits: OutlineLimits = { maxBytes: CONFIG.outlineWindowMaxBytes, maxLines: CONFIG.outlineWindowMaxLines };
-  const firstLineChars = rt.policy.convenience.outlineFirstLineChars;
-  const isFirstWindow = args.outline_from_line === undefined;
-  // DESIGN 20261116：frontmatter 原文按需返回，参数缺省 false（省下每次 outline 的固定成本）
-  const includeFrontmatterRaw = args.frontmatter_raw === true;
-  // DESIGN 20261117：教学样例按需开关，参数缺省 false（默认不附，省固定教学成本）
-  const includeHints = args.include_hints === true;
-  const build = (window: OutlineWindow, fromLine: number | undefined, envelopeOnly = false) =>
-    outlineEnvelope({
-      docVersion,
-      p,
-      cacheHit,
-      window,
-      fromLine,
-      isFirstWindow,
-      firstLineChars,
-      parseMs,
-      envelopeOnly,
-      frontmatterRaw: includeFrontmatterRaw,
-      includeHints,
-    });
-  // 主闸量的是**整次响应**的字节（裁定 22），而响应包装其余部分（frontmatter 信息区原文、评分、指南、hint）不随窗口变：
-  // 撞闸时把这部分真实开销从字节闸里扣掉、重装一次。2026-09-26 审查返修：截断态翻转本身会多长
-  // hint/续读提示（约百字节），"第二次只会更少"不成立——改为迭代回校，每轮按当前响应包装实算 reserve，
-  // 响应包装形状最多变一次，三轮内收敛；遥测只对最终交付的响应包装记一次（弃用候选不进 metrics）。
-  let window = paginateOutline(p.outline.entries, args.outline_from_line, limits, firstLineChars);
-  let built = build(window, args.outline_from_line);
-  for (let round = 0; round < 2; round++) {
-    const bytes = Buffer.byteLength(JSON.stringify(built.envelope), "utf8");
-    if (bytes <= limits.maxBytes) break;
-    const reserve = bytes - Buffer.byteLength(renderOutlineLines(window.entries, firstLineChars), "utf8");
-    window = paginateOutline(
-      p.outline.entries,
-      args.outline_from_line,
-      { ...limits, maxBytes: limits.maxBytes - reserve },
-      firstLineChars,
-    );
-    built = build(window, args.outline_from_line);
-  }
-  // 终局兜底（2026-10-05 本地工程台账『§三』：双闸"回校一次"没有后置断言——预留开销逼近闸值时第二轮
-  // 字节预算可 ≤0，「首条无条件交付」会合法越闸）：两轮后仍越闸就退化为只给响应包装不给目录文本；
-  // 续读游标照留（truncated 时 pagingNote/hint 不变），fromLine 传 undefined 以免误报"越过最后一条"
-  if (Buffer.byteLength(JSON.stringify(built.envelope), "utf8") > limits.maxBytes) {
-    built = build({ ...window, entries: [] }, undefined, true);
-    built.envelope.notices = [
-      ...(built.envelope.notices ?? []),
-      "Fixed response overhead exhausted the budget: only the envelope and metadata are returned; outline text omitted",
-    ];
-  }
-  recordEnvelopeMetric(built.input, built.envelope, rt.metricsSink);
-  return finalizeEnvelope(built.envelope, opened.notice);
+    // 管线顺序钉死：先按评分折叠出呈现序列（已随文档缓存），再在序列上截窗（裁定 11）
+    const limits: OutlineLimits = { maxBytes: CONFIG.outlineWindowMaxBytes, maxLines: CONFIG.outlineWindowMaxLines };
+    const firstLineChars = rt.policy.convenience.outlineFirstLineChars;
+    const isFirstWindow = args.outline_from_line === undefined;
+    // DESIGN 20261116：frontmatter 原文按需返回，参数缺省 false（省下每次 outline 的固定成本）
+    const includeFrontmatterRaw = args.frontmatter_raw === true;
+    // DESIGN 20261117：教学样例按需开关，参数缺省 false（默认不附，省固定教学成本）
+    const includeHints = args.include_hints === true;
+    const build = (window: OutlineWindow, fromLine: number | undefined, envelopeOnly = false) =>
+      outlineEnvelope({
+        docVersion,
+        p,
+        cacheHit,
+        window,
+        fromLine,
+        isFirstWindow,
+        firstLineChars,
+        parseMs,
+        envelopeOnly,
+        frontmatterRaw: includeFrontmatterRaw,
+        includeHints,
+      });
+    // 主闸量的是**整次响应**的字节（裁定 22），而响应包装其余部分（frontmatter 信息区原文、评分、指南、hint）不随窗口变：
+    // 撞闸时把这部分真实开销从字节闸里扣掉、重装一次。2026-09-26 审查返修：截断态翻转本身会多长
+    // hint/续读提示（约百字节），"第二次只会更少"不成立——改为迭代回校，每轮按当前响应包装实算 reserve，
+    // 响应包装形状最多变一次，三轮内收敛；遥测只对最终交付的响应包装记一次（弃用候选不进 metrics）。
+    let window = paginateOutline(p.outline.entries, args.outline_from_line, limits, firstLineChars);
+    let built = build(window, args.outline_from_line);
+    for (let round = 0; round < 2; round++) {
+      const bytes = Buffer.byteLength(JSON.stringify(built.envelope), "utf8");
+      if (bytes <= limits.maxBytes) break;
+      const reserve = bytes - Buffer.byteLength(renderOutlineLines(window.entries, firstLineChars), "utf8");
+      window = paginateOutline(
+        p.outline.entries,
+        args.outline_from_line,
+        { ...limits, maxBytes: limits.maxBytes - reserve },
+        firstLineChars,
+      );
+      built = build(window, args.outline_from_line);
+    }
+    // 终局兜底（2026-10-05 本地工程台账『§三』：双闸"回校一次"没有后置断言——预留开销逼近闸值时第二轮
+    // 字节预算可 ≤0，「首条无条件交付」会合法越闸）：两轮后仍越闸就退化为只给响应包装不给目录文本；
+    // 续读游标照留（truncated 时 pagingNote/hint 不变），fromLine 传 undefined 以免误报"越过最后一条"
+    if (Buffer.byteLength(JSON.stringify(built.envelope), "utf8") > limits.maxBytes) {
+      built = build({ ...window, entries: [] }, undefined, true);
+      built.envelope.notices = [
+        ...(built.envelope.notices ?? []),
+        "Fixed response overhead exhausted the budget: only the envelope and metadata are returned; outline text omitted",
+      ];
+    }
+    recordEnvelopeMetric(built.input, built.envelope, rt.metricsSink);
+    return built.envelope;
+  });
 }
 
 /** 盈亏节数：读 k 节走本服务更省，超过就整读更省。空文档/无节文档钳到 1 */
@@ -552,33 +550,35 @@ function paragraphStartOffset(
 }
 
 export async function handleSection(args: SectionArgs, rt: Runtime, anchor: PathAnchor = cwdAnchor): Promise<Envelope> {
-  const opened = await openTarget(args, rt, anchor, "smart_read_section");
-  if (!opened.ok) return opened.envelope;
-  const loaded = await loadDocByPath(rt, opened.absPath, "smart_read_section");
-  if (!loaded.ok) return loaded.envelope;
-  const { docVersion, parsed: p, cacheHit, parseMs } = loaded;
-
-  // 2026-11-13：只有完整字符串 "unverified" 跳过比对。大小写、首尾空白与 latest 仍是普通不符戳。
-  // 响应仍回带真实戳，hint 不印哨兵。真实戳一致时不多发这条 notice。
-  const versionNotice = args.doc_version === UNVERIFIED_DOC_VERSION ? UNVERIFIED_VERSION_NOTICE : undefined;
-  // 2026-10-06 裁定 32 §7（改判裁定 30 的三分叉）：doc_version 与当前版本不符时**一律回业务失败响应**，
-  // 无论带的是定位凭据还是任何游标参数。软照读机制整体删除（§7.2）——
-  // 旧口径让 Agent 拿着过期目录读新文件还只收一条 notice，白烧一轮且内容可能错。
-  // 不归因措辞保留："文件改了"与"戳来自别份文档"服务端分不出来，两种可能都摆给调用方。
-  if (versionNotice === undefined && args.doc_version !== docVersion) {
-    // 第三参数省略：不符戳不是哨兵，不得加 unverified notice。只保留 cwd 锚定说明。
-    return finalizeEnvelope(
-      businessFailure(
+  return withLoadedDoc({ args, rt, anchor, tool: "smart_read_section" }, (ctx) => {
+    const { docVersion, parsed: p } = ctx;
+    // 2026-11-13：只有完整字符串 "unverified" 跳过比对。大小写、首尾空白与 latest 仍是普通不符戳。
+    // 响应仍回带真实戳，hint 不印哨兵。真实戳一致时不多发这条 notice。
+    const versionNotice = args.doc_version === UNVERIFIED_DOC_VERSION ? UNVERIFIED_VERSION_NOTICE : undefined;
+    // 2026-10-06 裁定 32 §7：doc_version 与当前版本不符时一律回业务失败；不符戳不加 unverified notice，
+    // 外层 withLoadedDoc 自动保留 cwd 锚定说明。
+    if (versionNotice === undefined && args.doc_version !== docVersion) {
+      return businessFailure(
         "smart_read_section",
         `doc_version does not match the current version (the file may have changed after you obtained the stamp, or the stamp may belong to another document); this call was rejected. Using old coordinates or continuation cursors on the current version could return mismatched content. Fetch the outline again to obtain the current doc_version, then retry`,
         [outlineHint(p.absPath)],
         rt.metricsSink,
         // 裁定 32 §3.1：当前版本已解析在手，档位照实填（不归因于失败这件事本身）
         { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
-      ),
-      opened.notice,
-    );
-  }
+      );
+    }
+    // 单一出口：版本放行后的所有成功/失败分支由外层统一附加 versionNotice（anchorNotice 由 withLoadedDoc 兜底）
+    return finalizeEnvelope(runVerifiedSection(args, rt, ctx, versionNotice), ctx.anchorNotice, versionNotice);
+  });
+}
+
+function runVerifiedSection(
+  args: SectionArgs,
+  rt: Runtime,
+  ctx: LoadedDocContext,
+  versionNotice: string | undefined,
+): Envelope {
+  const { docVersion, parsed: p, cacheHit, parseMs } = ctx;
 
   // 文头零散行读取（2026-09-27 裁定①）：行号落在首标题之前（frontmatter 信息区与无属主行）时直接返回
   // 该区域原文——它不是章节（无 id/路径/面包屑），但 search 印出的行号必须是有效定位凭据，不许吃查无响应包装。
@@ -599,17 +599,13 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
           `start_from_line=${args.start_from_line} and content_offset were both provided: content_offset takes precedence; start_from_line was ignored`,
         );
       } else if (args.start_from_line > preambleEnd) {
-        return finalizeEnvelope(
-          businessFailure(
-            "smart_read_section",
-            `start_from_line=${args.start_from_line} is outside the preamble (lines 1-${preambleEnd}). It must fall within the area being read. Move start_from_line into that range, or omit it and enter directly with section_line=<line_in_preamble>`,
-            [outlineHint(p.absPath)],
-            rt.metricsSink,
-            // 裁定 32 §3.1 第 5 项：文档已解析在手，档位照实填
-            { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
-          ),
-          opened.notice,
-          versionNotice,
+        return businessFailure(
+          "smart_read_section",
+          `start_from_line=${args.start_from_line} is outside the preamble (lines 1-${preambleEnd}). It must fall within the area being read. Move start_from_line into that range, or omit it and enter directly with section_line=<line_in_preamble>`,
+          [outlineHint(p.absPath)],
+          rt.metricsSink,
+          // 裁定 32 §3.1 第 5 项：文档已解析在手，档位照实填
+          { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
         );
       } else {
         const { offset, paraLine } = paragraphStartOffset(p.source, p.lineStarts, 1, preambleEnd, args.start_from_line);
@@ -630,42 +626,34 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
       `Line ${args.section_line} is in the preamble before the first heading (frontmatter and unowned lines), not in any section. The whole preamble (lines 1-${preambleEnd}) was returned`,
     );
     const firstRoot = p.roots[0];
-    return finalizeEnvelope(
-      sectionEnvelope(
-        p,
-        {
-          docVersion,
-          payload,
-          hints: payload.truncated
-            ? [sectionOffsetHint(p.absPath, payload.line_range, payload.next_content_offset ?? 0, docVersion)]
-            : [sectionHint(p.absPath, firstRoot.lineRange, 0, docVersion), searchHint(p.absPath)],
-          notices,
-          truncated: payload.truncated,
-          cacheHit,
-          continueCursor: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
-          parseMs,
-        },
-        rt.metricsSink,
-      ),
-      opened.notice,
-      versionNotice,
+    return sectionEnvelope(
+      p,
+      {
+        docVersion,
+        payload,
+        hints: payload.truncated
+          ? [sectionOffsetHint(p.absPath, payload.line_range, payload.next_content_offset ?? 0, docVersion)]
+          : [sectionHint(p.absPath, firstRoot.lineRange, 0, docVersion), searchHint(p.absPath)],
+        notices,
+        truncated: payload.truncated,
+        cacheHit,
+        continueCursor: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
+        parseMs,
+      },
+      rt.metricsSink,
     );
   }
 
   const located = locateSection(p, args, versionNotice !== undefined);
   if ("miss" in located) {
-    return finalizeEnvelope(
-      unresolvedFailure("smart_read_section", located.miss, rt.metricsSink, {
-        requested: args.heading ?? String(args.section_line ?? ""),
-        docVersion,
-        path: p.absPath,
-        // 裁定 32 §3.1 第 1 项：查无时文档往往结构完好，档位照实填（这是冷启动误判的案发场景）
-        structureLevel: p.structureLevel,
-        structureLevelReason: p.structureLevelReason,
-      }),
-      opened.notice,
-      versionNotice,
-    );
+    return unresolvedFailure("smart_read_section", located.miss, rt.metricsSink, {
+      requested: args.heading ?? String(args.section_line ?? ""),
+      docVersion,
+      path: p.absPath,
+      // 裁定 32 §3.1 第 1 项：查无时文档往往结构完好，档位照实填（这是冷启动误判的案发场景）
+      structureLevel: p.structureLevel,
+      structureLevelReason: p.structureLevelReason,
+    });
   }
   const { node, notices: locateNotices } = located;
 
@@ -681,17 +669,13 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
         `start_from_line=${sfl} and content_offset were both provided: content_offset takes precedence; start_from_line was ignored`,
       );
     } else if (sfl < node.lineRange[0] || sfl > node.lineRange[1]) {
-      return finalizeEnvelope(
-        businessFailure(
-          "smart_read_section",
-          `start_from_line=${sfl} is outside "${echoTitle(node.title)}" (lines ${node.lineRange[0]}-${node.lineRange[1]}). It must fall within this section's direct content`,
-          [sectionHint(p.absPath, node.lineRange, 0, docVersion), outlineHint(p.absPath)],
-          rt.metricsSink,
-          // 裁定 32 §3.1 第 4 项：文档已解析在手，档位照实填
-          { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
-        ),
-        opened.notice,
-        versionNotice,
+      return businessFailure(
+        "smart_read_section",
+        `start_from_line=${sfl} is outside "${echoTitle(node.title)}" (lines ${node.lineRange[0]}-${node.lineRange[1]}). It must fall within this section's direct content`,
+        [sectionHint(p.absPath, node.lineRange, 0, docVersion), outlineHint(p.absPath)],
+        rt.metricsSink,
+        // 裁定 32 §3.1 第 4 项：文档已解析在手，档位照实填
+        { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
       );
     } else if (sfl > node.meta.directEndLine) {
       // 落进某个子节：递那一节的定位凭据（找包含该行的最深子节）
@@ -740,7 +724,7 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
     versionNotice,
     cacheHit,
     parseMs,
-    anchorNotice: opened.notice,
+    anchorNotice: ctx.anchorNotice,
     tokenizer: rt.tagTokenizer,
     wordDocFreq: p.search.wordDocFreq,
     docCount: p.search.docs.length,
@@ -772,23 +756,18 @@ export async function handleSection(args: SectionArgs, rt: Runtime, anchor: Path
   }
   if (responseBytes() > CONFIG.outlineWindowMaxBytes) {
     // 固定包装自身已耗尽其余额度时不能静默越闸，也不能丢正文后给不前进的游标；退回可诊断的业务失败。
-    return finalizeEnvelope(
-      businessFailure(
-        "smart_read_section",
-        `Fixed response overhead exhausted the ${CONFIG.outlineWindowMaxBytes}-byte response budget; no partial content was returned. Use smart_read_outline to navigate smaller units`,
-        [outlineHint(p.absPath)],
-        rt.metricsSink,
-        { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
-      ),
-      opened.notice,
-      versionNotice,
+    return businessFailure(
+      "smart_read_section",
+      `Fixed response overhead exhausted the ${CONFIG.outlineWindowMaxBytes}-byte response budget; no partial content was returned. Use smart_read_outline to navigate smaller units`,
+      [outlineHint(p.absPath)],
+      rt.metricsSink,
+      { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
     );
   }
   recordEnvelopeMetric(candidate.input, candidate.envelope, rt.metricsSink);
   return candidate.envelope;
 }
 
-// eslint-disable-next-line complexity -- 句柄本身是校验+装载+分派的长编排，查询语法校验只多加一个早退分支
 export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAnchor = cwdAnchor): Promise<Envelope> {
   // DESIGN 20261118：先解析查询语法（纯字符串、无需文档）。MCP 侧 server 的 zod refine 已把非法语法
   // 转成 -32602；这里再判一次是给 CLI 直接调用 handleSearch 的兜底——非法语法回 in-band 失败，不崩。
@@ -796,15 +775,22 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
   if (!parsedSyntax.ok) {
     return businessFailure("smart_read_search", parsedSyntax.error, [], rt.metricsSink);
   }
-  const regexMode = parsedSyntax.spec.mode === "regex";
+  return withLoadedDoc({ args, rt, anchor, tool: "smart_read_search" }, (ctx) =>
+    runSearchInDoc(args, rt, ctx, parsedSyntax.spec),
+  );
+}
+
+function runSearchInDoc(
+  args: SearchArgs,
+  rt: Runtime,
+  ctx: LoadedDocContext,
+  spec: Extract<ReturnType<typeof parseQuerySyntax>, { ok: true }>["spec"],
+): Envelope {
+  const regexMode = spec.mode === "regex";
   // 语法 term 模式（含 -/+/field: 等 sigil）：走 runTermSearch，本身就不跑 fuzzy 兜底。
-  const syntaxTermMode = parsedSyntax.spec.mode === "terms" && parsedSyntax.spec.usedSyntax;
+  const syntaxTermMode = spec.mode === "terms" && spec.usedSyntax;
   const rank = args.rank ?? "bm25";
-  const opened = await openTarget(args, rt, anchor, "smart_read_search");
-  if (!opened.ok) return opened.envelope;
-  const loaded = await loadDocByPath(rt, opened.absPath, "smart_read_search");
-  if (!loaded.ok) return loaded.envelope;
-  const { docVersion, parsed: p, cacheHit, parseMs } = loaded;
+  const { docVersion, parsed: p, cacheHit, parseMs } = ctx;
 
   // terms 取本层实际命中的词集（主层=切词，兜底层=扩展词）：命中行长行窗口聚焦的定位词源。
   // 语法模式 / 正则模式由 runSearch 内部按解析结果分派（默认无语法时逐字节等同现状）。
@@ -830,25 +816,16 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
     const empty = formatted.totalHits === 0;
     const payload = {
       query: args.query,
-      // total_hits 是全文档真实命中数（裁定 1），不受双闸影响；闸只切交付，不切事实
       total_hits: formatted.totalHits,
       shown_hits: formatted.shownHits,
       truncated: formatted.truncated,
       results: formatted.text,
-      // context 裁减信号（2026-10-06 台账 P2-9，产品主人拍板双通道之一：机器可读字段；
-      // 另一通道是下方 notices 的人话）。字段恒定回带（口径一致、不玩"有时缺席"）。
-      // requested=钳制后的请求值（每条前后各 N 行），lines=实际印出的上下文行数，trimmed=有行因预算被裁
       context_delivered: formatted.context,
     };
     const hints: string[] = [];
     if (empty) {
       hints.push(outlineHint(p.absPath));
     } else {
-      // hint 恒指首个命中：文头零散行命中同样可下钻（2026-09-27 裁定①——section 直接返回该区域原文）。
-      // 巨节条件发射（2026-10-04 P4）：属主节超一跳预算时 hint 直接带 start_from_line 中点入场，
-      // 否则修复永不触发（小节照旧整节给）。判定用**直接内容**口径（2026-10-06 台账 P1-1）：
-      // depth=0 一跳只交付直接内容，子树口径会让「短引言+巨子树」节过发射——跟 hint 走 sfl
-      // 反而截头丢标题行，普通 section(line=N) 本可整节给全
       const owner = p.search.anchorable.get(hits[0].docId);
       hints.push(
         owner !== undefined && directContentExceedsOneCallBudget(p, owner)
@@ -858,7 +835,6 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
       if (formatted.truncated) hints.push(searchHint(p.absPath));
     }
     const notices: string[] = [];
-    // 非 UTF-8 解码公告（DESIGN 20261116 §七）：UTF-8 无此条
     if (p.encodingNotice) notices.push(p.encodingNotice);
     const delivered = hits.slice(0, formatted.shownHits);
     if (delivered.some((hit) => hit.method === "partial" || hit.method === "fuzzy")) {
@@ -878,8 +854,8 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
     }
     if (
       delivered.some((hit) => {
-        const anchor = p.search.anchorable.get(hit.docId);
-        return anchor !== undefined && Array.from(anchor.title).length > CONFIG.outlineLineMaxChars;
+        const anchorNode = p.search.anchorable.get(hit.docId);
+        return anchorNode !== undefined && Array.from(anchorNode.title).length > CONFIG.outlineLineMaxChars;
       })
     ) {
       notices.push(
@@ -887,12 +863,6 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
       );
     }
     if (empty) {
-      // 措辞不许说谎（裁定 24 同款）：零词查询根本没进检索层；2026-09-27 裁定②起 CJK 词
-      // 不进 fuzzy——查询里一个可扩展的词都没有时，不能声称"拼写变体兜底已试过"。
-      // 2026-11-16 case_sensitive=true 时 fuzzy 兜底层被整体关闭，同样不能声称试过拼写变体。
-      // 2026-11-18 正则模式零命中：不是词集/拼写问题，直接报"没有行匹配该 pattern"。
-      // 2026-11-18 深审 P2-1：语法 term 模式（-/+/field:）零命中也不能说"拼写变体已试过"——
-      // 该模式根本不跑 fuzzy。按 regexMode 同款分叉给如实措辞。
       const qTokens = tokenize(args.query);
       notices.push(
         regexMode
@@ -908,10 +878,6 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
                   : "No hits: try broader or shorter keywords, or browse sections through the outline",
       );
     } else if (formatted.truncated) {
-      // 2026-10-09 盲测战利品（台账「search 的 refine 建议 notice 触发条件不透明」）：原英文
-      // "Refine query…" 在 26 命中/limit=5 时照样印，把「显示条数被截断」说成「该收紧查询」，
-      // 提示与事实打架。改为先报命中总数事实，再按闸型给对症指引（2026-10-10 对抗审查黄项：
-      // 字节闸场景「调高 limit」无效——shown < maxHits 即字节闸先停，条数闸场景 shown==maxHits）。
       notices.push(
         formatted.shownHits >= maxHits
           ? args.limit !== undefined && args.limit < CONFIG.searchMaxHits
@@ -920,7 +886,6 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
           : `Found ${formatted.totalHits} hits; the 40 KB whole-response budget fit only the first ${formatted.shownHits}. Narrow the query, or read the owning sections with smart_read_section`,
       );
     }
-    // P2-9 双通道之二：人话说明裁减为什么发生（整次响应 40 KB 主闸），并指路 section 精读
     if (formatted.context.trimmed) {
       notices.push(
         `Context lines requested with context=${formatted.context.requested} were trimmed by the 40 KB whole-response budget (${formatted.context.lines} context lines delivered; hit lines and anchors are preserved). Use smart_read_section for the complete surrounding context`,
@@ -939,17 +904,11 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
       path: p.absPath,
       sizeBytes: p.sizeBytes,
       parseMs,
-      // 遥测维度（2026-10-06 §三-8）：命中条数与 limit/context 的**生效值**（钳制后）复用 presentation
-      // 字段印出；查询词原文永不记（裁定 13"永不记文档内容"——查询词常是正文里抄出的一句），只记码位数
       presentation: `hits=${formatted.shownHits}/${formatted.totalHits} limit=${maxHits} context=${context} qchars=${Array.from(args.query).length}`,
     };
     return { input, envelope: buildEnvelope(input) };
   };
 
-  // 与大纲同一迭代回校（裁定 22 的口径在 search 复用，裁定 2 紧凑配套②）：主闸量整次响应字节，
-  // 撞闸时把响应包装其余开销从闸里预扣、按新预算重排。2026-09-26 审查返修：截断态翻转会多长
-  // hint/notice（约 110 B），"第二次只会更少不会更多"被证伪——改为每轮按当前响应包装实算 reserve
-  // 迭代收敛（形状最多变一次，三轮内收敛）；遥测只对最终交付的响应包装记一次。
   let budget = CONFIG.searchResponseMaxBytes;
   let formatted = format(budget);
   let built = build(formatted);
@@ -961,10 +920,7 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
     formatted = format(budget);
     built = build(formatted);
   }
-  // 终局兜底（与 handleOutline 同款，2026-10-05 本地工程台账『§三』）：两轮后仍越闸就退化为只给统计不给
-  // 命中文本——「首条无条件交付」（hitFormat）在预算 ≤0 时会合法越闸，出口必须有后置断言
   if (Buffer.byteLength(JSON.stringify(built.envelope), "utf8") > CONFIG.searchResponseMaxBytes) {
-    // 命中文本整体从略 ⇒ 上下文实际交付 0 行，context 字段不能照抄撒谎（P2-9）
     built = build({
       ...formatted,
       text: "",
@@ -977,5 +933,5 @@ export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAn
     ];
   }
   recordEnvelopeMetric(built.input, built.envelope, rt.metricsSink);
-  return finalizeEnvelope(built.envelope, opened.notice);
+  return built.envelope;
 }

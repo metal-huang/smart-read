@@ -264,8 +264,8 @@ async function resolveInputPath(
   return { absPath: resolved.absPath, notice: resolved.notice };
 }
 
-/** 三 handler 共用的开场：缓存清扫 → 锚定（裁定 29）；锚定失败直接给可回的失败响应包装 */
-export async function openTarget(
+/** 三 handler 共用的开场（模块私有，经 withLoadedDoc 统一调度）：缓存清扫 → 锚定（裁定 29） */
+async function openTarget(
   args: { path: string },
   rt: Runtime,
   anchor: PathAnchor,
@@ -283,12 +283,48 @@ function finalizeEnvelope(envelope: Envelope, anchorNotice: string | undefined, 
 }
 export { finalizeEnvelope };
 
+export interface LoadedDocContext {
+  docVersion: string;
+  parsed: ParsedDoc;
+  cacheHit: boolean;
+  parseMs: number;
+  anchorNotice?: string;
+}
+
+export interface LoadDocRequest {
+  args: { path: string };
+  rt: Runtime;
+  anchor: PathAnchor;
+  tool: ToolName;
+}
+
 /**
- * 装载文档（PRD §4.2 + 裁定 2）：`stat` 定版本 → 进程级解析缓存。
+ * 三工具共用的文档加载与单一出口管道：隐藏 openTarget / loadDocByPath，强制文档加载后的
+ * 所有成功与失败出口一律经过 finalizeEnvelope 附加 anchorNotice，杜绝早退分支漏传 notice。
+ */
+export async function withLoadedDoc(req: LoadDocRequest, run: (ctx: LoadedDocContext) => Envelope): Promise<Envelope> {
+  const opened = await openTarget(req.args, req.rt, req.anchor, req.tool);
+  if (!opened.ok) return opened.envelope;
+  const loaded = await loadDocByPath(req.rt, opened.absPath, req.tool);
+  if (!loaded.ok) return loaded.envelope;
+  return finalizeEnvelope(
+    run({
+      docVersion: loaded.docVersion,
+      parsed: loaded.parsed,
+      cacheHit: loaded.cacheHit,
+      parseMs: loaded.parseMs,
+      anchorNotice: opened.notice,
+    }),
+    opened.notice,
+  );
+}
+
+/**
+ * 装载文档（模块私有，经 withLoadedDoc 调度；PRD §4.2 + 裁定 2）：`stat` 定版本 → 进程级解析缓存。
  * 细粒度 mtime 的文档命中缓存时**连文件都不读**；恰整秒 mtime（精度不可信）的文档按分层戳
  * 每次读全文算内容哈希（裁定 30）。文件被改则键变，旧版本条目由缓存写入时清退（记一次 rebuild）。
  */
-export async function loadDocByPath(
+async function loadDocByPath(
   rt: Runtime,
   rawPath: string,
   tool: "smart_read_outline" | "smart_read_section" | "smart_read_search",
@@ -464,7 +500,7 @@ export function pushFrontmatterHint(
   hints: string[],
   path: string,
   fm: ReturnType<typeof frontmatterField>,
-  docVersion: string | undefined,
+  docVersion: string,
 ): void {
   if (fm === undefined || fm.raw_omitted_chars <= 0) return;
   hints.push(fm.raw !== undefined ? frontmatterTruncatedHint(path, docVersion) : frontmatterRawHint(path));
