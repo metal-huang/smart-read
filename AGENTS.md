@@ -251,5 +251,24 @@ SmartRead MCP 是面向 Agent 的结构感知渐进式文档阅读 MCP Server。
 4. **隔离验证用 worktree**。要试危险改动（历史重写、依赖大升级）时用 `git worktree add` 开临时目录，验证完 `git worktree remove`。不在主工作树上切分支试验。**新 worktree 里门禁整套不生效。** `core.hooksPath` 指向的 `.husky/_` 是 husky 生成物，被 gitignore 且不进版本库，那里没钩子可跑。要验门禁本身必须在主工作树，或先在 worktree 里跑 `npm install`（`prepare` 会重建钩子）。
 5. **共享文件按类别认域**。`AGENTS.md`、`package.json` 与锁文件、`src/config.ts`、同名 DESIGN 文档都是高频冲突面。改前先确认无人在途，改后立即同步引用处（见 §3「改代码的会话负责同步文档」）。
 6. **改判须回改原小节并写状态**。任何改判要回改对应裁定行或 § 小节。未经裁定的建议不得写成「裁定」。一次改判常牵动多处，落地前全文搜关键词，确认没有留旧口径。
-7. **数字必须现测**。写进文档或结论的数字，要标测量时间与工作区状态。没跑过不得称「实测」。旧数字只作背景，并声明可能失效。
+7. **数字必须现测**。写进文档或结论的数字，要标测量时间与工作区状态；仓库规模与豁免计数直接跑 `npm run stats`（`gate/report-stats.mjs`），不再人工手数。旧数字只作背景，并声明可能失效。
 8. **对齐阶段单独守**。讨论设计时一次只议一条。先摆真实输入输出，再要判断。落档范围严格等于被点名的内容。未获明确放行不改源码，「看起来同意」不算放行。
+
+## 5. 规则 ↔ 机械执行器对照表（`/correct` 活表）
+
+> 每条已发生 ≥2 次的错误优先升至架构 / 类型 / 门禁 / 测试，靠机器挡死；新增同类规则或修复重复犯错时同步维护本表。
+
+| 规则 | 层级 | 机械执行器 |
+| :--- | :--- | :--- |
+| 零网络 / 零子进程 / 禁正则解析 Markdown | L2 Lint | `gate/eslint-rules/{no-network,no-exec,no-regex-markdown}.mjs`（`src/` 全目录零 `no-regex-markdown` 豁免由 `tests/integration/text-adversarial.test.ts` 钉死） |
+| 禁裸构造 Runtime / Server 污染本机配置 | L2 Lint | `gate/eslint-rules/no-bare-runtime.mjs` |
+| 零外部运行时依赖（单文件 bundle） | L2 Gate | `gate/deps-allowlist.mjs` |
+| `src/` 分层方向与新子目录登记（单一真源） | L1 + L2 Gate | `.dependency-cruiser.cjs`（`npm run check:deps`，含 `no-unclassified-src-dir`；`tests/unit/depGuard.test.ts` 负向钉死） |
+| 禁引用未公开草稿目录 & 主仓本地相对断链 | L2 Gate | `gate/doc-links.mjs`（挂 CORE 与文档快速通道；`tests/unit/gateChecks.test.ts` 覆盖） |
+| 三工具契约 ↔ CLI 旗标 ↔ README 参数表同步 | L3 Test | `tests/integration/cli-mcp-parity.test.ts`（走 `tools/list` 校验 CLI 与中英文 README） |
+| 响应单出口附加公共 notice & hint 必带 `doc_version` | L1 架构 + L2 类型 | `withLoadedDoc` 隐藏底层加载出口（`src/orchestrate/docLoad.ts`）；`EnvelopeInput` 判别联合与必填 `docVersion`（`src/envelope.ts`、`tests/unit/envelope.test.ts`） |
+| 文本底层原语统一（无正则剥 `#`、码位零分配、CRLF/代理对/`İ` 防御） | L1 + L3 Test | `src/util/text/{codePoints,stripHeadingHashes}.ts`、`tests/integration/text-adversarial.test.ts` |
+| 棘轮基线只收不松 & 测试语料哈希不可偷改 | L2 Gate | `gate/baseline-integrity.mjs`、`gate/fixture-hashes.mjs` |
+| 文档与报告规模计数不靠人工手数 | L2 Script | `npm run stats`（`gate/report-stats.mjs`，带 HEAD 与脏区状态） |
+| 本地门禁与远端 CI 执行同一命令链 | L2 CI | `.github/workflows/ci.yml`（跑 `build` + `bench:gen` + `check` + `knip`；`tests/unit/correctGates.test.ts` 校验） |
+| 并行工作区定向 `git add`、设计对齐先摆输入输出再拍板 | L4 Docs | 属判断类规则，留本文 §4.1 人工与协作约定 |
