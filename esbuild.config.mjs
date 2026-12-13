@@ -1,8 +1,8 @@
 /**
  * 发布物 bundle（2026-10-12，esbuild 直用——用户拍板：esbuild / 不 minify / sourcemap 随发）。
  * 2026-11-14 起是**两个** bundle（配套 CLI 落地，DESIGN 20261114_配套CLI与MCP能力对齐 §5.4）：
- * - `dist/index.js` —— stdio 服务入口，`bin.smart-read-mcp`
- * - `dist/cli.js`   —— 命令行入口，`bin.smart-read`
+ * - `dist/index.js` —— 兼容的独立 stdio 服务入口（可直接 `node dist/index.js`）
+ * - `dist/cli.js`   —— 统一可执行入口 `bin.smart-read`（CLI 阅读 + `smart-read serve` 启 stdio 服务）
  * 两者共用 src 业务模块，但各自带独立 shebang，故不能合成单入口。
  * 依赖打进产物、dependencies 清空，用户安装不再展开 16MB 依赖树。
  * 类型检查照走 tsc（tsconfig.typecheck.json），本文件只管产物。
@@ -20,8 +20,8 @@ import { build } from "esbuild";
 rmSync("dist", { recursive: true, force: true });
 
 await build({
-  // 两个 bin 入口各自成 bundle（DESIGN 20261114_配套CLI与MCP能力对齐 §5.4）：
-  // dist/index.js 是 stdio 服务（smart-read-mcp），dist/cli.js 是命令行（smart-read）。
+  // 两个入口各自成 bundle：dist/cli.js 是统一的 `smart-read` 可执行命令（CLI + `smart-read serve`），
+  // dist/index.js 保留为直接 `node dist/index.js` 的兼容 stdio 入口。
   // 两者共用 src 业务模块，但各自带独立 shebang，故不能合成单入口。
   // 用 { in, out } 形态而不是字符串数组：outdir 会保留 src/cli/index.ts 的目录层级
   // 产出 dist/cli/index.js，而 package.json 的 bin 要的是 dist/cli.js。

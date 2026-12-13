@@ -1,8 +1,8 @@
-# SmartRead MCP
+# SmartRead
 
 [中文](README.zh-CN.md) · English
 
-A **structure-aware, progressive reading tool** for agents: hand it a document, get an outline; pick one row, get that one section. It runs the opposite of RAG — nothing is chunked and stored at write time; the document is cut **at read time** along its own structure. So there is no vector store, no network call, no on-disk cache (the parse cache lives in memory only). What ships is a single file: every dependency is bundled in, zero runtime dependencies, so installing it does not unfold a dependency tree on your machine.
+A **structure-aware, progressive document reading tool** (CLI + MCP server): hand it a document, get an outline; pick one row, get that one section. It runs the opposite of RAG — nothing is chunked and stored at write time; the document is cut **at read time** along its own structure. So there is no vector store, no network call, no on-disk cache (the parse cache lives in memory only). What ships is bundled with zero runtime dependencies, so installing it does not unfold a dependency tree on your machine.
 
 Each response delivers only what is needed right now — an outline window, one section, one hit list. Content budgets gate on **both UTF-8 bytes and Unicode codepoints (whichever is hit first)**, while whole-response budgets stay byte-only (40 KB); sizes and truncation use real cursors, never estimated tokens.
 
@@ -20,18 +20,13 @@ smart_read_outline ──outline (one row per section)──▶ you pick a row
 
 ## 1. Wire it up (three minutes)
 
-**Node ≥ 20.** Three ways in; pick one.
+**Node ≥ 20.** One command — `smart-read` — handles both CLI reading and the MCP stdio server (`smart-read serve`).
 
-**Claude Code (one command)**
+**Claude Code (one command via `npx`)**
 
 ```bash
-npm install && npm run build
-claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
+claude mcp add smartread --scope user -- npx -y smart-read serve
 ```
-
-Replace `<repo>` with the absolute path of your clone (Windows example: `C:/path/to/smart-read-mcp`, macOS/Linux example: `/path/to/smart-read-mcp`).
-
-`/mcp` in a session should show `smartread` connected with three tools; if not, restart the client once.
 
 **Generic MCP config (`.mcp.json` / Claude Desktop and equivalents)**
 
@@ -39,14 +34,24 @@ Replace `<repo>` with the absolute path of your clone (Windows example: `C:/path
 {
   "mcpServers": {
     "smartread": {
-      "command": "node",
-      "args": ["<repo>/dist/index.js"]
+      "command": "npx",
+      "args": ["-y", "smart-read", "serve"]
     }
   }
 }
 ```
 
-**Trying it inside this repo only**: `npm run dev` starts a stdio process, or call the handler directly with `npx tsx` (see the usage in `bench/measure-perf.ts`). After editing `src/` you **must run `npm run build`** — the command runs `dist/index.js`, and the pre-commit hook will not build for you.
+**Or install globally for both CLI and MCP:**
+
+```bash
+npm install -g smart-read
+smart-read docs/guide.md        # CLI outline
+smart-read serve                # MCP server over stdio
+```
+
+**From a local clone**: `npm install && npm run build`, then point your MCP client to `node "<repo>/dist/cli.js" serve` (or `node "<repo>/dist/index.js"`). Replace `<repo>` with the absolute path of your clone (Windows example: `C:/path/to/smart-read`, macOS/Linux example: `/path/to/smart-read`). `/mcp` in a session should show `smartread` connected with three tools; if not, restart the client once.
+
+**Trying it inside this repo only**: `npm run dev` starts a stdio process, or call the handler directly with `npx tsx` (see the usage in `bench/measure-perf.ts`). After editing `src/` you **must run `npm run build`** — the command runs `dist/cli.js` / `dist/index.js`, and the pre-commit hook will not build for you.
 
 **The default reading order is outline first**: to browse or read a Markdown document, fetch the outline, then drill down as needed; when you already know exactly what to look for, you can go straight to search. **The exception is a task that genuinely needs the verbatim full text** — full translation, line-by-line proofreading, byte-level auditing. In that case use the client's own file reader rather than stitching a substitute out of windowed calls. Server instructions and tool descriptions express a default preference; they do not override explicit user instructions.
 
@@ -57,7 +62,7 @@ Replace `<repo>` with the absolute path of your clone (Windows example: `C:/path
 
 ### 1.1 The same three actions from a terminal (`smart-read`)
 
-`npm install && npm run build` also produces a second binary, **`smart-read`**. It is a companion to `smart-read-mcp`, not a replacement: the MCP server still speaks stdio for agents, while the CLI is for humans, scripts and pipelines. Both drive the same parsing and rendering code, so the same file and the same section give the same bytes.
+The same **`smart-read`** binary serves both humans/scripts (CLI) and agents (`smart-read serve` over stdio). Both drive the same parsing and rendering code, so the same file and the same section give the same bytes.
 
 ```bash
 smart-read file.md                     # document map (outline), no body text

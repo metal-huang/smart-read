@@ -4,7 +4,7 @@
 
 ## 1. 项目一句话
 
-SmartRead MCP 是面向 Agent 的结构感知渐进式文档阅读 MCP Server。它是反向 RAG：读取时按文档结构现切，写入时零动作、零持久化。产品定义与验收标准见 [PRD](docs/prd/20260914_PRD_结构感知渐进式文档阅读.md)。
+SmartRead（`smart-read`）是面向人、脚本与 Agent 的结构感知渐进式文档阅读工具（统一命令 `smart-read` 同时承接 CLI 与 `smart-read serve` MCP stdio 服务）。它是反向 RAG：读取时按文档结构现切，写入时零动作、零持久化。产品定义与验收标准见 [PRD](docs/prd/20260914_PRD_结构感知渐进式文档阅读.md)。
 
 ## 2. 技术硬约束（违反即设计违规）
 

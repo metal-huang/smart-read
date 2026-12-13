@@ -1,22 +1,31 @@
 {
-  "name": "smart-read-mcp",
-  "version": "0.1.0",
-  "description": "Structure-aware progressive document reading MCP server",
+  "name": "smart-read",
+  "version": "1.0.0",
+  "description": "Structure-aware progressive document reading tool (CLI & MCP server)",
   "license": "MIT",
+  "author": "METAL-H",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/metal-huang/smart-read.git"
+  },
+  "homepage": "https://github.com/metal-huang/smart-read#readme",
+  "bugs": {
+    "url": "https://github.com/metal-huang/smart-read/issues"
+  },
   "keywords": [
-    "mcp",
-    "model-context-protocol",
     "markdown",
     "document-reading",
     "llm-agent",
-    "token-budget"
+    "token-budget",
+    "cli",
+    "mcp",
+    "model-context-protocol"
   ],
   "type": "module",
   "engines": {
     "node": ">=20"
   },
   "bin": {
-    "smart-read-mcp": "dist/index.js",
     "smart-read": "dist/cli.js"
   },
   "files": [

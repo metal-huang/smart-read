@@ -42,6 +42,7 @@ export const USAGE = [
   "                  [--depth N] [--content-offset N] [--start-from-line N]",
   "                  [--context N] [--limit N] [--case-sensitive] [--rank bm25|structure]",
   "                  [--outline-from-line N --doc-version STAMP] [--frontmatter-raw] [--include-hints]",
+  "       smart-read serve    # start MCP server over stdio",
 ].join("\n");
 
 /** 三个动作，与 MCP 三工具一一对应 */

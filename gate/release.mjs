@@ -74,15 +74,15 @@ if (!Array.isArray(packed.files)) die("npm pack --json 未返回 files 清单—
 console.error("== 2/3 npm install -g");
 run("install", `npm install -g "${tgz}"`);
 rmSync(tgz, { force: true });
-const lsOut = run("ls", "npm ls -g --json smart-read-mcp");
-const installed = JSON.parse(lsOut)?.dependencies?.["smart-read-mcp"]?.version;
+const lsOut = run("ls", `npm ls -g --json ${PKG.name}`);
+const installed = JSON.parse(lsOut)?.dependencies?.[PKG.name]?.version;
 if (installed !== PKG.version) die(`全局版本 ${installed} 与 package.json ${PKG.version} 不一致`);
-console.error(`  smart-read-mcp@${installed} 已装入全局（tarball 已清）`);
+console.error(`  ${PKG.name}@${installed} 已装入全局（tarball 已清）`);
 
 // ---- 3/3 协议冒烟 ----
-console.error("== 3/3 协议冒烟（stdio）");
+console.error("== 3/3 协议冒烟（stdio via smart-read serve）");
 const prefix = run("prefix", "npm prefix -g").trim();
-const entry = path.join(prefix, "node_modules", "smart-read-mcp", "dist", "index.js");
+const entry = path.join(prefix, "node_modules", PKG.name, "dist", "cli.js");
 const frames = [
   {
     jsonrpc: "2.0",
@@ -98,7 +98,7 @@ const frames = [
   { jsonrpc: "2.0", id: 2, method: "tools/list" },
   { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "smart_read_outline", arguments: { path: FIXTURE } } },
 ];
-const smoke = spawnSync(process.execPath, [entry], {
+const smoke = spawnSync(process.execPath, [entry, "serve"], {
   input: frames.map((f) => JSON.stringify(f)).join("\n") + "\n",
   encoding: "utf8",
   timeout: 30_000,

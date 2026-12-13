@@ -1,8 +1,8 @@
-# SmartRead MCP
+# SmartRead
 
 [English](README.md) · 中文
 
-给 Agent 用的**结构感知渐进式阅读工具**：先给目录，再按你点的那一节给正文，或用 search 先定位再下钻。方向与 RAG 相反——不在写入时切好块存进库，而是**读取时按文档结构现切**，所以没有任何向量库、没有网络调用、没有落盘缓存（解析缓存只在内存里）。分发出去的也只有一个文件：依赖全部打进产物、零运行时依赖，装它不会在你机器上展开一棵依赖树。
+**结构感知渐进式文档阅读工具**（统一命令 `smart-read`，同时提供终端 CLI 与 MCP stdio 服务）：先给目录，再按你点的那一节给正文，或用 search 先定位再下钻。方向与 RAG 相反——不在写入时切好块存进库，而是**读取时按文档结构现切**，所以没有任何向量库、没有网络调用、没有落盘缓存（解析缓存只在内存里）。分发产物依赖全部打进 bundle、零运行时依赖，装它不会在你机器上展开一棵依赖树。
 
 每次响应只交付当前需要的目录窗口、章节片段或命中清单；**内容预算按 UTF-8 字节与 Unicode 码元双闸（先撞先停）**，整响应预算仍是单字节 40 KB，规模与截断都用真实游标表达，不靠 token 估算。
 
@@ -20,18 +20,13 @@ smart_read_outline ──目录（一行一节）──▶ 你挑一行
 
 ## 一、接上它（三分钟）
 
-**Node ≥ 20。** 三种接法，选一种。
+**Node ≥ 20。** 统一命令 **`smart-read`** 同时承接命令行阅读与 MCP stdio 服务（`smart-read serve`）。
 
-**Claude Code（一条命令）**
+**Claude Code（一条命令，经 `npx` 零安装接入）**
 
 ```bash
-npm install && npm run build
-claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
+claude mcp add smartread --scope user -- npx -y smart-read serve
 ```
-
-`<repo>` 换成你克隆下来的仓库绝对路径（Windows 例：`C:/path/to/smart-read-markdown-mcp`，macOS/Linux 例：`/path/to/smart-read-markdown-mcp`）。
-
-会话里 `/mcp` 应看到 `smartread` connected 与三个工具；没看到就重启一次客户端。
 
 **通用 MCP 配置（`.mcp.json` / Claude Desktop 等同形）**
 
@@ -39,14 +34,24 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 {
   "mcpServers": {
     "smartread": {
-      "command": "node",
-      "args": ["<repo>/dist/index.js"]
+      "command": "npx",
+      "args": ["-y", "smart-read", "serve"]
     }
   }
 }
 ```
 
-**只在本仓里试**：`npm run dev` 起 stdio 进程，或直接用 `npx tsx` 调 handler（见 `bench/measure-perf.ts` 的用法）。改过 `src/` 之后**必须 `npm run build`**——它跑的是 `dist/index.js`，提交前钩子不会替你构建。
+**或全局安装，CLI 与 MCP 一起用：**
+
+```bash
+npm install -g smart-read
+smart-read docs/guide.md        # 终端看文档目录
+smart-read serve                # 启动 stdio MCP 服务
+```
+
+**从源码克隆本地运行**：`npm install && npm run build`，在客户端指向 `node "<repo>/dist/cli.js" serve`（也兼容直接 `node "<repo>/dist/index.js"`）。`<repo>` 换成仓库绝对路径（Windows 例：`C:/path/to/smart-read`，macOS/Linux 例：`/path/to/smart-read`）。会话里 `/mcp` 应看到 `smartread` connected 与三个工具；没看到就重启一次客户端。
+
+**只在本仓里试**：`npm run dev` 起 stdio 进程，或直接用 `npx tsx` 调 handler（见 `bench/measure-perf.ts` 的用法）。改过 `src/` 之后**必须 `npm run build`**——它跑的是 `dist/cli.js` / `dist/index.js`，提交前钩子不会替你构建。
 
 **通用阅读顺序是 outline 优先**：需要浏览或读一份 Markdown 时先取目录，再按需下钻；已有明确查找目标时也可以直接 search。**例外是任务本身必须逐字拿到全文**，例如全文翻译、逐行校对、逐字内容审计；此时应直接用客户端的文件读取能力，不要把多次窗口调用拼成替代方案。Server instructions 与工具描述表达的是默认偏好，不是覆盖用户明确指令的硬约束。
 
@@ -57,7 +62,7 @@ claude mcp add smartread --scope user -- node "<repo>/dist/index.js"
 
 ### 1.1 同样的三个动作，从终端用（`smart-read`）
 
-`npm install && npm run build` 还会产出第二个可执行文件 **`smart-read`**。它是 `smart-read-mcp` 的配套件，不是替代品：MCP server 照旧用 stdio 服务 Agent，CLI 服务人、脚本与管道。两者走同一套解析与渲染代码，所以同一份文件的同一节，两边字节相同。
+同一个 **`smart-read`** 命令既给终端人/脚本/管道用，也通过 `smart-read serve` 给 Agent 提供 stdio MCP 服务。两边走同一套解析与渲染代码，所以同一份文件的同一节，两边字节相同。
 
 ```bash
 smart-read file.md                     # 文档地图（目录），不含正文

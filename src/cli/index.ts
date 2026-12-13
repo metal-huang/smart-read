@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /**
- * `smart-read` 可执行入口（DESIGN 20261114_配套CLI与MCP能力对齐 §3/§5.4）。
- * 与 `smart-read-mcp`（`src/index.ts`，stdio 服务入口）并存，互不影响：
- * 本文件只做进程级接线——解析 argv、调 `runCli`、写 stdout/stderr、置退出码。
+ * `smart-read` 统一可执行入口（CLI 阅读 + `smart-read serve` MCP stdio 服务）。
+ * 本文件只做进程级接线：遇到 `serve` 子命令即拉起 stdio MCP 服务；其余交 `parseArgs` / `runCli`。
  *
  * stdout 只放内容，诊断一律走 stderr（§4.1）。不交互、不等待输入、不写临时文件（§4.4）。
  *
@@ -15,6 +14,7 @@
  */
 import { parseArgs, USAGE } from "./args.js";
 import { EXIT_USAGE, runCli } from "./main.js";
+import { startStdioServer } from "../stdio.js";
 
 /** 下游提前关管道时的错误码：管道场景的正常终止 */
 function isBrokenPipe(error: unknown): boolean {
@@ -34,7 +34,16 @@ function writeChunk(stream: NodeJS.WriteStream, chunk: string): boolean {
 }
 
 async function main(): Promise<number> {
-  const parsed = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  if (argv[0] === "serve") {
+    if (argv.length > 1) {
+      writeChunk(process.stderr, `smart-read: "serve" takes no extra arguments\n${USAGE}\n`);
+      return EXIT_USAGE;
+    }
+    await startStdioServer();
+    return 0;
+  }
+  const parsed = parseArgs(argv);
   if (!parsed.ok) {
     // 用法错误：一行原因 + 用法块，全进 stderr；退出码 2（DESIGN §4「退出码」）
     writeChunk(process.stderr, `smart-read: ${parsed.message}\n${USAGE}\n`);

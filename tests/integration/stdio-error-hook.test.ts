@@ -8,7 +8,7 @@
  * ② 治本：hint 里印的路径一律正斜杠（envelope.ts qPath），照抄回新请求是合法 JSON。
  */
 import { describe, expect, it } from "vitest";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +19,7 @@ import { Runtime } from "../../src/runtime.js";
 import type { Envelope } from "../../src/types.js";
 import { forwardSlash } from "../helpers/paths.js";
 
+const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const ENTRY = fileURLToPath(new URL("../../src/index.ts", import.meta.url));
 const STRUCTURED = fileURLToPath(new URL("../fixtures/structured-3-levels.md", import.meta.url));
 /** 缺陷 2（2026-10-06）：子进程与 in-process 服务都要与开发者本人的 ~/.smartread 隔离 */
@@ -101,7 +102,7 @@ describe("反斜杠静默无响应（本地工程台账 2026-10-05 条）", () =
       // 该请求物理上回不了响应（行已消费、id 未知）——但必须有 stderr 证据，不得静默
       expect(s.responseFor(2)).toBeUndefined();
       expect(s.exited()).toBe(false);
-      expect(s.stderr()).toContain("[smart-read-mcp]");
+      expect(s.stderr()).toContain("[smart-read]");
 
       // 进程没死：后续合法请求照常响应
       s.send({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} });
@@ -132,6 +133,51 @@ describe("反斜杠静默无响应（本地工程台账 2026-10-05 条）", () =
       rmSync(join(dirname(STRUCTURED), "..", ".tmp", "stdio-hook"), { recursive: true, force: true });
     }
   });
+
+  it("统一入口 `smart-read serve` 正常启动 stdio MCP 服务，并拒绝多余参数", () => {
+    const cliDist = join(ROOT, "dist", "cli.js");
+    const env = { ...process.env, HOME: FAKE_HOME, USERPROFILE: FAKE_HOME };
+    const bad = spawnSync(process.execPath, [cliDist, "serve", "--bogus"], { encoding: "utf8", timeout: 15_000, env });
+    expect(bad.status).toBe(2);
+    expect(bad.stderr).toContain('"serve" takes no extra arguments');
+
+    const frames = [
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "serve-test", version: "0" } },
+      },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", id: 2, method: "tools/list" },
+    ];
+    const ok = spawnSync(process.execPath, [cliDist, "serve"], {
+      input: frames.map((f) => JSON.stringify(f)).join("\n") + "\n",
+      encoding: "utf8",
+      timeout: 30_000,
+      env,
+    });
+    expect(ok.status, ok.stderr).toBe(0);
+    const responses = ok.stdout
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map(
+        (l) =>
+          JSON.parse(l) as {
+            id?: number;
+            result?: { serverInfo?: { name?: string }; tools?: Array<{ name: string }> };
+          },
+      );
+    const init = responses.find((r) => r.id === 1);
+    const list = responses.find((r) => r.id === 2);
+    expect(init?.result?.serverInfo?.name).toBe("smart-read");
+    expect(list?.result?.tools?.map((t) => t.name).sort()).toEqual([
+      "smart_read_outline",
+      "smart_read_search",
+      "smart_read_section",
+    ]);
+  }, 60_000);
 });
 
 async function assertHintForwardSlash(docPath: string): Promise<void> {

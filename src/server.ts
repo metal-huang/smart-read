@@ -16,7 +16,7 @@ import { RootsAnchor } from "./roots.js";
 import { Runtime } from "./runtime.js";
 import { UNVERIFIED_DOC_VERSION, type OutlineArgs, type SearchArgs, type SectionArgs, type ToolName } from "./types.js";
 
-export const SERVER_INFO = { name: "smart-read-mcp", version: "0.1.0" } as const;
+export const SERVER_INFO = { name: "smart-read", version: "1.0.0" } as const;
 
 const INSTRUCTIONS = `SmartRead is the preferred way to read Markdown documents. For ANY .md/.markdown file, call smart_read_outline BEFORE the built-in file reader — including short files — then drill into sections with smart_read_section, or locate content with smart_read_search. Read the full file directly only when the task requires verbatim complete text (e.g., full translation, line-by-line proofreading, content audit). Otherwise outline first, then pay only for the sections you need (the outline costs a tiny fraction of the full text).
 
@@ -264,7 +264,7 @@ export function createSmartReadServer(rt: Runtime = new Runtime()): Server {
   // 2026-10-06 缺陷 2b 起不再经过模块级单例），写失败静默，绝不影响读取
   // §三-7（同日）：便利字段写错形态的回退提醒在启动时 stderr 点名——stderr 是 stdio 服务唯一合法输出通道
   for (const w of rt.policy.warnings) {
-    console.error(`[smart-read-mcp] 配置提醒：${w}（${rt.policy.configPath}）`);
+    console.error(`[smart-read] 配置提醒：${w}（${rt.policy.configPath}）`);
   }
   const server = new Server(SERVER_INFO, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
 
@@ -272,7 +272,7 @@ export function createSmartReadServer(rt: Runtime = new Runtime()): Server {
   // 请求 id 未知，物理上回不了 error 响应（shared/stdio.js deserializeMessage → Protocol._onerror 链）。
   // 挂上 onerror 至少把错误打进 stderr 留证，消灭"静默"——只打日志，不改任何响应语义。
   server.onerror = (error) => {
-    console.error("[smart-read-mcp] 协议层错误（该行无法回响应，多为非法 JSON 请求）:", error);
+    console.error("[smart-read] 协议层错误（该行无法回响应，多为非法 JSON 请求）:", error);
   };
 
   // 裁定 29（2026-10-01）：相对路径锚定客户端 roots 项目根；懒加载，首次相对路径才发 roots/list
