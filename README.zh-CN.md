@@ -77,6 +77,12 @@ smart-read file.md --search "关键词"     # 搜索，一条命中一行
 smart-read file.md "章节标题" > out.md   # 用 shell 重定向存文件
 ```
 
+**不想挂载 MCP，直接让编码 Agent 通过终端调 CLI？** 仓库自带配套 [Agent Skill（`skills/smart-read/SKILL.md`）](https://github.com/metal-huang/smart-read/blob/main/skills/smart-read/SKILL.md)，零常驻 MCP 工具描述开销，按需触发渐进式阅读：
+
+```bash
+npx skills add metal-huang/smart-read
+```
+
 | CLI | MCP 工具 |
 | :--- | :--- |
 | 无动作参数 | `smart_read_outline` |

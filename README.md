@@ -77,6 +77,12 @@ smart-read file.md --search "query"    # search, one hit per line
 smart-read file.md "Section Name" > out.md   # save to a file via shell redirection
 ```
 
+**Using the CLI from an AI coding agent without MCP?** Install the companion [Agent Skill (`skills/smart-read/SKILL.md`)](https://github.com/metal-huang/smart-read/blob/main/skills/smart-read/SKILL.md) so your agent knows when and how to invoke `smart-read` over shell with zero permanent MCP schema overhead:
+
+```bash
+npx skills add metal-huang/smart-read
+```
+
 | CLI | MCP tool |
 | :--- | :--- |
 | no action argument | `smart_read_outline` |
