@@ -37,6 +37,7 @@ import { resolveTagTokenizer } from "../search/wordTokenizer.js";
 import { resolveEncodingDetector } from "../pipeline/encodingDetector.js";
 import { UNVERIFIED_DOC_VERSION, type Envelope } from "../types.js";
 import type { CliOptions } from "./args.js";
+import { adaptDiagForCli } from "./diag.js";
 import { composeOutput, outlineWindowText, searchText, sectionText } from "./render.js";
 
 /** 退出码三档（DESIGN §4「退出码」） */
@@ -62,9 +63,9 @@ function codeForError(envelope: Envelope): number {
   return envelope.doc_version === undefined ? EXIT_USAGE : EXIT_NOT_FOUND;
 }
 
-/** 业务失败原因的 stderr 单行化：`error` 本身已是一句人话，不套 JSON、不加字段名 */
+/** 业务失败原因的 stderr 单行化：`error` 本身已是一句人话，不套 JSON、不加字段名，并改写为 CLI 语法 */
 function errorLine(envelope: Envelope): string {
-  return diag(envelope.error ?? "the request failed");
+  return diag(adaptDiagForCli(envelope.error ?? "the request failed"));
 }
 
 /**
@@ -97,11 +98,12 @@ const NOTICE_MARKERS: readonly string[] = [
   "takes precedence",
 ];
 
-const isActionableNotice = (notice: string): boolean => NOTICE_MARKERS.some((m) => notice.includes(m));
+const isActionableNotice = (notice: string): boolean =>
+  !notice.startsWith("Search line presentation:") && NOTICE_MARKERS.some((m) => notice.includes(m));
 
-/** 取本响应里"请求未被原样满足"类的 notice */
+/** 取本响应里"请求未被原样满足"类的 notice，并改写为 CLI 语法 */
 function actionableNotices(envelope: Envelope): string[] {
-  return (envelope.notices ?? []).filter(isActionableNotice).map((n) => diag(n));
+  return (envelope.notices ?? []).filter(isActionableNotice).map((n) => diag(adaptDiagForCli(n)));
 }
 
 /**

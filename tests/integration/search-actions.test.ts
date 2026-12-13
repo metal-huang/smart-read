@@ -302,6 +302,17 @@ describe("smart_read_search 端到端（AC-4）", () => {
     expect(hitRows(ctx.results)).toHaveLength(2);
   });
 
+  it("省略 limit 时默认只返回 20 条，并提示可调高 limit 至 100", async () => {
+    const { client } = await setup();
+    const envelope = await search(client, "洪水", { path: MANY_HITS_DOC });
+    const p = searchPayload(envelope);
+    expect(p.total_hits).toBe(120);
+    expect(p.shown_hits).toBe(20);
+    expect(p.truncated).toBe(true);
+    expect(envelope.notices?.[0]).toContain("limit=20 returned only the first 20");
+    expect(envelope.notices?.[0]).toContain("Raise limit (maximum 100)");
+  });
+
   it("超 100 条：limit 钳到固定上限，total_hits 如实报出，截断带提示", async () => {
     const { client } = await setup();
     const envelope = await search(client, "洪水", { path: MANY_HITS_DOC, limit: 200 });

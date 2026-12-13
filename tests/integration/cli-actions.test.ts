@@ -427,7 +427,7 @@ describe("审查返修：输出与管道边界", () => {
     expect(r.code).toBe(2);
     expect(r.stderr).toContain("--doc-version must not be empty");
     // 空串是"没给戳"，不是"戳错了"——不得落进 router 的戳比对分支
-    expect(r.stderr).not.toContain("doc_version does not match");
+    expect(r.stderr).not.toContain("--doc-version does not match");
   });
 
   it("#4 成功且无异常的路径 stderr 保持为空（不转发说明性 notice）", async () => {
@@ -489,7 +489,7 @@ describe("审查返修：输出与管道边界", () => {
     // 伪造一个错戳：MCP 契约是"戳不符 ⇒ 业务失败"，文档已读到（响应带真戳）故退出码为 1
     const bad = await runCliProcess([many, "--outline-from-line", cursor!, "--doc-version", "deadbeef1234"]);
     expect(bad.code).toBe(1);
-    expect(bad.stderr).toContain("doc_version does not match");
+    expect(bad.stderr).toContain("--doc-version does not match");
   });
 
   /**
@@ -509,7 +509,7 @@ describe("审查返修：输出与管道边界", () => {
     expect(r.stdout).toBe("");
     expect(r.stderr).toContain("--outline-from-line requires --doc-version");
     // 不得把缺戳误报成"戳与当前版本不符"——那是错戳的归因，不是缺戳的
-    expect(r.stderr).not.toContain("doc_version does not match");
+    expect(r.stderr).not.toContain("--doc-version does not match");
   });
 });
 
@@ -751,5 +751,34 @@ describe("只读元旗标（--help / --version）", () => {
       expect(r.stdout).toBe("");
       expect(r.stderr).toContain("takes no extra arguments");
     }
+  });
+});
+
+describe("CLI stderr 本地化（不泄漏 MCP 工具与参数名）", () => {
+  it("查无标题时 stderr 给出可照抄的 --line N，不泄漏 section_line= 或 smart_read_section", async () => {
+    const r = await runCliProcess([STRUCTURED, "不存在的标题"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("--line 1");
+    expect(r.stderr).not.toContain("section_line=");
+    expect(r.stderr).not.toContain("smart_read_section");
+  });
+
+  it("搜索长命中行省略号时不转发 MCP 呈现说明到 stderr", async () => {
+    const longLineDoc = join(TMP, "long-search-line.md");
+    const longBody = `prefix ${"word ".repeat(60)}needle ${"tail ".repeat(60)}needle end`;
+    writeFileSync(longLineDoc, `# 顶\n\n## 节\n\n${longBody}\n`, "utf8");
+    const r = await runCliProcess([longLineDoc, "--search", "needle"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("…");
+    expect(r.stderr).not.toContain("Search line presentation:");
+    expect(r.stderr).not.toContain("smart_read_section");
+  });
+
+  it("--start-from-line 落进子节时 stderr 翻译为 CLI 旗标名", async () => {
+    const r = await runCliProcess([STRUCTURED, "--line", "5", "--start-from-line", "11"]);
+    expect(r.code).toBe(0);
+    expect(r.stderr).toContain("--start-from-line");
+    expect(r.stderr).not.toContain("start_from_line");
+    expect(r.stderr).not.toContain("smart_read_section");
   });
 });

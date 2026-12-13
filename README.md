@@ -58,7 +58,7 @@ smart-read serve                # MCP server over stdio
 
 **Trying it inside this repo only**: `npm run dev` starts a stdio process, or call the handler directly with `npx tsx` (see the usage in `bench/measure-perf.ts`). After editing `src/` you **must run `npm run build`** — the command runs `dist/cli.js` / `dist/index.js`, and the pre-commit hook will not build for you.
 
-**The default reading order is outline first**: to browse or read a Markdown document, fetch the outline, then drill down as needed; when you already know exactly what to look for, you can go straight to search. **The exception is a task that genuinely needs the verbatim full text** — full translation, line-by-line proofreading, byte-level auditing. In that case use the client's own file reader rather than stitching a substitute out of windowed calls. Server instructions and tool descriptions express a default preference; they do not override explicit user instructions.
+**The default reading order is outline first for large or multi-section Markdown**: for multi-section or large `.md`/`.markdown` files (typically > 200 lines or > 8 KB), fetch the outline first and drill down as needed, or go straight to search when you know what you are looking for. **Use the built-in file reader directly** when the file is short (< ~200 lines / < 8 KB), non-Markdown, or the task genuinely needs the verbatim full text (full translation, line-by-line proofreading, byte-level auditing). Server instructions and tool descriptions express a default preference; they do not override explicit user instructions.
 
 **Recommended usage — choose who does the reading:**
 
@@ -259,7 +259,7 @@ Retrieval starts with a BM25 main layer (bigrams for Chinese, plus a CJK unigram
 | Parameter | Rule |
 | :--- | :--- |
 | `path`, `query` | Both required; query is 1–1000 Unicode code points, case-insensitive by default |
-| `limit` | Optional, default and maximum 100; can only go down |
+| `limit` | Optional, default 20, maximum 100 (values above 100 are capped) |
 | `context` | Optional, default 0; N lines before and after each hit, up to 50 |
 | `case_sensitive` | Optional boolean, default `false`; when `true`, a term matches only if the line contains it with the exact same case, and the English spelling-variant fuzzy fallback is disabled |
 | `rank` | Optional `"bm25"` (default) or `"structure"`; `structure` adds a structural bonus in term mode and orders regex hits by section depth. Any other value is rejected |
@@ -303,7 +303,7 @@ Retrieval starts with a BM25 main layer (bigrams for Chinese, plus a CJK unigram
 | When an outline starts showing only a skeleton | Beyond 80 entries → only the first 2 levels by default; all direct children of a parent whose section list would be capped are the exception, decided per parent |
 | Direct children listed by one section | Document-order prefix, **≤ 50 entries**, **≤ 12000 codepoints**, and **≤ 36000 UTF-8 bytes**, whichever stops first; recover through outline when capped |
 | Content before one section is cut and continued | **18000 UTF-8 bytes or 6000 codepoints**, whichever is hit first; `depth` expansion total **48000 bytes or 16000 codepoints** (the 40 KB whole-response gate still bounds both) |
-| Hits per search | **≤ 100** (`limit` can only go down) and **whole response ≤ 40 KB**, whichever stops first; `context` up to 50 |
+| Hits per search | **Default 20, max 100** (`limit` up to 100) and **whole response ≤ 40 KB**, whichever stops first; `context` up to 50 |
 | Cache lifetime | Parse cache 5-minute TTL + 64 MiB byte gate; no session concept — the cache is the only shared state in the process |
 
 **User config file: `~/.smartread/config.json`** (security boundary + convenience switches, via file rather than environment variables)

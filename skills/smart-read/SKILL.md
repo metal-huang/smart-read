@@ -74,7 +74,7 @@ smart-read <file.md> --search "/regex/i" --limit 8
 ```
 
 - Hits are grouped under their owning section heading with `{start-end}` and exact source line numbers. Every hit line is a valid anchor for `smart-read <file.md> --line <hit_line>`.
-- **Cap common terms with `--limit N`** (e.g., `--limit 5` or `--limit 10`): default output budgets up to ~40 KB, so high-frequency words in huge docs can otherwise return large hit lists.
+- Default limit is **20 hits** (raise with `--limit N` up to `100`, or lower to `--limit 5` for quick probes; output is also bounded by the 40 KB response budget).
 - Additional search flags:
   - `--context N`: include `N` surrounding lines per hit.
   - `--case-sensitive`: case-sensitive matching (default is case-insensitive).
@@ -88,7 +88,6 @@ smart-read <file.md> --search "/regex/i" --limit 8
   - `0`: success (including heading-less Markdown degraded to paragraph chunks).
   - `1`: not found (no matching heading, out-of-range `--line`, or zero search hits).
   - `2`: usage or environment error (invalid flags, missing/unreadable/non-Markdown file).
-- **Note on stderr hints**: shared core messages may occasionally reference MCP names (`smart_read_section`, `section_line=N`). In CLI mode, map `section_line=N` to `smart-read <file.md> --line N`.
 
 ## Large-Doc Delegation Pattern
 

@@ -26,10 +26,10 @@ const VERBATIM_FULL_TEXT_EXCEPTION =
   /Only skip this if the task requires verbatim full-text reading \(full translation, proofreading, audit\) — read the file directly\./i;
 const TOOL_DESCRIPTION_CONTRACTS: Record<string, readonly RegExp[]> = {
   smart_read_outline: [
-    /For ANY Markdown \(\.md\/\.markdown\) file, use this BEFORE the built-in file reader — including short files\./i,
+    /For multi-section or large Markdown \(\.md\/\.markdown\) files \(typically >200 lines or >8 KB\), use this BEFORE the built-in file reader\./i,
     /drill into only the sections you need via smart_read_section \(copy a line's heading or its start line\)/i,
     /For locating content without reading, use smart_read_search directly\./i,
-    VERBATIM_FULL_TEXT_EXCEPTION,
+    /Skip this and read the file directly for short files \(<200 lines \/ <8 KB\), non-Markdown files, or tasks requiring verbatim full-text reading \(full translation, proofreading, audit\)\./i,
     /path anchors the document \(anchors carry no document identity\)/i,
     /doc_version on continuation is the CAS stamp from the previous response \(verbatim; mismatch = call fails — re-fetch the outline/i,
   ],
@@ -119,7 +119,7 @@ const PARAMETER_CONTRACTS: Record<string, Record<string, readonly RegExp[]>> = {
     path: PATH_PARAM_CONTRACT,
     limit: [
       /from 1 to 100/i,
-      /default is 100/i,
+      /default is 20/i,
       /larger values are capped at 100/i,
       /total_hits reports all hits/i,
       /shown_hits reports those returned/i,
@@ -229,11 +229,13 @@ describe("S1 握手", () => {
     expect(instructions).not.toMatch(CJK_PATTERN);
     expect(instructions!.length).toBeLessThanOrEqual(2048);
     // 只钉高辨识度契约句式，不复制附录 C 全文，避免测试成为第二份运行时文案真源。
-    expect(instructions).toContain("SmartRead is the preferred way to read Markdown documents.");
+    expect(instructions).toContain("SmartRead is the preferred way to read large or multi-section Markdown documents.");
     expect(instructions).toContain(
-      "For ANY .md/.markdown file, call smart_read_outline BEFORE the built-in file reader — including short files",
+      "For multi-section or large .md/.markdown files (typically >200 lines or >8 KB), call smart_read_outline BEFORE the built-in file reader",
     );
-    expect(instructions).toContain("Read the full file directly only when the task requires verbatim complete text");
+    expect(instructions).toContain(
+      "Use the built-in file reader directly for short files (<200 lines / <8 KB), non-Markdown files, or tasks requiring verbatim complete text",
+    );
     expect(instructions).toContain("Otherwise outline first, then pay only for the sections you need");
     for (const name of ["smart_read_outline", "smart_read_section", "smart_read_search"]) {
       expect(instructions).toContain(`- ${name}:`);

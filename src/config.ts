@@ -174,8 +174,13 @@ export const CONFIG = {
    */
   searchHitLineChars: 200,
   /**
-   * search 条数闸（批 B 裁定 1）：固定上限不翻页，`limit` 入参只能往下调（超出按此值计）。
-   * 依据：五家 Agent 搜索工具全是固定条数截断；单文档场景 100 条几乎用不到。
+   * search 默认返回条数（2026-12-13：缺省 limit 改为 20，避免高频词在长文档上默认吐出 ~38 KB 命中清单；
+   * 需要更多命中时显式传 limit / --limit，最高可调至 searchMaxHits = 100）。
+   */
+  searchDefaultLimit: 20,
+  /**
+   * search 条数闸（批 B 裁定 1）：固定上限不翻页，`limit` 入参最高钳到此值（缺省走 searchDefaultLimit）。
+   * 依据：五家 Agent 搜索工具全是固定条数截断；单文档场景 100 条已覆盖绝大多数需要。
    */
   searchMaxHits: 100,
   /**

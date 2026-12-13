@@ -60,8 +60,8 @@ function runSearchInDoc(
   // terms 取本层实际命中的词集（主层=切词，兜底层=扩展词）：命中行长行窗口聚焦的定位词源。
   // 语法模式 / 正则模式由 runSearch 内部按解析结果分派（默认无语法时逐字节等同现状）。
   const { hits, terms } = runSearch(p.search, args.query, args.case_sensitive === true, rank);
-  // 裁定 1：固定上限不翻页——limit 只能把闸往下调，超出按 searchMaxHits 计
-  const maxHits = Math.min(args.limit ?? CONFIG.searchMaxHits, CONFIG.searchMaxHits);
+  // 裁定 1 + 2026-12-13 默认闸收紧：不传 limit 默认返回 searchDefaultLimit(20)，显式传参可调高至 searchMaxHits(100)
+  const maxHits = Math.min(args.limit ?? CONFIG.searchDefaultLimit, CONFIG.searchMaxHits);
   // context 同款钳制（2026-09-26 审查返修）：无上限时巨型 context 会把交付单元撑过 40 KB 整响应闸
   const context = Math.min(args.context ?? 0, CONFIG.searchMaxContext);
   const format = (maxBytes: number): FormattedHits =>
@@ -165,8 +165,8 @@ function runSearchInDoc(
       // 字节闸场景「调高 limit」无效——shown < maxHits 即字节闸先停，条数闸场景 shown==maxHits）。
       notices.push(
         formatted.shownHits >= maxHits
-          ? args.limit !== undefined && args.limit < CONFIG.searchMaxHits
-            ? `Found ${formatted.totalHits} hits; limit=${args.limit} returned only the first ${formatted.shownHits}. Raise limit (maximum ${CONFIG.searchMaxHits}) to see more, or narrow the query`
+          ? maxHits < CONFIG.searchMaxHits
+            ? `Found ${formatted.totalHits} hits; limit=${maxHits} returned only the first ${formatted.shownHits}. Raise limit (maximum ${CONFIG.searchMaxHits}) to see more, or narrow the query`
             : `Found ${formatted.totalHits} hits; only the first ${formatted.shownHits} were returned. limit is already at its maximum (${CONFIG.searchMaxHits}); narrow the query`
           : `Found ${formatted.totalHits} hits; the 40 KB whole-response budget fit only the first ${formatted.shownHits}. Narrow the query, or read the owning sections with smart_read_section`,
       );

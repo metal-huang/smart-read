@@ -58,7 +58,7 @@ smart-read serve                # 启动 stdio MCP 服务
 
 **只在本仓里试**：`npm run dev` 起 stdio 进程，或直接用 `npx tsx` 调 handler（见 `bench/measure-perf.ts` 的用法）。改过 `src/` 之后**必须 `npm run build`**——它跑的是 `dist/cli.js` / `dist/index.js`，提交前钩子不会替你构建。
 
-**通用阅读顺序是 outline 优先**：需要浏览或读一份 Markdown 时先取目录，再按需下钻；已有明确查找目标时也可以直接 search。**例外是任务本身必须逐字拿到全文**，例如全文翻译、逐行校对、逐字内容审计；此时应直接用客户端的文件读取能力，不要把多次窗口调用拼成替代方案。Server instructions 与工具描述表达的是默认偏好，不是覆盖用户明确指令的硬约束。
+**大文档或多节 Markdown 默认 outline 优先**：浏览或阅读多节/较长的 `.md`/`.markdown` 文件（通常 > 200 行或 > 8 KB）时先取目录再按需下钻，已有明确查找目标时直接 search。**以下三类直接用内置读文件工具更合适**：不足约 200 行 / 8 KB 的短文档（一轮直读比目录+下钻更省）、非 Markdown 文件、以及任务本身必须逐字拿到全文（全文翻译、逐行校对、逐字审计）。Server instructions 与工具描述表达的是默认偏好，不是覆盖用户明确指令的硬约束。
 
 **推荐用法——按任务决定由谁来读：**
 
@@ -184,7 +184,7 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 }
 ```
 
-检索先跑 BM25 主层（中文按 bigram，索引另补 CJK 单字）；全文档零命中时才用英文编辑距离扩展，兜底层不扩 CJK。命中行的 `方式` 不是算法名，而是行级判读：`exact` = 该行含全部查询词、`partial` = 只含部分查询词、`fuzzy` = 英文拼写变体兜底命中。主层与兜底层不混合。命中行号本身就是定位凭据——`smart_read_section(path, section_line=23, doc_version=...)` 一次调用拿回那节正文与全局位置。默认只给命中行，要看前后文传 `context=N`（每条前后各 N 行，上限 50）；`limit` 上限 100、只往下调，与整次响应 40 KB 双闸先到先停。长命中行按命中点聚焦，省略处以 `…` 或 `…[+N matches]…` 呈现；出现时 notices 会解释。查无命中给空清单加换词建议，不报错。无章节归属的命中不印锚点，改在其前印一行区域标签——命中行落在 frontmatter 块内印 `[frontmatter]`，落在首个标题前、frontmatter 之外印 `[preamble]`；同一区域连续命中只印一次、区域切换再印，标签是纯文本、不作定位凭据、不参与打分。它们的命中行号照样能下钻——section 直接返回该区域整体原文（它不是章节，`section_path` 为 null）。
+检索先跑 BM25 主层（中文按 bigram，索引另补 CJK 单字）；全文档零命中时才用英文编辑距离扩展，兜底层不扩 CJK。命中行的 `方式` 不是算法名，而是行级判读：`exact` = 该行含全部查询词、`partial` = 只含部分查询词、`fuzzy` = 英文拼写变体兜底命中。主层与兜底层不混合。命中行号本身就是定位凭据——`smart_read_section(path, section_line=23, doc_version=...)` 一次调用拿回那节正文与全局位置。默认只给命中行，要看前后文传 `context=N`（每条前后各 N 行，上限 50）；`limit` 默认 20、上限 100，与整次响应 40 KB 双闸先到先停。长命中行按命中点聚焦，省略处以 `…` 或 `…[+N matches]…` 呈现；出现时 notices 会解释。查无命中给空清单加换词建议，不报错。无章节归属的命中不印锚点，改在其前印一行区域标签——命中行落在 frontmatter 块内印 `[frontmatter]`，落在首个标题前、frontmatter 之外印 `[preamble]`；同一区域连续命中只印一次、区域切换再印，标签是纯文本、不作定位凭据、不参与打分。它们的命中行号照样能下钻——section 直接返回该区域整体原文（它不是章节，`section_path` 为 null）。
 
 **4）没有结构的文档也照样给地图**（`structure_level` 换成 `paragraphs`，原因写在 `structure_level_reason`）：
 
@@ -258,7 +258,7 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 | 参数 | 规则 |
 | :--- | :--- |
 | `path`、`query` | 均必填；query 为 1–1000 Unicode 码位，默认大小写不敏感 |
-| `limit` | 可省，默认与上限均为 100，只能往下调 |
+| `limit` | 可省，默认 20、上限 100（超出按 100 钳制） |
 | `context` | 可省，默认 0，每条命中前后各 N 行，上限 50 |
 | `case_sensitive` | 可省布尔，默认 `false`；为 `true` 时查询词须与命中行大小写完全一致才算命中，且关闭英文拼写变体 fuzzy 兜底层 |
 | `rank` | 可省，`"bm25"`（默认）或 `"structure"`；`structure` 在 term 模式加结构奖励、正则模式按节深度排序。非法值被拒 |
@@ -302,7 +302,7 @@ The supplied coordinate (line 4) does not match this section's current coordinat
 | 多大的目录开始只给骨架 | 条目数越过 80 → 默认只铺开前 2 层；会在 section 截短子节清单的父节，其全部直接子节例外保留，逐父节判断 |
 | 一次 section 列多少直接子节 | 文档序前缀，**≤50 条**、**≤12000 码元**且 **≤36000 UTF-8 字节**，先到先停；截短后经 outline 恢复 |
 | 一节正文多少后截断续读 | **18000 UTF-8 字节或 6000 码元**，先撞先停；`depth` 展开总 **48000 字节或 16000 码元**（仍受 40 KB 整响应闸约束） |
-| 一次搜索给多少命中 | **≤ 100 条**（`limit` 只往下调）与**整次响应 ≤ 40 KB** 双闸先到先停；前后文 `context` 上限 50 |
+| 一次搜索给多少命中 | **默认 20 条、上限 100 条**与**整次响应 ≤ 40 KB** 双闸先到先停；前后文 `context` 上限 50 |
 | 缓存活多久 | 解析缓存 5 分钟 TTL + 64 MiB 字节闸；无会话概念，缓存是进程里唯一的共享态 |
 
 **用户配置文件：`~/.smartread/config.json`**（安全边界 + 便利开关，用文件不用环境变量）
