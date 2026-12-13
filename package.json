@@ -1,6 +1,6 @@
 {
   "name": "smart-read",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Structure-aware progressive document reading tool (CLI & MCP server)",
   "license": "MIT",
   "author": "METAL-H",
