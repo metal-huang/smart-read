@@ -58,7 +58,7 @@ smart-read serve                # MCP server over stdio
 
 **Trying it inside this repo only**: `npm run dev` starts a stdio process, or call the handler directly with `npx tsx` (see the usage in `bench/measure-perf.ts`). After editing `src/` you **must run `npm run build`** — the command runs `dist/cli.js` / `dist/index.js`, and the pre-commit hook will not build for you.
 
-**The default reading order is outline first for large or multi-section Markdown**: for multi-section or large `.md`/`.markdown` files (typically > 200 lines or > 8 KB), fetch the outline first and drill down as needed, or go straight to search when you know what you are looking for. **Use the built-in file reader directly** when the file is short (< ~200 lines / < 8 KB), non-Markdown, or the task genuinely needs the verbatim full text (full translation, line-by-line proofreading, byte-level auditing). Server instructions and tool descriptions express a default preference; they do not override explicit user instructions.
+**The default reading order is outline first for Markdown files of ≥ 200 lines or ≥ 8 KB (or unknown size)**: fetch the outline first and drill down as needed, or go straight to search when you know what you are looking for. **Use the built-in file reader directly** when you already know the file is short (both < 200 lines and < 8 KB), non-Markdown, or the task genuinely needs the verbatim full text (full translation, line-by-line proofreading, byte-level auditing). Server instructions and tool descriptions express a default preference; they do not override explicit user instructions.
 
 **Recommended usage — choose who does the reading:**
 

@@ -58,7 +58,7 @@ smart-read serve                # 启动 stdio MCP 服务
 
 **只在本仓里试**：`npm run dev` 起 stdio 进程，或直接用 `npx tsx` 调 handler（见 `bench/measure-perf.ts` 的用法）。改过 `src/` 之后**必须 `npm run build`**——它跑的是 `dist/cli.js` / `dist/index.js`，提交前钩子不会替你构建。
 
-**大文档或多节 Markdown 默认 outline 优先**：浏览或阅读多节/较长的 `.md`/`.markdown` 文件（通常 > 200 行或 > 8 KB）时先取目录再按需下钻，已有明确查找目标时直接 search。**以下三类直接用内置读文件工具更合适**：不足约 200 行 / 8 KB 的短文档（一轮直读比目录+下钻更省）、非 Markdown 文件、以及任务本身必须逐字拿到全文（全文翻译、逐行校对、逐字审计）。Server instructions 与工具描述表达的是默认偏好，不是覆盖用户明确指令的硬约束。
+**≥ 200 行或 ≥ 8 KB（或规模未知）的 Markdown 默认 outline 优先**：先取目录再按需下钻，已有明确查找目标时直接 search。**以下三类直接用内置读文件工具更合适**：已明确知道文件同时满足 `< 200 行且 < 8 KB` 的短文档（一轮直读比目录+下钻更省）、非 Markdown 文件、以及任务本身必须逐字拿到全文（全文翻译、逐行校对、逐字审计）。Server instructions 与工具描述表达的是默认偏好，不是覆盖用户明确指令的硬约束。
 
 **推荐用法——按任务决定由谁来读：**
 

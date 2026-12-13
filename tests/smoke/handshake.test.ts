@@ -22,28 +22,28 @@ import { outlineEntries } from "../../tools/csv.js";
 import { forwardSlash } from "../helpers/paths.js";
 
 const CJK_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
-const VERBATIM_FULL_TEXT_EXCEPTION =
-  /Only skip this if the task requires verbatim full-text reading \(full translation, proofreading, audit\) — read the file directly\./i;
+const SKIP_BOUNDARY_CONTRACT =
+  /Skip this and read the file directly if you already know it is short \(<200 lines AND <8 KB\), non-Markdown, or the task requires verbatim full-text reading \(full translation, proofreading, audit\)\./i;
 const TOOL_DESCRIPTION_CONTRACTS: Record<string, readonly RegExp[]> = {
   smart_read_outline: [
-    /For multi-section or large Markdown \(\.md\/\.markdown\) files \(typically >200 lines or >8 KB\), use this BEFORE the built-in file reader\./i,
+    /For Markdown \(\.md\/\.markdown\) files of >=200 lines or >=8 KB \(or unknown size\), use this BEFORE the built-in file reader\./i,
     /drill into only the sections you need via smart_read_section \(copy a line's heading or its start line\)/i,
     /For locating content without reading, use smart_read_search directly\./i,
-    /Skip this and read the file directly for short files \(<200 lines \/ <8 KB\), non-Markdown files, or tasks requiring verbatim full-text reading \(full translation, proofreading, audit\)\./i,
+    SKIP_BOUNDARY_CONTRACT,
     /path anchors the document \(anchors carry no document identity\)/i,
     /doc_version on continuation is the CAS stamp from the previous response \(verbatim; mismatch = call fails — re-fetch the outline/i,
   ],
   smart_read_section: [
     /When you have an anchor from smart_read_outline or smart_read_search \(a heading text or a line number\)/i,
     /use this to read just that section, not the whole file\./i,
-    VERBATIM_FULL_TEXT_EXCEPTION,
+    SKIP_BOUNDARY_CONTRACT,
     /path anchors the document \(anchors carry no document identity\)/i,
     /doc_version is the CAS stamp from the previous response \(verbatim; mismatch = call fails — re-fetch the outline\)/i,
     /Locate by heading \(verbatim from the outline line\) and\/or section_line \(the trailer's start number\)/i,
   ],
   smart_read_search: [
-    /To locate content within a single Markdown document without reading it whole, use this BEFORE reading sections or the full file\./i,
-    VERBATIM_FULL_TEXT_EXCEPTION,
+    /To locate content within a single Markdown document \(>=200 lines or >=8 KB, or unknown size\) without reading it whole, use this BEFORE reading sections or the full file\./i,
+    SKIP_BOUNDARY_CONTRACT,
     /A hit line is itself a valid anchor: pass it as section_line to smart_read_section \(same path \+ this response's doc_version, verbatim; mismatch = that call fails — re-fetch the outline\)/i,
     /Case-insensitive, fully offline, single-document scope \(cross-document search not in v1\)/i,
     /path anchors the document \(re-anchors on every call\)/i,
@@ -229,14 +229,13 @@ describe("S1 握手", () => {
     expect(instructions).not.toMatch(CJK_PATTERN);
     expect(instructions!.length).toBeLessThanOrEqual(2048);
     // 只钉高辨识度契约句式，不复制附录 C 全文，避免测试成为第二份运行时文案真源。
-    expect(instructions).toContain("SmartRead is the preferred way to read large or multi-section Markdown documents.");
     expect(instructions).toContain(
-      "For multi-section or large .md/.markdown files (typically >200 lines or >8 KB), call smart_read_outline BEFORE the built-in file reader",
+      "SmartRead is the preferred way to read Markdown documents of >=200 lines or >=8 KB",
     );
+    expect(instructions).toContain("Call smart_read_outline BEFORE the built-in file reader");
     expect(instructions).toContain(
-      "Use the built-in file reader directly for short files (<200 lines / <8 KB), non-Markdown files, or tasks requiring verbatim complete text",
+      "Skip SmartRead and use the built-in file reader directly if you already know the file is short (<200 lines AND <8 KB), non-Markdown, or the task requires verbatim complete text",
     );
-    expect(instructions).toContain("Otherwise outline first, then pay only for the sections you need");
     for (const name of ["smart_read_outline", "smart_read_section", "smart_read_search"]) {
       expect(instructions).toContain(`- ${name}:`);
     }
@@ -279,7 +278,7 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
 
     // 裁定 28：search 的 path 同样必填（搜索范围就是 path 指定的这一份文档）
     expect(requiredOf("smart_read_search")).toEqual(["query", "path"]);
-    // 批 B 裁定 1/2：limit 控制条数闸（默认/上限 100），context 给 grep 式前后文（默认 0）
+    // 批 B 裁定 1/2 + 2026-12-13 默认闸收紧：limit 控制条数闸（默认 20 / 上限 100），context 给 grep 式前后文（默认 0）
     // 2026-11-18 检索增强：新增 rank（bm25|structure）排序模式
     expect(propsOf("smart_read_search")).toEqual(["query", "path", "limit", "context", "case_sensitive", "rank"]);
   });

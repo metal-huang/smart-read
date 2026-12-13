@@ -2,10 +2,11 @@
 name: smart-read
 description: >-
   Structure-aware progressive reading for Markdown (.md/.markdown) files via the `smart-read` CLI.
-  Use before reading large or multi-section Markdown documents (specs, PRDs, RFCs, design docs,
-  long READMEs, technical notes) to inspect the outline first, search within a document with
-  section context, and fetch only the sections needed. Skip for tiny files or tasks requiring
-  verbatim full-text reading (full translation, line-by-line proofreading, byte-level audits).
+  Use before reading Markdown documents of >=200 lines or >=8 KB (or unknown size: specs, PRDs,
+  RFCs, design docs, long READMEs, technical notes) to inspect the outline first, search within a
+  document with section context, and fetch only the sections needed. Skip if the file is known to
+  be short (<200 lines AND <8 KB), non-Markdown, or requires verbatim full-text reading (full
+  translation, line-by-line proofreading, byte-level audits).
 ---
 
 # SmartRead CLI
@@ -14,9 +15,9 @@ Use the read-only `smart-read` CLI to read Markdown documents progressively — 
 
 ## When to Use vs. Skip
 
-- **Use `smart-read`** for any multi-section or large Markdown file (typically > 200 lines or > 8 KB: PRDs, RFCs, design docs, architecture guides, changelogs, API references, long notes) when you need to understand the structure, locate specific topics, or inspect 1–5 sections.
+- **Use `smart-read`** for any Markdown (`.md` / `.markdown`) file of **>= 200 lines or >= 8 KB**, or whenever the file size is unknown (specs, PRDs, RFCs, design docs, architecture guides, changelogs, API references, long notes), when you need to understand its structure, locate specific topics, or inspect selected sections.
 - **Skip `smart-read` and use your built-in file reader** when:
-  - The file is short (< ~200 lines / < 8 KB) and a single direct read is cheaper than outline + section.
+  - You already know the file is short (**both < 200 lines AND < 8 KB**) so a single direct read is cheaper than outline + section.
   - The task genuinely requires verbatim full text (full translation, line-by-line proofreading, exhaustive audit).
   - The file is not Markdown (`.md` / `.markdown`) — `smart-read` rejects non-Markdown files with exit code `2`.
 
@@ -46,7 +47,7 @@ Each line shows the verbatim heading, source line range, subsection count, exact
 - `{start-end children bytes}`: `start` is the exact source line to pass to `--line`; `bytes` tells you the cost before reading.
 - `[tags]`: keywords present in the section body beyond its title.
 - If the outline is truncated, stderr prints the exact continuation flags (`--outline-from-line N --doc-version STAMP`). Copy both flags verbatim to read the next window.
-- Add `--frontmatter-raw` if you need raw YAML frontmatter lines instead of parsed fields.
+- To read YAML frontmatter or preamble lines before the first heading verbatim in CLI mode, use `smart-read <file.md> --line 1` (CLI stdout always prints outline text only; `--frontmatter-raw` does not print raw YAML to stdout).
 
 ### 2. Read Only the Sections You Need
 
@@ -78,7 +79,7 @@ smart-read <file.md> --search "/regex/i" --limit 8
 - Additional search flags:
   - `--context N`: include `N` surrounding lines per hit.
   - `--case-sensitive`: case-sensitive matching (default is case-insensitive).
-  - `--rank bm25|structure`: rank by relevance (`bm25`, default) or document order (`structure`).
+  - `--rank bm25|structure`: rank by BM25 relevance (`bm25`, default) or BM25 plus structural bonuses for title/shallow-heading/tag hits (`structure`; in regex mode, orders hits by section depth then line).
   - Values starting with `-`: use `--search=-pattern` so the leading dash is not parsed as a flag.
 
 ## Output, Exit Codes & Safety
