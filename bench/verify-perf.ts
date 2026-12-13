@@ -241,9 +241,13 @@ const CHECKS: Check[] = [
     max: CONFIG.searchResponseMaxBytes,
     why: `search 整次响应硬顶 ${CONFIG.searchResponseMaxBytes} 字节（批 B 裁定 2，与大纲主闸同尺同值、有意并存两常量，等值由 tests/unit/config.test.ts 钉住）。度量台固定 query 实测水位见 measure-perf 行内注释——离闸远是按水位兜底，撞闸行为本身由集成测试的翻转带证明`,
   },
-  // 内存面：RSS 波动大，只给宽带上限（软档另说，这里按资源类紧一档）
-  { id: "structured.rss_mb", max: 320, why: "反模式 7 的内存面；A 组前实测 220–366MB" },
-  { id: "giant.rss_mb", max: 320, why: "同上" },
+  // 内存面：RSS 受 OS 分配器与 Node 大版本 V8 堆策略影响，只给宽带上限（2026-12-13 用户拍板：Ubuntu Node 24 CI 实测 structured.rss_mb 329MB，320→380）
+  {
+    id: "structured.rss_mb",
+    max: 380,
+    why: "反模式 7 的内存面；A 组前实测 220–366MB；2026-12-13 Ubuntu Node 24 CI 实测 329MB，宽带上限调至 380",
+  },
+  { id: "giant.rss_mb", max: 380, why: "同上（2026-12-13 宽带上限同步 320→380）" },
 ];
 
 function median(values: number[]): number {
