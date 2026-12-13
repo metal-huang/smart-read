@@ -1,25 +1,31 @@
 ---
 name: smart-read
 description: >-
-  Structure-aware progressive reading for Markdown (.md/.markdown) files via the `smart-read` CLI.
-  Use before reading Markdown documents of >=200 lines or >=8 KB (or unknown size: specs, PRDs,
-  RFCs, design docs, long READMEs, technical notes) to inspect the outline first, search within a
-  document with section context, and fetch only the sections needed. Skip if the file is known to
-  be short (<200 lines AND <8 KB), non-Markdown, or requires verbatim full-text reading (full
-  translation, line-by-line proofreading, byte-level audits).
+  Read-only CLI for three narrow large-Markdown (.md/.markdown) scenarios where `rg` + line-range
+  reads lose context or blow up output: (1) broad/multi-term search on long-line Markdown paragraphs
+  where `rg` dumps multi-KB lines, (2) huge (>80 headings) or code-heavy Markdown outlines where
+  `rg "^# "` captures fenced `#` comments and cannot fold, and (3) bounded reading of oversized
+  sections (>18 KB) with semantic truncation cursors. Prefer `rg` + built-in file reader for exact
+  keyword lookups, cross-file search, short files (<200 lines AND <8 KB), clean medium docs,
+  verbatim full-text tasks, or non-Markdown files.
 ---
 
 # SmartRead CLI
 
-Use the read-only `smart-read` CLI to read Markdown documents progressively — outline first, then targeted sections or section-anchored search — instead of dumping entire large `.md` files into context.
+`smart-read` is a read-only CLI for a **narrow set of large-Markdown scenarios** — it is **not** a general replacement for `rg`/`grep` or your built-in file reader.
 
-## When to Use vs. Skip
+## When to Use vs. Prefer `rg` / Built-in Reader
 
-- **Use `smart-read`** for any Markdown (`.md` / `.markdown`) file of **>= 200 lines or >= 8 KB**, or whenever the file size is unknown (specs, PRDs, RFCs, design docs, architecture guides, changelogs, API references, long notes), when you need to understand its structure, locate specific topics, or inspect selected sections.
-- **Skip `smart-read` and use your built-in file reader** when:
-  - You already know the file is short (**both < 200 lines AND < 8 KB**) so a single direct read is cheaper than outline + section.
-  - The task genuinely requires verbatim full text (full translation, line-by-line proofreading, exhaustive audit).
-  - The file is not Markdown (`.md` / `.markdown`) — `smart-read` rejects non-Markdown files with exit code `2`.
+- **Use `smart-read` ONLY when a `.md`/`.markdown` file hits one of these three cases:**
+  1. **Broad or multi-term search on long-line Markdown** (e.g., prose / Chinese specs / PRDs where one physical line is 800–2,000+ bytes): raw `rg` dumps entire multi-KB lines; `smart-read --search` focuses 200-char windows around hits, ranks with BM25, groups hits under real section headings, and caps at 20 hits by default.
+  2. **Huge or code-heavy Markdown outlines**: documents with > 80 headings (auto-folded to a 2-level skeleton) or heavy shell/Python/YAML fenced code blocks where `rg -n "^#{1,6} "` falsely matches `#` comments inside code blocks.
+  3. **Bounded reading of oversized sections**: a single section > 18 KB / 6,000 codepoints where raw line-slicing risks dumping tens of kilobytes into context; `smart-read` truncates on paragraph boundaries and gives a `--content-offset` cursor (or mid-section entry via `--start-from-line`).
+
+- **Skip `smart-read` and use `rg` + your built-in file reader instead when:**
+  - **Exact keyword / symbol lookup**: `rg -n` answers in ~15 ms and 1 call; `smart-read` adds ~200 ms cold start and extra turns.
+  - **Cross-file search across a directory or Markdown knowledge base**: `smart-read` is single-file only. Use `rg -l` / `fd` first, and only call `smart-read` on a candidate file if that file hits one of the 3 cases above.
+  - **Short or clean medium docs**: files known to be short (`< 200 lines AND < 8 KB`), or clean docs with few code-block `#` comments where `rg -n "^#{1,6} "` + line-range read is shorter and faster than `smart-read`'s `{start-end}`/`[tags]` trailers.
+  - **Verbatim full-text tasks** (full translation, line-by-line proofreading, exhaustive audit) or **non-Markdown files** (`.md`/`.markdown` only; other extensions exit `2`).
 
 ## Binary Check
 
