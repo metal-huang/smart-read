@@ -53,6 +53,7 @@ Each line shows the verbatim heading, source line range, subsection count, exact
 - `{start-end children bytes}`: `start` is the exact source line to pass to `--line`; `bytes` tells you the cost before reading.
 - `[tags]`: keywords present in the section body beyond its title.
 - If the outline is truncated, stderr prints the exact continuation flags (`--outline-from-line N --doc-version STAMP`). Copy both flags verbatim to read the next window.
+- **Single-heading giant files & flat wide outlines**: if the outline returns only 1–2 rows for a huge file (e.g. a 200 KB+ clip with just one `# Title` and no subheadings) or an oversized unfolded flat outline (hundreds of H1/H2 rows), do **not** page blindly through `--content-offset` — switch straight to `smart-read <file.md> --search "<terms>"` to find hit line numbers, then jump in with `--line <N> --start-from-line <hit_line>`.
 - To read YAML frontmatter or preamble lines before the first heading verbatim in CLI mode, use `smart-read <file.md> --line 1` (CLI stdout always prints outline text only; `--frontmatter-raw` does not print raw YAML to stdout).
 
 ### 2. Read Only the Sections You Need
