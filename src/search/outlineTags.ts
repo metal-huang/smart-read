@@ -15,7 +15,7 @@
  *   不做按字过滤；只拦「为什么」「这些」这类整词即虚词的词。取值依据记 IMPL。
  * 同频决胜：先按 df 降序（在全文档更多节出现的词更有代表性），再按码元字典序（确定性）。
  */
-import type { SearchIndex, SearchSectionDoc } from "../types.js";
+import type { CodeSpan, SearchIndex, SearchSectionDoc } from "../types.js";
 import { CJK_RUN, TOKEN_RE } from "../util/text/tokenizer.js";
 import { createIcuTokenizer, type WordTokenizer } from "../util/text/wordTokenizer.js";
 import { takeChars } from "../util/text/codePoints.js";
@@ -119,17 +119,141 @@ export function codeWordCounts(
   return out;
 }
 
-/** `sectionTags` 的代码词选项（2026-11-22 §四）：合并成一个对象，免得参数表继续变长 */
+/** `sectionTags` 的代码词与短强调选项（合并成单一选项对象，保持签名简洁） */
 export interface CodeWordOptions {
   /** 本节每个词的出现分布（`codeWordCounts` 的产物）；缺省 = 本道不过滤（老调用点两态不变） */
   counts?: ReadonlyMap<string, { total: number; inCode: number }>;
   /** 代码词取舍：true = 剔除（默认）；false = 降权（排在非代码词之后）。显式标 boolean：CONFIG 是 as const */
   drop?: boolean;
+  /** 本节短 `strong` 区间内出现的词元集合（2026-12-13）；缺省 = 不加权 */
+  strongWords?: ReadonlySet<string>;
+  /** 本节落在链接/图片目标 URL 区间内的词元出现次数（2026-12-13）；缺省 = 不扣除 */
+  urlCounts?: ReadonlyMap<string, number>;
+}
+
+/** 遍历本节指定行内区间中出现的全部词元（供 `strongSpans` 与 `urlSpans` 共用，免重复扫描逻辑） */
+function forEachRegionWord(
+  doc: SearchSectionDoc,
+  regions: CodeRegions | undefined,
+  scanLine: (line: number) => Array<{ word: string; start: number }>,
+  onWord: (word: string) => void,
+): void {
+  if (regions === undefined) return;
+  for (const n of doc.lines) {
+    const lineRegions = regions.byLine.get(n);
+    if (lineRegions === undefined || lineRegions.length === 0) continue;
+    for (const { word, start } of scanLine(n)) {
+      if (inCode(lineRegions, start, word.length)) onWord(word);
+    }
+  }
+}
+
+/** 收集本节短 `strong` 区间内的词元集合（与 `codeWordCounts` 同一词元定位口径） */
+function collectStrongWords(
+  doc: SearchSectionDoc,
+  regions: CodeRegions | undefined,
+  lineOf: (line: number) => string,
+  tokenizer: WordTokenizer,
+): Set<string> | undefined {
+  const out = new Set<string>();
+  forEachRegionWord(
+    doc,
+    regions,
+    (n) => wordPositions(tokenizer, lineOf(n)),
+    (word) => out.add(word),
+  );
+  return out.size > 0 ? out : undefined;
+}
+
+/** 统计本节落在链接/图片目标 URL 区间内的词元出现次数 */
+function collectUrlCounts(
+  doc: SearchSectionDoc,
+  regions: CodeRegions | undefined,
+  lineOf: (line: number) => string,
+  tokenizer: WordTokenizer,
+): Map<string, number> | undefined {
+  const out = new Map<string, number>();
+  forEachRegionWord(
+    doc,
+    regions,
+    (n) => wordPositions(tokenizer, lineOf(n)),
+    (word) => out.set(word, (out.get(word) ?? 0) + 1),
+  );
+  return out.size > 0 ? out : undefined;
+}
+
+interface ScoredTag {
+  term: string;
+  tf: number;
+  df: number;
+  codeWord: boolean;
+  strong: boolean;
+  score: number;
+}
+
+function compareScoredTags(a: ScoredTag, b: ScoredTag): number {
+  return (
+    Number(a.codeWord) - Number(b.codeWord) ||
+    b.score - a.score ||
+    b.tf - a.tf ||
+    a.df - b.df ||
+    (a.term < b.term ? -1 : a.term > b.term ? 1 : 0)
+  );
+}
+
+function scoreTagCandidates(
+  doc: SearchSectionDoc,
+  wordDocFreq: ReadonlyMap<string, number>,
+  docCount: number,
+  exclude: ReadonlySet<string> | undefined,
+  codeWords: CodeWordOptions,
+): { candidates: ScoredTag[]; totalOcc: number } {
+  const candidates: ScoredTag[] = [];
+  const ctx: WordFilterContext = { wordDocFreq, docCount };
+  const dropCodeWords = codeWords.drop ?? CONFIG.searchTagCodeWordsDrop;
+  const strongWords = codeWords.strongWords;
+  const urlCounts = codeWords.urlCounts;
+  let totalOcc = 0;
+
+  for (const [term, rawTf] of doc.wordTf) {
+    const tf = rawTf - (urlCounts?.get(term) ?? 0);
+    if (tf <= 0 || exclude?.has(term) || !isWordCandidate(term, ctx)) continue; // ⓪ 先扣 URL 与标题回声，后滤
+    const counts = codeWords.counts?.get(term);
+    const codeWord = counts !== undefined && isCodeWord(counts);
+    if (codeWord && dropCodeWords) continue;
+    totalOcc += tf;
+    const df = wordDocFreq.get(term) ?? 1;
+    const mildIdf = docCount >= 4 ? 1 + CONFIG.searchTagIdfWeight * Math.log((docCount + 1) / (df + 1)) : 1;
+    const strong = strongWords?.has(term) === true;
+    const score = tf * mildIdf * (strong ? CONFIG.searchTagStrongBoost : 1);
+    candidates.push({ term, tf, df, codeWord, strong, score });
+  }
+  return { candidates, totalOcc };
+}
+
+function selectDynamicTags(candidates: ScoredTag[], totalOcc: number, opts: TagOptions): string[] {
+  if (candidates.length === 0) return [];
+  candidates.sort(compareScoredTags);
+  const floor = candidates[0].score * CONFIG.searchTagMinPRatio;
+  // 仅当本节存在 tf>=2 或短强调锚点词时才剔除普通 tf=1 凑数词；全节均为 tf=1 的清单节不剃空
+  const hasAnchor = candidates.some((c) => !c.codeWord && (c.tf >= 2 || c.strong));
+  const dropPlainTf1 = totalOcc >= CONFIG.searchTagTf1MinSectionWords && hasAnchor;
+  const out: string[] = [];
+  for (const item of candidates) {
+    if (out.length >= opts.maxTags) break;
+    // 降权档的代码词（codeWord=true）整体排在非代码词后，非代码词走 min_p 动态截断
+    if (!item.codeWord && item.score < floor) continue;
+    if (dropPlainTf1 && item.tf === 1 && !item.strong) continue;
+    out.push(takeChars(item.term, opts.maxChars));
+  }
+  return out;
 }
 
 /**
- * 本节 tags（DESIGN 20261009 裁定 T1/T6 + 20261122 §四）。
- * 候选先扣后滤：⓪ 标题回声 → 五道词级过滤链 → **代码块词降权/剔除（最后一道）**。
+ * 本节 tags（DESIGN 20261009 裁定 T1/T6 + 20261122 §四 + 2026-12-13 温和 TF-IDF + 短强调加权 + min_p 截断）。
+ * 候选先扣后滤：⓪ 标题回声 → 五道词级过滤链 → 代码块词降权/剔除 →
+ * 得分 = `tf × (1 + idfWeight·ln((N+1)/(df+1))) × strongBoost`，
+ * 再按 `min_p`（相对首名得分比例）与非超短节 `tf=1` 门槛动态截断（上限 `opts.maxTags`）。
  */
 export function sectionTags(
   doc: SearchSectionDoc,
@@ -138,38 +262,18 @@ export function sectionTags(
   opts: TagOptions,
   /** 标题回声扣除（裁定 T6）：本节标题词元集合；缺省 = 不扣（PREAMBLE/chunk 桶） */
   exclude?: ReadonlySet<string>,
-  /** 代码块词那一道的选项；缺省 = 本道不过滤 */
+  /** 代码块词与短强调选项；缺省 = 不做代码词过滤与强调加权 */
   codeWords: CodeWordOptions = {},
 ): string[] {
-  const candidates: Array<[string, number, boolean]> = [];
-  const ctx: WordFilterContext = { wordDocFreq, docCount };
-  const dropCodeWords = codeWords.drop ?? CONFIG.searchTagCodeWordsDrop;
-  for (const [term, count] of doc.wordTf) {
-    if (exclude?.has(term)) continue; // ⓪ 先扣后滤
-    if (!isWordCandidate(term, ctx)) continue;
-    // 本道追加在五道之后（裁定 T6 的次序语义不变）：不认词表，只看"这个词主要出现在代码里吗"
-    const counts = codeWords.counts?.get(term);
-    const codeWord = counts !== undefined && isCodeWord(counts);
-    if (codeWord && dropCodeWords) continue;
-    candidates.push([term, count, codeWord]);
-  }
-  // **非代码词优先**（只降权那档生效：代码词整体后移，词频再高也压不过正文词）
-  // → 词频降序 → 同频按 df 降序（更有全文档代表性的靠前）→ 码元字典序（跨环境确定性，不用 localeCompare）
-  candidates.sort(
-    (a, b) =>
-      Number(a[2]) - Number(b[2]) ||
-      b[1] - a[1] ||
-      (wordDocFreq.get(b[0]) ?? 0) - (wordDocFreq.get(a[0]) ?? 0) ||
-      (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0),
-  );
-  return candidates.slice(0, opts.maxTags).map(([term]) => takeChars(term, opts.maxChars));
+  const { candidates, totalOcc } = scoreTagCandidates(doc, wordDocFreq, docCount, exclude, codeWords);
+  return selectDynamicTags(candidates, totalOcc, opts);
 }
 
 /**
  * 全文各节的 tags（键 = section_id 或 PREAMBLE_DOC_ID；空候选给空数组，调用方渲染时不印）。
  * 标题回声扣除只对可锚定节（真标题节）生效——anchorable 不含 PREAMBLE 与 chunk 桶，天然跳过。
  * 标题经与正文同一策略切词（裁定 T6），井号等非词字符不产出词元。
- * 2026-11-22：每节先按 `index.codeSpans` 切出**本节范围内的代码区间**，再交给代码块词那一道。
+ * 2026-11-22 / 2026-12-13：分别按 `index.codeSpans` 与 `index.strongSpans` 切出本节区间。
  */
 export function buildAllTags(
   index: SearchIndex,
@@ -178,32 +282,45 @@ export function buildAllTags(
 ): Map<string, string[]> {
   const out = new Map<string, string[]>();
   const dropCodeWords = CONFIG.searchTagCodeWordsDrop;
+  const lineOf = (n: number): string => sliceLines(index.source, index.lineStarts, n, n);
   for (const doc of index.docs) {
     const node = index.anchorable.get(doc.id);
     const exclude = node ? new Set(tokenizer.words(node.title)) : undefined;
-    // 本节正文的代码区间：只切本节拥有的行（`doc.lines` 已按行给好），不重扫全文
-    const regions = sectionCodeRegions(index, doc);
-    const counts = codeWordCounts(doc, regions, (n) => sliceLines(index.source, index.lineStarts, n, n), tokenizer);
+    const codeRegions = sectionSpanRegions(index, doc, index.codeSpans);
+    const counts = codeWordCounts(doc, codeRegions, lineOf, tokenizer);
+    const strongRegions = sectionSpanRegions(index, doc, index.strongSpans ?? []);
+    const strongWords = collectStrongWords(doc, strongRegions, lineOf, tokenizer);
+    const urlRegions = sectionSpanRegions(index, doc, index.urlSpans ?? []);
+    const urlCounts = collectUrlCounts(doc, urlRegions, lineOf, tokenizer);
     out.set(
       doc.id,
-      sectionTags(doc, index.wordDocFreq, index.docs.length, opts, exclude, { counts, drop: dropCodeWords }),
+      sectionTags(doc, index.wordDocFreq, index.docs.length, opts, exclude, {
+        counts,
+        drop: dropCodeWords,
+        strongWords,
+        urlCounts,
+      }),
     );
   }
   return out;
 }
 
 /**
- * 本节范围内每一行的代码区间（相对行首，码元）：把全文的 `codeSpans` 按行起点换算到行内。
- * 行起点由 `lineStarts` 直接给出（O(1)），不重扫原文。区间已排序合并，故每行只需一趟扫描。
+ * 本节范围内每一行的偏移区间（相对行首，码元）：把全文的 `spans` 按行起点换算到行内。
+ * 供 `codeSpans` 与 `strongSpans` 共用，避免两份重复逻辑。
  */
-function sectionCodeRegions(index: SearchIndex, doc: SearchSectionDoc): CodeRegions | undefined {
-  if (index.codeSpans.length === 0) return undefined;
+function sectionSpanRegions(
+  index: SearchIndex,
+  doc: SearchSectionDoc,
+  spans: readonly CodeSpan[],
+): CodeRegions | undefined {
+  if (spans.length === 0) return undefined;
   const byLine = new Map<number, Array<readonly [number, number]>>();
   for (const n of doc.lines) {
     const lineStart = index.lineStarts[n - 1];
     if (lineStart === undefined) continue;
     const lineEnd = index.lineStarts[n] ?? index.source.length;
-    const pieces = index.codeSpans
+    const pieces = spans
       .filter((span) => span.end > lineStart && span.start < lineEnd)
       .map((span): readonly [number, number] => [
         Math.max(span.start, lineStart) - lineStart,

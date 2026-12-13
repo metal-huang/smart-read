@@ -311,6 +311,16 @@ export interface SearchIndex {
    * 大纲 tags 的「代码块词」判据用它算每个候选词落在代码里的占比；搜索打分不读它。
    */
   codeSpans: CodeSpan[];
+  /**
+   * 全文短强调区间（UTF-16 码元偏移，左闭右开；mdast 非标题内且码点数 ≤ CONFIG.searchTagStrongMaxChars 的 strong 节点）。
+   * 仅服务大纲 tags 的短强调概念加权（2026-12-13）；搜索打分不读它。
+   */
+  strongSpans?: CodeSpan[];
+  /**
+   * 全文链接/图片目标 URL 区间（UTF-16 码元偏移，左闭右开；mdast link/image 目标与 definition 节点）。
+   * 仅服务大纲 tags 扣除 URL 路径与查询串噪声（2026-12-13）；搜索打分不读它。
+   */
+  urlSpans?: CodeSpan[];
 }
 
 /**

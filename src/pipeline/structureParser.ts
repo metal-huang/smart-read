@@ -8,6 +8,7 @@ import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkFrontmatter from "remark-frontmatter";
 import type { Heading } from "mdast";
+import { CONFIG } from "../config.js";
 import type { CodeSpan } from "../types.js";
 
 export interface HeadingDraft {
@@ -65,6 +66,16 @@ export interface ParseResult {
    */
   codeSpans: CodeSpan[];
   /**
+   * 全文短强调区间（2026-12-13）：mdast 非标题内的短 `strong` 节点（去空白后码点数 ≤ CONFIG.searchTagStrongMaxChars），
+   * 按 offset 升序、已合并。供大纲 tags 给作者主动强调的短概念加权，跳过整句加粗。
+   */
+  strongSpans: CodeSpan[];
+  /**
+   * 全文链接/图片目标 URL 区间（2026-12-13）：mdast `link`/`image` 的目标地址部分与 `definition` 节点，
+   * 按 offset 升序、已合并。供大纲 tags 扣除链接目标里的域名、路径哈希与 query 参数，保留可见链接文本。
+   */
+  urlSpans: CodeSpan[];
+  /**
    * 解码正文的 Unicode 码点数（`for...of` 计，非 UTF-16 码元）：DESIGN 20261121 outline 的
    * `file_meta.char_count` 用它。解析期算一次，随 ParsedDoc 缓存，避免每次 outline 重扫。
    */
@@ -83,22 +94,88 @@ function countCodePoints(text: string): number {
 
 const parser = unified().use(remarkParse).use(remarkFrontmatter, ["yaml"]);
 
-/**
- * 递归收集代码节点区间（mdast code / inlineCode）：按 position 的 offset 取，**不用行号**——
- * CR-only 行尾那类文档的 mdast 行号会与产品自己的行表错位，offset 不受影响（2026-11-22 实测）。
- * `code` 的区间含两侧围栏行与语言标记（remark 的 position 覆盖整块），这正是"代码块"该算的范围；
- * `inlineCode` 的区间含两侧反引号。
- */
-function collectCodeSpans(
-  node: { type: string; position?: { start: { offset?: number }; end: { offset?: number } }; children?: unknown[] },
-  out: CodeSpan[],
-): void {
-  if (node.type === "code" || node.type === "inlineCode") {
-    const start = node.position?.start.offset;
-    const end = node.position?.end.offset;
-    if (typeof start === "number" && typeof end === "number" && end > start) out.push({ start, end });
+type AstNode = {
+  type: string;
+  value?: unknown;
+  position?: { start: { offset?: number }; end: { offset?: number } };
+  children?: unknown[];
+};
+
+/** 递归提取 mdast 子树纯文本（用于判断 strong 节点码点长度） */
+function inlinePlainText(node: AstNode): string {
+  if (typeof node.value === "string") return node.value;
+  if (!Array.isArray(node.children)) return "";
+  return (node.children as AstNode[]).map(inlinePlainText).join("");
+}
+
+/** 合法 offset 区间推入列表 */
+function pushNodeSpan(node: AstNode, out: CodeSpan[]): void {
+  const start = node.position?.start.offset;
+  const end = node.position?.end.offset;
+  if (typeof start === "number" && typeof end === "number" && end > start) out.push({ start, end });
+}
+
+interface CollectedSpans {
+  code: CodeSpan[];
+  strong: CodeSpan[];
+  url: CodeSpan[];
+}
+
+/** 节点起止 offset（缺 position 或零宽返回 undefined） */
+function nodeBounds(node: AstNode): CodeSpan | undefined {
+  const start = node.position?.start.offset;
+  const end = node.position?.end.offset;
+  return typeof start === "number" && typeof end === "number" && end > start ? { start, end } : undefined;
+}
+
+/** 收集 mdast link 节点的 `(url)` 目标区间（空链接收集整段，非空保留可见链接文本） */
+function collectLinkUrlSpan(node: AstNode, bounds: CodeSpan, out: CodeSpan[]): void {
+  const children = (node.children ?? []) as AstNode[];
+  if (children.length === 0) {
+    out.push(bounds);
+    return;
   }
-  for (const child of (node.children ?? []) as Array<typeof node>) collectCodeSpans(child, out);
+  const lastEnd = children[children.length - 1]?.position?.end.offset;
+  if (typeof lastEnd === "number" && lastEnd < bounds.end) out.push({ start: lastEnd, end: bounds.end });
+}
+
+/** 收集 mdast link/image 目标地址与 definition 区间（仅排除 URL 目标，保留可见链接文本） */
+function collectUrlSpan(node: AstNode, source: string, out: CodeSpan[]): void {
+  const bounds = nodeBounds(node);
+  if (!bounds) return;
+  if (node.type === "definition") {
+    out.push(bounds);
+  } else if (node.type === "image") {
+    const sep = source.indexOf("](", bounds.start);
+    if (sep >= bounds.start && sep < bounds.end) out.push({ start: sep, end: bounds.end });
+  } else {
+    collectLinkUrlSpan(node, bounds, out);
+  }
+}
+
+/** 单节点区间归类（与遍历分离，控制圈复杂度） */
+function classifyNodeSpan(node: AstNode, source: string, out: CollectedSpans, insideHeading: boolean): void {
+  if (node.type === "code" || node.type === "inlineCode") {
+    pushNodeSpan(node, out.code);
+  } else if (!insideHeading && node.type === "strong") {
+    if (countCodePoints(inlinePlainText(node).trim()) <= CONFIG.searchTagStrongMaxChars) {
+      pushNodeSpan(node, out.strong);
+    }
+  } else if (node.type === "link" || node.type === "image" || node.type === "definition") {
+    collectUrlSpan(node, source, out.url);
+  }
+}
+
+/**
+ * 单趟递归收集 mdast 区间（按 position offset，不用行号，防 CR-only 行尾错位）：
+ * - `code` / `inlineCode` → `code`（含两侧围栏或反引号）
+ * - 非标题内的短 `strong`（码点数 ≤ CONFIG.searchTagStrongMaxChars）→ `strong`
+ * - `link`/`image` 目标 URL 与 `definition` → `url`
+ */
+function collectSpans(node: AstNode, source: string, out: CollectedSpans, inHeading = false): void {
+  const insideHeading = inHeading || node.type === "heading";
+  classifyNodeSpan(node, source, out, insideHeading);
+  for (const child of (node.children ?? []) as AstNode[]) collectSpans(child, source, out, insideHeading);
 }
 
 /** 排序并合并相邻/重叠区间：判据只关心"某位置是否落在代码里"，合并后二分一次就够 */
@@ -158,12 +235,12 @@ export function parseStructure(source: string): ParseResult {
   const flat: Array<{ level: number; text: string; raw: string; startLine: number }> = [];
   const blocks: BlockSpan[] = [];
   const paragraphs: Span[] = [];
-  const codeSpans: CodeSpan[] = [];
+  const spans: CollectedSpans = { code: [], strong: [], url: [] };
   let frontmatter: Record<string, string> | undefined;
   let frontmatterRaw: string | undefined;
   let frontmatterRange: Span | undefined;
 
-  collectCodeSpans(tree, codeSpans);
+  collectSpans(tree, source, spans);
 
   for (const node of tree.children) {
     const pos = node.position;
@@ -212,8 +289,10 @@ export function parseStructure(source: string): ParseResult {
     headings: roots,
     blocks,
     paragraphs,
-    // 代码区间：整棵树递归收（代码可在列表项、引用块里嵌套），按 offset 排序合并
-    codeSpans: mergeSpans(codeSpans),
+    // 代码、短强调与链接目标区间：整棵树单趟递归收集，按 offset 排序合并
+    codeSpans: mergeSpans(spans.code),
+    strongSpans: mergeSpans(spans.strong),
+    urlSpans: mergeSpans(spans.url),
     ...(frontmatter && Object.keys(frontmatter).length > 0 ? { frontmatter } : {}),
     ...(frontmatterRaw && frontmatterRaw.trim().length > 0 ? { frontmatterRaw } : {}),
     // 空块（`---\n---`）无内容可命中，只在整个块有实际原文时才记录区间，避免误报 [frontmatter]

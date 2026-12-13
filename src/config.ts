@@ -230,6 +230,20 @@ export const CONFIG = {
    */
   searchTagCodeWordsDrop: true,
   /**
+   * 大纲 tags 打分与动态截断参数（2026-12-13 基于 26 篇真实文档仿真标定）：
+   * - `searchTagIdfWeight`：温和 IDF 权重，得分 = `tf × (1 + 0.35·ln((N+1)/(df+1))) × strongBoost`；
+   *   线性 tf 保证反复出现的核心主题不被孤立路人词压过，温和 IDF 让本节独有的专有名词在同频或略低频时脱颖而出。
+   * - `searchTagStrongBoost`：正文中短 `mdast` `strong` 强调词组（码点数 ≤ `searchTagStrongMaxChars`）的加权倍数；
+   *   限制在 12 码点以内避免把整句加粗口号里的普通词顶上来。
+   * - `searchTagMinPRatio`：相对本节最高分 `s_max` 的动态截断比例（`min_p`），主次悬殊时宁缺毋滥，不拿低频词凑满 5 个。
+   * - `searchTagTf1MinSectionWords`：有效候选总词次 ≥ 本值的非超短节中，无加粗的孤立 `tf=1` 词不入场。
+   */
+  searchTagIdfWeight: 0.35,
+  searchTagStrongBoost: 1.25,
+  searchTagStrongMaxChars: 12,
+  searchTagMinPRatio: 0.45,
+  searchTagTf1MinSectionWords: 25,
+  /**
    * 结构质量评分权重（M2，设计 §5.4A）。**当前为实验性特性（2026-10-16 裁定，默认关）**。
    * 2026-10-17 已完成第一批口径重校准：衔接率与离散度改用词级切分（锁 ICU，不跟随 jieba），
    * 中英直译 en/zh 总分比从 1.233 收敛到 0.981；端点按总分分布对齐重标，0.3 / 0.6 阈值语义不变。

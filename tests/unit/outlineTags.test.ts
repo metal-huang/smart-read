@@ -20,8 +20,8 @@ const doc = (wordTf: Record<string, number>): SearchSectionDoc => ({
 });
 
 describe("排序与上限", () => {
-  it("按词频降序取 top N；同频按码元字典序（跨环境确定）", () => {
-    const tags = sectionTags(doc({ install: 5, npm: 3, beta: 2, alpha: 2, config: 1 }), new Map(), 3, OPTS);
+  it("按得分降序取 top N；同分按码元字典序（跨环境确定）", () => {
+    const tags = sectionTags(doc({ install: 5, npm: 4, beta: 3, alpha: 3, config: 3 }), new Map(), 3, OPTS);
     expect(tags).toEqual(["install", "npm", "alpha", "beta", "config"]);
   });
 
@@ -43,7 +43,7 @@ describe("排序与上限", () => {
 
 describe("标题回声扣除（裁定 T6：先扣后滤）", () => {
   it("标题词全额扣除，正文独有词登顶", () => {
-    const tags = sectionTags(doc({ 配置: 3, install: 5, npm: 2 }), new Map([["配置", 3]]), 3, OPTS, new Set(["配置"]));
+    const tags = sectionTags(doc({ 配置: 3, install: 5, npm: 3 }), new Map([["配置", 3]]), 3, OPTS, new Set(["配置"]));
     expect(tags).toEqual(["install", "npm"]);
   });
 
@@ -68,14 +68,29 @@ describe("候选过滤（取值依据见 IMPL）", () => {
     expect(tags).toEqual(["install"]);
   });
 
-  it("CJK 整词虚词黑名单剔除（裁定 T5：只拦整词，不按字过滤）", () => {
-    const tags = sectionTags(doc({ 为什么: 50, 这些: 40, 如果: 30, 安装: 1 }), new Map(), 3, OPTS);
+  it("CJK 整词虚词黑名单剔除（裁定 T5 + 2026-12-13 闭类虚词扩充：只拦整词，不按字过滤）", () => {
+    const tags = sectionTags(
+      doc({ 为什么: 50, 这些: 40, 如果: 30, 一个: 25, 一种: 20, 是否: 18, 需要: 15, 通过: 12, 使用: 10, 安装: 1 }),
+      new Map(),
+      3,
+      OPTS,
+    );
     expect(tags).toEqual(["安装"]);
   });
 
-  it("含功能字的词典整词保留（「会议」「可见」是正当标签——与旧按字过滤的分界）", () => {
-    const tags = sectionTags(doc({ 会议: 50, 可见: 40 }), new Map(), 3, OPTS);
-    expect(tags).toEqual(["会议", "可见"]);
+  it("含功能字的词典整词与技术实词/动名词保留（「会议」「可见」「结构」「并发」「降级」均不被误杀）", () => {
+    const tags = sectionTags(doc({ 会议: 10, 可见: 10, 结构: 10, 并发: 10, 降级: 10 }), new Map(), 3, OPTS);
+    expect(tags).toEqual(["会议", "可见", "并发", "结构", "降级"]);
+  });
+
+  it("泛化轻动词过滤（让高频名词与技术概念浮出）", () => {
+    const tags = sectionTags(
+      doc({ 提供: 50, 包含: 40, 认为: 30, 支持: 25, provide: 20, include: 15, 缓存: 2, 协议: 1 }),
+      new Map(),
+      3,
+      OPTS,
+    );
+    expect(tags).toEqual(["缓存", "协议"]);
   });
 
   it("df 比率 > 0.5 的词剔除（遍布各节无区分度）；恰好 0.5 保留", () => {
@@ -98,13 +113,13 @@ describe("候选过滤（取值依据见 IMPL）", () => {
     expect(tags).toEqual(["安装"]);
   });
 
-  it("同频决胜先按 df 降序（更有全文档代表性的靠前），再按码元字典序", () => {
+  it("温和 TF-IDF：同频时本节更稀缺（df 更小）的专有名词优先，再按码元字典序", () => {
     const df = new Map([
       ["beta", 2], // 2/4 = 0.5，比率闸恰好放行
       ["alpha", 1],
     ]);
     const tags = sectionTags(doc({ beta: 2, alpha: 2 }), df, 4, OPTS);
-    expect(tags).toEqual(["beta", "alpha"]); // df 降序压过字典序
+    expect(tags).toEqual(["alpha", "beta"]); // 稀缺词 alpha（df=1）IDF 更高
   });
 });
 
@@ -212,7 +227,7 @@ describe("codeWordCounts：逐行分布（与 wordTf 同源）", () => {
 
 describe("buildAllTags 端到端（数据源 = wordTf，裁定 T1）", () => {
   it("每个建档桶都有条目；tags 内容与逐节调用一致", () => {
-    const text = ["# Alpha", "install install install npm", "## Beta", "config config install"].join("\n");
+    const text = ["# Alpha", "install install npm", "## Beta", "config config install"].join("\n");
     const p = indexSections(parseStructure(text));
     const ls = buildLineStarts(text);
     const idx = buildSearchIndex(p.roots, text, ls);
@@ -251,5 +266,97 @@ describe("buildAllTags 端到端（数据源 = wordTf，裁定 T1）", () => {
     const p = indexSections(parseStructure(text));
     const idx = buildSearchIndex(p.roots, text, buildLineStarts(text));
     expect(buildAllTags(idx, OPTS).get("s-安装")).toEqual([]);
+  });
+});
+
+describe("min_p 动态截断、孤立 tf=1 门槛与 mdast 短 strong 加权（2026-12-13）", () => {
+  it("min_p 截断：主次悬殊时不拿低频词凑满 5 个", () => {
+    const tags = sectionTags(doc({ cache: 10, lock: 8, stray1: 2, stray2: 1, stray3: 1 }), new Map(), 3, OPTS);
+    expect(tags).toEqual(["cache", "lock"]);
+  });
+
+  it("非超短节过滤无加粗的孤立 tf=1 词，但保留短强调加权的 tf=1 代表词", () => {
+    const filler = Object.fromEntries(Array.from({ length: 24 }, (_, i) => [`noise${i}`, 1]));
+    const tags = sectionTags(doc({ ...filler, protocol: 2, sentinel: 1 }), new Map(), 3, OPTS, undefined, {
+      strongWords: new Set(["sentinel"]),
+    });
+    expect(tags).toEqual(["protocol", "sentinel"]);
+  });
+
+  it("端到端 mdast：短 **加粗** 概念（≤12 码点）获加权，整句加粗（>12 码点）不获加权", () => {
+    const filler = Array.from({ length: 24 }, (_, i) => `filler${i}`).join(" ");
+    const text = [
+      "# 设计",
+      "## 并发控制",
+      `cache cache protocol protocol ${filler} **sentinel** **this whole bolded sentence exceeds twelve characters with slogan**`,
+      "## 其他",
+      "cache protocol cache protocol",
+      "## 附录",
+      "metrics logs",
+      "## 结语",
+      "summary notes",
+    ].join("\n");
+    const parsed = parseStructure(text);
+    const p = indexSections(parsed);
+    const idx = buildSearchIndex(p.roots, text, buildLineStarts(text), {
+      codeSpans: parsed.codeSpans,
+      strongSpans: parsed.strongSpans,
+    });
+    const tags = buildAllTags(idx, OPTS).get("s-设计--并发控制") ?? [];
+    expect(tags).toContain("sentinel");
+    expect(tags).not.toContain("slogan");
+  });
+
+  it("十六进制哈希与 URL 协议骨架词过滤，同时保留 0x 错误码与常见技术标识", () => {
+    const tags = sectionTags(
+      doc({
+        "078babd7": 10,
+        "59495dbfa5359e83cc49": 10,
+        "918e22f": 10,
+        https: 10,
+        http: 10,
+        www: 10,
+        "0xc0000005": 3,
+        utf8: 3,
+        base64: 3,
+        sha256: 3,
+      }),
+      new Map(),
+      3,
+      OPTS,
+    );
+    expect(tags).toEqual(["0xc0000005", "base64", "sha256", "utf8"]);
+  });
+
+  it("端到端 mdast urlSpans：扣除链接与图片目标 URL 噪声，保留可见链接文本与正文词", () => {
+    const text = [
+      "# 音频攻击",
+      "## 演示",
+      "![动图封面](../_images/59/59495dbfa5359e83cc49.jpg)",
+      "[](https://vdn3.vzuu.com/HD/b01319e6-f6c9.mp4?auth_key=abc&c=avc.0.0)",
+      "[开源仓库](https://github.com/example/demo?token=xyz)",
+      "波形 波形 频率 频率",
+      "",
+      "[ref]: https://cdn.example.com/static/banner.webp",
+    ].join("\n");
+    const parsed = parseStructure(text);
+    const p = indexSections(parsed);
+    const idx = buildSearchIndex(p.roots, text, buildLineStarts(text), {
+      codeSpans: parsed.codeSpans,
+      strongSpans: parsed.strongSpans,
+      urlSpans: parsed.urlSpans,
+    });
+    const tags = buildAllTags(idx, OPTS).get("s-音频攻击--演示") ?? [];
+    expect(tags).toContain("波形");
+    expect(tags).toContain("频率");
+    for (const noise of ["auth_key", "avc", "vzuu", "mp4", "jpg", "webp", "token", "cdn"]) {
+      expect(tags).not.toContain(noise);
+    }
+  });
+
+  it("全节均为 tf=1 的扁平清单节不剃空（仅在存在 tf>=2 或加粗锚点时才过滤普通 tf=1）", () => {
+    const checklist = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`item_${i}`, 1]));
+    const tags = sectionTags(doc(checklist), new Map(), 3, OPTS);
+    expect(tags).toHaveLength(5);
   });
 });

@@ -186,6 +186,8 @@ function buildParsedDoc(
   const search = buildSearchIndex(indexed.roots, source, lineStarts, {
     tokenizer: tagTokenizer,
     codeSpans: parse.codeSpans,
+    strongSpans: parse.strongSpans,
+    urlSpans: parse.urlSpans,
   });
   // DESIGN 20261118：frontmatterRange 透传给 search 索引，供语法模式的 tag 行判定与结构奖励
   search.frontmatterRange = parse.frontmatterRange;

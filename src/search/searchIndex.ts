@@ -56,6 +56,10 @@ export interface SearchIndexOptions {
   tokenizer?: WordTokenizer;
   /** 全文代码区间（tags 的代码块词判据，2026-11-22 DESIGN §四）；缺省 = 无代码区间 */
   codeSpans?: readonly CodeSpan[];
+  /** 全文短强调区间（tags 的短强调加权，2026-12-13）；缺省 = 无短强调区间 */
+  strongSpans?: readonly CodeSpan[];
+  /** 全文链接/图片目标 URL 区间（tags 扣除链接目标噪声，2026-12-13）；缺省 = 无链接目标区间 */
+  urlSpans?: readonly CodeSpan[];
 }
 
 export function buildSearchIndex(
@@ -133,6 +137,8 @@ export function buildSearchIndex(
     source,
     lineStarts,
     codeSpans: [...(opts.codeSpans ?? [])],
+    strongSpans: [...(opts.strongSpans ?? [])],
+    urlSpans: [...(opts.urlSpans ?? [])],
   };
 }
 
