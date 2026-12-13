@@ -96,7 +96,7 @@ DESIGN §四-2 明确「不附固定教学样例（即现 `outlineHints` 的 sec
 
 ## 八、A/B 冷启动实测：去掉教学样例对调用成功率的影响（2026-11-17）
 
-用户要求用真实 Agent 验证「默认不发样例后，调用成功率是否受影响」。用 `bench/eval/cold-start.ts` 跑真实 Claude CLI agent，语料 `<local-corpus>`，9 个用例；A 臂=新版（默认无样例，HEAD `dc6bbf7`），B 臂=旧版（有样例，worktree `3088ab7`）。每臂 `--max-budget-usd=1.00 --timeout-ms=180000`，9/9 无超时无超预算，两臂均 exit 0。
+用户要求用真实 Agent 验证「默认不发样例后，调用成功率是否受影响」。用 `bench/eval/cold-start.ts` 跑真实 Claude CLI agent，语料 `<本地语料目录>`，9 个用例；A 臂=新版（默认无样例，HEAD `dc6bbf7`），B 臂=旧版（有样例，worktree `3088ab7`）。每臂 `--max-budget-usd=1.00 --timeout-ms=180000`，9/9 无超时无超预算，两臂均 exit 0。
 
 先验证自变量真实生效：同一用例 outline 响应的 `next_actions_hint`，B 臂含两条教学样例（section+search），A 臂只剩功能 hint、两条样例缺失——证明 `include_hints` 默认 false 确已生效。
 
