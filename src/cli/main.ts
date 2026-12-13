@@ -31,6 +31,7 @@
  * 早期版本在 `createRuntime()` 里直接 `process.stderr.write`，那让 in-process 调用看不到那条诊断，
  * 也把"IO 在入口"的约定打了个洞。
  */
+import { resolve } from "node:path";
 import { handleOutline, handleSection, handleSearch } from "../router.js";
 import { Runtime } from "../runtime.js";
 import { resolveTagTokenizer } from "../search/wordTokenizer.js";
@@ -63,10 +64,24 @@ function codeForError(envelope: Envelope): number {
   return envelope.doc_version === undefined ? EXIT_USAGE : EXIT_NOT_FOUND;
 }
 
-/** 业务失败原因的 stderr 单行化：`error` 本身已是一句人话，不套 JSON、不加字段名，并改写为 CLI 语法 */
-function errorLine(envelope: Envelope): string {
-  return diag(adaptDiagForCli(envelope.error ?? "the request failed"));
+/** 为目标文件路径生成需原样保护的字面量形态（含原样、绝对路径与正斜杠显示形），防含空格路径被误改 */
+function protectedPathsFor(inputPath: string): string[] {
+  const abs = resolve(inputPath);
+  return [inputPath, abs, abs.replace(/\\/g, "/")];
 }
+
+/** 业务失败或 payload 异常时的统一失败 CliRun 构造 */
+const errorRun = (envelope: Envelope, protectedPaths: readonly string[]): CliRun => ({
+  stdout: "",
+  stderr: [diag(adaptDiagForCli(envelope.error ?? "the request failed", protectedPaths))],
+  code: codeForError(envelope),
+});
+
+const internalErrorRun = (detail: string): CliRun => ({
+  stdout: "",
+  stderr: [diag(`internal error: ${detail}`)],
+  code: EXIT_USAGE,
+});
 
 /**
  * notices 的**选择性**转发（2026-11-14 审查返修）。
@@ -102,8 +117,8 @@ const isActionableNotice = (notice: string): boolean =>
   !notice.startsWith("Search line presentation:") && NOTICE_MARKERS.some((m) => notice.includes(m));
 
 /** 取本响应里"请求未被原样满足"类的 notice，并改写为 CLI 语法 */
-function actionableNotices(envelope: Envelope): string[] {
-  return (envelope.notices ?? []).filter(isActionableNotice).map((n) => diag(adaptDiagForCli(n)));
+function actionableNotices(envelope: Envelope, protectedPaths: readonly string[]): string[] {
+  return (envelope.notices ?? []).filter(isActionableNotice).map((n) => diag(adaptDiagForCli(n, protectedPaths)));
 }
 
 /**
@@ -142,19 +157,12 @@ async function runOutline(
     },
     rt,
   );
-  if (envelope.error !== undefined) {
-    return { stdout: "", stderr: [errorLine(envelope)], code: codeForError(envelope) };
-  }
+  const protectedPaths = protectedPathsFor(options.path);
+  if (envelope.error !== undefined) return errorRun(envelope, protectedPaths);
   const window = outlineWindowText(envelope);
-  if (window === null) {
-    return {
-      stdout: "",
-      stderr: [diag("internal error: outline payload has no structure.outline text")],
-      code: EXIT_USAGE,
-    };
-  }
+  if (window === null) return internalErrorRun("outline payload has no structure.outline text");
   const out = emit(composeOutput(window.text));
-  const stderr = [...out.stderr, ...actionableNotices(envelope)];
+  const stderr = [...out.stderr, ...actionableNotices(envelope, protectedPaths)];
   if (window.truncated && window.nextFromLine !== null) {
     // 续读必须同时给游标与戳：MCP 的 outline schema 对 outline_from_line 挂了「doc_version 必填」
     // 的 refine，只给游标会吃 -32602。所以这条指引把两个值都印全——印一条照抄就失败的指引
@@ -196,19 +204,12 @@ async function runSection(
     },
     rt,
   );
-  if (envelope.error !== undefined) {
-    return { stdout: "", stderr: [errorLine(envelope)], code: codeForError(envelope) };
-  }
+  const protectedPaths = protectedPathsFor(options.path);
+  if (envelope.error !== undefined) return errorRun(envelope, protectedPaths);
   const section = sectionText(envelope);
-  if (section === null) {
-    return {
-      stdout: "",
-      stderr: [diag("internal error: section payload has no content text")],
-      code: EXIT_USAGE,
-    };
-  }
+  if (section === null) return internalErrorRun("section payload has no content text");
   const out = emit(composeOutput(section.content));
-  const stderr = [...out.stderr, ...actionableNotices(envelope)];
+  const stderr = [...out.stderr, ...actionableNotices(envelope, protectedPaths)];
   if (section.truncated && section.nextOffset !== null) {
     stderr.push(diag(`content truncated; continue with --content-offset ${section.nextOffset}`));
   }
@@ -239,22 +240,15 @@ async function runSearch(
     },
     rt,
   );
-  if (envelope.error !== undefined) {
-    return { stdout: "", stderr: [errorLine(envelope)], code: codeForError(envelope) };
-  }
+  const protectedPaths = protectedPathsFor(options.path);
+  if (envelope.error !== undefined) return errorRun(envelope, protectedPaths);
   const found = searchText(envelope);
-  if (found === null) {
-    return {
-      stdout: "",
-      stderr: [diag("internal error: search payload has no results text or hit counts")],
-      code: EXIT_USAGE,
-    };
-  }
+  if (found === null) return internalErrorRun("search payload has no results text or hit counts");
   if (found.totalHits === 0) {
     return { stdout: "", stderr: [diag(`no hits for ${JSON.stringify(options.query)}`)], code: EXIT_NOT_FOUND };
   }
   const out = emit(composeOutput(found.text));
-  const stderr = [...out.stderr, ...actionableNotices(envelope)];
+  const stderr = [...out.stderr, ...actionableNotices(envelope, protectedPaths)];
   if (found.truncated) {
     stderr.push(
       diag(

@@ -4,35 +4,48 @@
  * 只作用于 CLI stderr 诊断文本，不碰 stdout（stdout 与 MCP payload 逐字节一致），
  * 也不改核心层对 MCP 客户端返回的原始英文 error / notices。
  *
- * 安全边界（2026-12-13 对抗审查返修）：
+ * 安全边界（2026-12-13 两轮对抗审查返修）：
  * - 调用表达式 `smart_read_section(...)` 按平衡括号 + 引号感知扫描，避免 `path="/tmp/foo(1).md"` 截断残片；
- * - 引号内字面量（`"..."` / `'...'`）与含路径分隔符的路径 token（如 `/tmp/smart_read_section.md`）
- *   一律原样保护，永不误改用户路径、章节标题或查询词。
+ * - 英文撇号（如 `section's` / `Bob's`）不被当作未闭合单引号字面量，避免吞掉后续合法翻译；
+ * - 双引号字面量、独立单引号字面量、含路径分隔符的路径 token（含内部撇号如 `/tmp/bob's-doc_version.md`），
+ *   以及调用方传入的精确路径字面量（支持含空格未加引号的路径）一律原样保护，永不误改用户原文。
  */
 
-/** 给定开头引号下标 `start`，返回配对闭合引号的下标（跳反斜杠转义）；未闭合返回末尾下标 */
-function skipQuotedLiteral(text: string, start: number): number {
+const isWordChar = (ch: string | undefined): boolean => ch !== undefined && /[A-Za-z0-9_]/.test(ch);
+
+/**
+ * 给定开头引号下标 `start`，返回配对闭合引号的下标（跳反斜杠转义）；
+ * 若不是合法引号字面量（如英文撇号 `section's`）或未闭合，返回 -1。
+ */
+function findQuotedLiteralEnd(text: string, start: number): number {
   const quote = text[start];
+  if (quote === "'" && isWordChar(text[start - 1])) return -1;
   for (let i = start + 1; i < text.length; i++) {
     if (text[i] === "\\") {
       i++;
-    } else if (text[i] === quote) {
-      return i;
+      continue;
     }
+    if (text[i] === quote && (quote === '"' || !isWordChar(text[i + 1]))) return i;
   }
-  return text.length - 1;
+  return -1;
 }
 
-/** 从 `openIdx` 的 `(` 开始按平衡括号扫描，跳过引号内括号；未闭合返回 -1 */
+/** 若 `idx` 处是合法引号字面量起点则返回其闭合下标，否则返回 -1 */
+const quotedEndAt = (text: string, idx: number): number =>
+  text[idx] === '"' || text[idx] === "'" ? findQuotedLiteralEnd(text, idx) : -1;
+
+/** 从 `openIdx` 的 `(` 开始按平衡括号扫描，跳过合法引号内括号；未闭合返回 -1 */
 function findBalancedParenEnd(text: string, openIdx: number): number {
   let depth = 0;
   for (let i = openIdx; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === '"' || ch === "'") {
-      i = skipQuotedLiteral(text, i);
-    } else if (ch === "(") {
+    const qEnd = quotedEndAt(text, i);
+    if (qEnd !== -1) {
+      i = qEnd;
+      continue;
+    }
+    if (text[i] === "(") {
       depth++;
-    } else if (ch === ")") {
+    } else if (text[i] === ")") {
       depth--;
       if (depth === 0) return i;
     }
@@ -40,17 +53,17 @@ function findBalancedParenEnd(text: string, openIdx: number): number {
   return -1;
 }
 
-/** 仅保留参数串中引号之外的片段，避免误读路径或标题里的同名子串 */
+/** 仅保留参数串中合法引号之外的片段，避免误读路径或标题里的同名子串 */
 function stripQuotedLiterals(text: string): string {
   let out = "";
   for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === '"' || ch === "'") {
-      i = skipQuotedLiteral(text, i);
+    const qEnd = quotedEndAt(text, i);
+    if (qEnd !== -1) {
+      i = qEnd;
       out += " ";
-    } else {
-      out += ch;
+      continue;
     }
+    out += text[i];
   }
   return out;
 }
@@ -86,9 +99,9 @@ function replaceBalancedSectionCalls(text: string): string {
   let out = "";
   let cursor = 0;
   for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === '"' || ch === "'") {
-      i = skipQuotedLiteral(text, i);
+    const qEnd = quotedEndAt(text, i);
+    if (qEnd !== -1) {
+      i = qEnd;
       continue;
     }
     const closeIdx = matchBalancedSectionCall(text, i);
@@ -124,15 +137,32 @@ function rewriteUnprotectedProse(prose: string): string {
     .replace(/\binclude_hints\b/g, "--include-hints");
 }
 
-/** 匹配需原样保护的片段：双/单引号字面量，或含 `/` / `\` 的文件路径 token */
-const PROTECTED_SPAN = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'()]*[/\\][^\s"']*/g;
+/**
+ * 匹配需原样保护的片段：
+ * 1. 双引号字面量 `"..."`
+ * 2. 边界独立的单引号字面量 `'...'`（不匹配英文撇号 `section's` / `Bob's`）
+ * 3. 含 `/` 或 `\` 的路径 token（允许路径内部出现词内撇号如 `/tmp/bob's-doc_version.md`）
+ */
+const PROTECTED_SPAN_SOURCE =
+  "\"(?:\\\\.|[^\"\\\\])*\"|(?<![A-Za-z0-9_])'(?:\\\\.|[^'\\\\])*'(?![A-Za-z0-9_])|[^\\s\"'()]*[/\\\\](?:[^\\s\"']|'(?=[A-Za-z0-9_]))+";
+
+const escapeRegex = (literal: string): string => literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function buildProtectedPattern(protectedLiterals?: readonly string[]): RegExp {
+  const unique = [...new Set((protectedLiterals ?? []).filter((s) => s.length > 0))].sort(
+    (a, b) => b.length - a.length,
+  );
+  if (unique.length === 0) return new RegExp(PROTECTED_SPAN_SOURCE, "g");
+  return new RegExp(`${unique.map(escapeRegex).join("|")}|${PROTECTED_SPAN_SOURCE}`, "g");
+}
 
 /** 将 MCP 诊断句中的工具名与 snake_case 入参名翻译为 CLI 等价表达，同时保护路径与引号原文 */
-export function adaptDiagForCli(message: string): string {
+export function adaptDiagForCli(message: string, protectedLiterals?: readonly string[]): string {
   const withCallsRewritten = replaceBalancedSectionCalls(message);
+  const pattern = buildProtectedPattern(protectedLiterals);
   let out = "";
   let lastIdx = 0;
-  for (const match of withCallsRewritten.matchAll(PROTECTED_SPAN)) {
+  for (const match of withCallsRewritten.matchAll(pattern)) {
     const start = match.index;
     if (start > lastIdx) {
       out += rewriteUnprotectedProse(withCallsRewritten.slice(lastIdx, start));

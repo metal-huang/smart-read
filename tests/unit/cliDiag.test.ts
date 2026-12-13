@@ -49,4 +49,33 @@ describe("adaptDiagForCli：翻译 MCP 术语同时保护用户原文", () => {
     expect(out).toContain('"smart_read_section(section_line=1)"');
     expect(out).toContain("check smart-read <file>");
   });
+
+  it("英文撇号（section's / Bob's）不阻塞后续 smart_read_section(...) 或 doc_version 翻译", () => {
+    const msg1 =
+      'The section\'s preamble can be read with smart_read_section(section_line=1, path="/tmp/a.md", doc_version="abc")';
+    expect(adaptDiagForCli(msg1)).toBe("The section's preamble can be read with smart-read <file> --line 1");
+
+    const msg2 =
+      "The supplied coordinate (line 99) does not match this section's current coordinates (doc_version was not compared): \"Bob's Notes\" now spans lines 1-5; content was read anyway";
+    const out2 = adaptDiagForCli(msg2);
+    expect(out2).toContain("(--doc-version was not compared)");
+    expect(out2).toContain('"Bob\'s Notes"');
+
+    const msg3 = "It's missing section_line=1 because file's missing";
+    expect(adaptDiagForCli(msg3)).toBe("It's missing --line 1 because file's missing");
+  });
+
+  it("保护路径中含撇号或空格的未加引号文件路径", () => {
+    const msg1 = "File not found or inaccessible: /tmp/bob's-doc_version.md. Check section_line=1";
+    const out1 = adaptDiagForCli(msg1);
+    expect(out1).toContain("/tmp/bob's-doc_version.md");
+    expect(out1).toContain("Check --line 1");
+
+    const spacePath = "D:/My Docs/my doc_version smart_read_section.md";
+    const msg2 = `No section in ${spacePath} matches heading "Intro". Copyable coordinates: section_line=1`;
+    const out2 = adaptDiagForCli(msg2, [spacePath]);
+    expect(out2).toContain(spacePath);
+    expect(out2).toContain("--line 1");
+    expect(out2).not.toContain("section_line=1");
+  });
 });

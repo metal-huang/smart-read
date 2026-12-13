@@ -80,7 +80,7 @@ smart-read <file.md> --search "/regex/i" --limit 8
   - `--context N`: include `N` surrounding lines per hit.
   - `--case-sensitive`: case-sensitive matching (default is case-insensitive).
   - `--rank bm25|structure`: rank by BM25 relevance (`bm25`, default) or BM25 plus structural bonuses for title/shallow-heading/tag hits (`structure`; in regex mode, orders hits by section depth then line).
-  - Values starting with `-`: use `--search=-pattern` so the leading dash is not parsed as a flag.
+  - Values starting with `-`: use `--search="-exclude keep"` when starting a query with an exclusion term (queries cannot consist solely of exclusions), or escape/quote a literal leading dash (`--search="\-pattern"` or `--search='"-pattern"'`) so it is neither parsed as a CLI flag nor treated as an exclusion.
 
 ## Output, Exit Codes & Safety
 
