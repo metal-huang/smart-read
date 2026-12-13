@@ -1,6 +1,11 @@
 # SmartRead
 
-[English](README.md) · 中文
+[![CI](https://github.com/metal-huang/smart-read/actions/workflows/ci.yml/badge.svg)](https://github.com/metal-huang/smart-read/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/smart-read)](https://www.npmjs.com/package/smart-read)
+[![node](https://img.shields.io/node/v/smart-read)](https://nodejs.org)
+[![license](https://img.shields.io/npm/l/smart-read)](https://github.com/metal-huang/smart-read/blob/main/LICENSE)
+
+[English](https://github.com/metal-huang/smart-read/blob/main/README.md) · 中文
 
 **结构感知渐进式文档阅读工具**（统一命令 `smart-read`，同时提供终端 CLI 与 MCP stdio 服务）：先给目录，再按你点的那一节给正文，或用 search 先定位再下钻。方向与 RAG 相反——不在写入时切好块存进库，而是**读取时按文档结构现切**，所以没有任何向量库、没有网络调用、没有落盘缓存（解析缓存只在内存里）。分发产物依赖全部打进 bundle、零运行时依赖，装它不会在你机器上展开一棵依赖树。
 

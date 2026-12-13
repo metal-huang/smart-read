@@ -36,13 +36,14 @@
  */
 import { CONFIG } from "../config.js";
 
-/** 用法说明：只列真实支持的形态（DESIGN §7 不做 `--version` 之外的元命令） */
+/** 用法说明：只列真实支持的形态（含 --help / --version 两个只读元旗标） */
 export const USAGE = [
   "usage: smart-read <file.md> [heading] [--line N] [--search QUERY]",
   "                  [--depth N] [--content-offset N] [--start-from-line N]",
   "                  [--context N] [--limit N] [--case-sensitive] [--rank bm25|structure]",
   "                  [--outline-from-line N --doc-version STAMP] [--frontmatter-raw] [--include-hints]",
   "       smart-read serve    # start MCP server over stdio",
+  "       smart-read --version | --help",
 ].join("\n");
 
 /** 三个动作，与 MCP 三工具一一对应 */

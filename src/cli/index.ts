@@ -15,6 +15,7 @@
 import { parseArgs, USAGE } from "./args.js";
 import { EXIT_USAGE, runCli } from "./main.js";
 import { startStdioServer } from "../stdio.js";
+import { PACKAGE_VERSION } from "../version.js";
 
 /** 下游提前关管道时的错误码：管道场景的正常终止 */
 function isBrokenPipe(error: unknown): boolean {
@@ -33,8 +34,23 @@ function writeChunk(stream: NodeJS.WriteStream, chunk: string): boolean {
   }
 }
 
+/** 处理顶层元旗标（--help / --version）：命中返回退出码，否则返回 null 交常规动作处理 */
+function handleMetaFlag(argv: string[]): number | null {
+  const first = argv[0];
+  if (first !== "--help" && first !== "-h" && first !== "--version" && first !== "-v") return null;
+  if (argv.length > 1) {
+    writeChunk(process.stderr, `smart-read: "${first}" takes no extra arguments\n${USAGE}\n`);
+    return EXIT_USAGE;
+  }
+  const output = first === "--help" || first === "-h" ? `${USAGE}\n` : `smart-read ${PACKAGE_VERSION}\n`;
+  writeChunk(process.stdout, output);
+  return 0;
+}
+
 async function main(): Promise<number> {
   const argv = process.argv.slice(2);
+  const metaCode = handleMetaFlag(argv);
+  if (metaCode !== null) return metaCode;
   if (argv[0] === "serve") {
     if (argv.length > 1) {
       writeChunk(process.stderr, `smart-read: "serve" takes no extra arguments\n${USAGE}\n`);

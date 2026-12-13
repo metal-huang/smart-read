@@ -718,3 +718,38 @@ describe("--rank 与 MCP 对照一致（2026-11-18）", () => {
     expect(r.stderr).toContain("does not apply to the outline action");
   });
 });
+
+describe("只读元旗标（--help / --version）", () => {
+  it("--help 与 -h 打印用法到 stdout 并返回 0", async () => {
+    const results = await Promise.all(["--help", "-h"].map((flag) => runCliProcess([flag])));
+    for (const r of results) {
+      expect(r.code).toBe(0);
+      expect(r.stderr).toBe("");
+      expect(r.stdout).toContain("usage: smart-read");
+      expect(r.stdout).toContain("smart-read serve");
+    }
+  });
+
+  it("--version 与 -v 打印与 package.json 一致的版本号并返回 0", async () => {
+    const pkg = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")) as { version: string };
+    const results = await Promise.all(["--version", "-v"].map((flag) => runCliProcess([flag])));
+    for (const r of results) {
+      expect(r.code).toBe(0);
+      expect(r.stderr).toBe("");
+      expect(r.stdout.trim()).toBe(`smart-read ${pkg.version}`);
+    }
+  });
+
+  it("--help / --version 带多余参数 ⇒ 用法错误退出码 2", async () => {
+    const cases = [
+      ["--help", "extra"],
+      ["--version", "extra"],
+    ];
+    const results = await Promise.all(cases.map((args) => runCliProcess(args)));
+    for (const r of results) {
+      expect(r.code).toBe(2);
+      expect(r.stdout).toBe("");
+      expect(r.stderr).toContain("takes no extra arguments");
+    }
+  });
+});

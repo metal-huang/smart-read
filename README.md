@@ -1,6 +1,11 @@
 # SmartRead
 
-[中文](README.zh-CN.md) · English
+[![CI](https://github.com/metal-huang/smart-read/actions/workflows/ci.yml/badge.svg)](https://github.com/metal-huang/smart-read/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/smart-read)](https://www.npmjs.com/package/smart-read)
+[![node](https://img.shields.io/node/v/smart-read)](https://nodejs.org)
+[![license](https://img.shields.io/npm/l/smart-read)](https://github.com/metal-huang/smart-read/blob/main/LICENSE)
+
+[中文](https://github.com/metal-huang/smart-read/blob/main/README.zh-CN.md) · English
 
 A **structure-aware, progressive document reading tool** (CLI + MCP server): hand it a document, get an outline; pick one row, get that one section. It runs the opposite of RAG — nothing is chunked and stored at write time; the document is cut **at read time** along its own structure. So there is no vector store, no network call, no on-disk cache (the parse cache lives in memory only). What ships is bundled with zero runtime dependencies, so installing it does not unfold a dependency tree on your machine.
 

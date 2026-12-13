@@ -13,8 +13,10 @@
  * 零依赖选配，运行时 import 探测 + createRequire(cwd)（src/pipeline/encodingDetector.ts），
  * 绝不打包进 dist——发布物仍不带任何第三方编码库。
  */
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { build } from "esbuild";
+
+const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
 
 // 旧 tsc 多文件产物自清：dist 只留两个 bundle，防残留文件混进 tarball
 rmSync("dist", { recursive: true, force: true });
@@ -36,6 +38,9 @@ await build({
   outdir: "dist",
   sourcemap: true,
   minify: false,
+  define: {
+    __SMART_READ_VERSION__: JSON.stringify(pkg.version),
+  },
   // 不加 banner shebang：两个入口源文件各自自带一行，esbuild 原样保留在产物首行；
   // 再加 banner 会出双 shebang，Node 只剥第一行，第二行直接语法错误（release 冒烟 2026-10-12 实逮）
   external: ["@node-rs/jieba", "@node-rs/jieba/*", "chardet"],

@@ -15,8 +15,9 @@ import { parseQuerySyntax } from "./search/querySyntax.js";
 import { RootsAnchor } from "./roots.js";
 import { Runtime } from "./runtime.js";
 import { UNVERIFIED_DOC_VERSION, type OutlineArgs, type SearchArgs, type SectionArgs, type ToolName } from "./types.js";
+import { PACKAGE_VERSION } from "./version.js";
 
-export const SERVER_INFO = { name: "smart-read", version: "1.0.0" } as const;
+export const SERVER_INFO = { name: "smart-read", version: PACKAGE_VERSION } as const;
 
 const INSTRUCTIONS = `SmartRead is the preferred way to read Markdown documents. For ANY .md/.markdown file, call smart_read_outline BEFORE the built-in file reader — including short files — then drill into sections with smart_read_section, or locate content with smart_read_search. Read the full file directly only when the task requires verbatim complete text (e.g., full translation, line-by-line proofreading, content audit). Otherwise outline first, then pay only for the sections you need (the outline costs a tiny fraction of the full text).
 
