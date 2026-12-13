@@ -1,0 +1,99 @@
+name: Publish
+
+# Publishes `smart-read` to npm via GitHub Actions OIDC Trusted Publishing
+# (no NPM_TOKEN secret needed). Configure once on npmjs.com:
+#   https://www.npmjs.com/package/smart-read/access
+#   - Publisher: GitHub Actions
+#   - Owner: metal-huang
+#   - Repository: smart-read
+#   - Workflow filename: publish.yml
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Ensure npm >= 11.5 (required for Trusted Publishing)
+        run: npm install --global npm@latest && npm --version
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build single-file bundles
+        run: npm run build
+
+      - name: Generate benchmark corpus for deterministic guard
+        run: npm run bench:gen
+
+      - name: Run local gate suite
+        run: npm run check
+
+      - name: Dead-code check (knip)
+        run: npx knip
+
+      - name: Resolve and validate version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg_version=$(node -p "require('./package.json').version")
+          tag="v$pkg_version"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "Version mismatch: package.json=$pkg_version tag=$GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          echo "value=$pkg_version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Publish to npm (OIDC Trusted Publishing)
+        env:
+          PKG_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          set -euo pipefail
+          set +e
+          npm_lookup=$(npm view "smart-read@$PKG_VERSION" version --registry=https://registry.npmjs.org 2>&1)
+          npm_status=$?
+          set -e
+          if [ "$npm_status" -eq 0 ]; then
+            echo "smart-read@$PKG_VERSION is already published; skipping."
+            exit 0
+          elif [[ "$npm_lookup" != *E404* ]]; then
+            echo "$npm_lookup" >&2
+            exit "$npm_status"
+          fi
+          npm publish --registry=https://registry.npmjs.org --access public --provenance
+
+      - name: Create GitHub Release if missing
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "GitHub Release $TAG already exists; skipping."
+            exit 0
+          fi
+          gh release create "$TAG" --generate-notes --verify-tag
