@@ -14,7 +14,7 @@ SmartRead（`smart-read`）是面向人、脚本与 Agent 的结构感知渐进�
 
    只暴露三个阅读工具：`smart_read_outline`、`smart_read_section`、`smart_read_search`。不得增删工具。不得改用单工具 + action 枚举路由（见 PRD §2.3 原则 1）。
 
-   **工具触发面与完整契约分层**（2026-10-14 裁定 33）：三份工具 description 以 WHEN / 优先于谁 / 何时不用为主，只保留最小下钻凭据，不退回完整 API 说明书。所有注入模型上下文的工具与参数 description、Server instructions、zod/protocolError 教学消息、运行时 hint/notices/error、结构原因与截断标记统一英文；代码注释、测试名、中文 stopwords、fixture 与文档正文不在英文化范围。参数级 description 承接填参契约，README §三承接完整工具契约，运行时 notices 只解释本次实际发生的呈现与降级，不建立会话状态。工具 description 受 1500 UTF-16 码元与 1900 UTF-8 字节双闸；参数 description 只受 1900 UTF-8 字节闸，不另设 1500 码元闸；instructions 仍受 2048 字符帽（2026-11-13 起字节帽从 2048 收到 1900，instructions 不进这道字节闸）。触发力方案见 [DESIGN 工具描述触发力改造](docs/design/20261010_DESIGN_工具描述触发力改造.md)，落地记见 [IMPL 裁定33](docs/tech/impl/20261014_IMPL_裁定33工具描述触发力改造.md)。字节帽方案见 [DESIGN 工具与参数描述 1900 字节帽](docs/design/20261112_DESIGN_工具与参数描述1900字节帽.md)，落地记见 [IMPL 1900 字节帽](docs/tech/impl/20261113_IMPL_工具与参数描述1900字节帽.md)。
+   **工具触发面与完整契约分层**（2026-10-14 裁定 33）：三份工具 description 以 WHEN / 优先于谁 / 何时不用为主，只保留最小下钻凭据，不退回完整 API 说明书。所有注入模型上下文的工具与参数 description、Server instructions、zod/protocolError 教学消息、运行时 hint/notices/error、结构原因与截断标记统一英文；代码注释、测试名、中文 stopwords、fixture 与文档正文不在英文化范围。参数级 description 承接填参契约，`docs/reference.md` / `docs/reference.zh-CN.md` §3 承接完整工具契约，运行时 notices 只解释本次实际发生的呈现与降级，不建立会话状态。工具 description 受 1500 UTF-16 码元与 1900 UTF-8 字节双闸；参数 description 只受 1900 UTF-8 字节闸，不另设 1500 码元闸；instructions 仍受 2048 字符帽（2026-11-13 起字节帽从 2048 收到 1900，instructions 不进这道字节闸）。触发力方案见 [DESIGN 工具描述触发力改造](docs/design/20261010_DESIGN_工具描述触发力改造.md)，落地记见 [IMPL 裁定33](docs/tech/impl/20261014_IMPL_裁定33工具描述触发力改造.md)。字节帽方案见 [DESIGN 工具与参数描述 1900 字节帽](docs/design/20261112_DESIGN_工具与参数描述1900字节帽.md)，落地记见 [IMPL 1900 字节帽](docs/tech/impl/20261113_IMPL_工具与参数描述1900字节帽.md)。
 
    **会话层整体退役，全面无状态化**（2026-10-02 裁定 31）。以下各项一并删除：
 
@@ -265,7 +265,7 @@ SmartRead（`smart-read`）是面向人、脚本与 Agent 的结构感知渐进�
 | 零外部运行时依赖（单文件 bundle） | L2 Gate | `gate/deps-allowlist.mjs` |
 | `src/` 分层方向与新子目录登记（单一真源） | L1 + L2 Gate | `.dependency-cruiser.cjs`（`npm run check:deps`，含 `no-unclassified-src-dir`；`tests/unit/depGuard.test.ts` 负向钉死） |
 | 禁引用未公开草稿目录 & 主仓本地相对断链 | L2 Gate | `gate/doc-links.mjs`（挂 CORE 与文档快速通道；`tests/unit/gateChecks.test.ts` 覆盖） |
-| 三工具契约 ↔ CLI 旗标 ↔ README 参数表同步 | L3 Test | `tests/integration/cli-mcp-parity.test.ts`（走 `tools/list` 校验 CLI 与中英文 README） |
+| 三工具契约 ↔ CLI 旗标 ↔ 参考手册参数表同步 | L3 Test | `tests/integration/cli-mcp-parity.test.ts`（走 `tools/list` 校验 CLI 与中英文 `docs/reference*.md`） |
 | 响应单出口附加公共 notice & hint 必带 `doc_version` | L1 架构 + L2 类型 | `withLoadedDoc` 隐藏底层加载出口（`src/orchestrate/docLoad.ts`）；`EnvelopeInput` 判别联合与必填 `docVersion`（`src/envelope.ts`、`tests/unit/envelope.test.ts`） |
 | 文本底层原语统一（无正则剥 `#`、码位零分配、CRLF/代理对/`İ` 防御） | L1 + L3 Test | `src/util/text/{codePoints,stripHeadingHashes}.ts`、`tests/integration/text-adversarial.test.ts` |
 | 棘轮基线只收不松 & 测试语料哈希不可偷改 | L2 Gate | `gate/baseline-integrity.mjs`、`gate/fixture-hashes.mjs` |

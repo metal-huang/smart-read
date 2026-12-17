@@ -150,9 +150,9 @@ describe("漂移守卫 ②：每个非位置旗标 CLI 真能解析", () => {
   });
 });
 
-describe("漂移守卫 ③：README 中英文契约文档按工具参数表覆盖 tools/list 全部入参", () => {
+describe("漂移守卫 ③：参考手册中英文契约文档按工具参数表覆盖 tools/list 全部入参", () => {
   const ROOT = fileURLToPath(new URL("../../", import.meta.url));
-  const READMES = ["README.md", "README.zh-CN.md"];
+  const REFERENCE_DOCS = ["docs/reference.md", "docs/reference.zh-CN.md"];
 
   /** 截取 `### 3.x \`<toolName>\`` 到下一个 `### ` / `## ` / EOF 之间的工具专属章节 */
   const toolSection = (content: string, toolName: string): string => {
@@ -164,8 +164,8 @@ describe("漂移守卫 ③：README 中英文契约文档按工具参数表覆�
     return next ? rest.slice(0, next.index) : rest;
   };
 
-  it("每个工具的每个入参都出现在 README.md 与 README.zh-CN.md 对应工具章节的参数表首列", () => {
-    for (const file of READMES) {
+  it("每个工具的每个入参都出现在 docs/reference.md 与 docs/reference.zh-CN.md 对应工具章节的参数表首列", () => {
+    for (const file of REFERENCE_DOCS) {
       const content = readFileSync(join(ROOT, file), "utf8");
       for (const tool of TOOLS) {
         const section = toolSection(content, tool.name);
@@ -179,9 +179,9 @@ describe("漂移守卫 ③：README 中英文契约文档按工具参数表覆�
     }
   });
 
-  it("README 参数表不再把已删除旧参数（upto / session_id / document_id）列为有效参数行", () => {
+  it("参考手册参数表不再把已删除旧参数（upto / session_id / document_id）列为有效参数行", () => {
     const retiredRow = /^\|\s*`(?:upto|session_id|document_id)`\s*\|/m;
-    for (const file of READMES) {
+    for (const file of REFERENCE_DOCS) {
       const content = readFileSync(join(ROOT, file), "utf8");
       expect(retiredRow.test(content), `${file} 的参数表里残留已删除旧参数行`).toBe(false);
     }
