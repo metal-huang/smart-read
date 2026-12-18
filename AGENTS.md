@@ -243,12 +243,12 @@ SmartRead（`smart-read`）是面向人、脚本与 Agent 的结构感知渐进�
 
 ### 4.1 并行协作与 worktree 纪律（8 条）
 
-> 本仓长期有多路 Agent 会话并行改同一份工作树。以下 8 条是硬约束。共享文件谁在改，用 `git status` 与 `git log -- <路径>` 现查，不在本文件登记名单（登记即腐）。
+> **默认主路径**：多 Worker 并行开发、修复或独立审查一律默认使用隔离 `git worktree`。**仅在 DAG 单行串行节点**（强耦合核心文件/全局收口，拆 Worktree 会制造大量冲突，必须强制串行时）才启用共享同一工作区兜底，下方第 1–3、5 条实锤防踩踏经验全部保留并服务于该特例。共享文件谁在改，用 `git status` 与 `git log -- <路径>` 现查，不在本文件登记名单（登记即腐）。
 
 1. **动手前先看现场**：跑 `git status` 与 `git log --oneline -5`。发现他人在途改动，先报告，不动它。不 stash，不 restore，不覆盖。
 2. **只定向 `git add <路径>`**。禁 `git add -A` 与 `git add .`。禁止把别人的未提交改动带进暂存区。提交前用 `git diff --cached` 核对区块归属。
-3. **禁裸 `git stash` / `git stash pop`**。本仓共享工作区，pop 会盖掉别人的改动。确需暂存时：带唯一 tag，记下条目，用 `git stash apply <ref>` 精确恢复，只清自己那条。**最常见的违规场景是自己做临时实验**（变异测试、临时改配置对照验证）。这种场景不需要 stash：改动是自己刚做的，目标是还原，用 `git checkout -- <路径>` 精确还原自己那个文件即可。
-4. **隔离验证用 worktree**。要试危险改动（历史重写、依赖大升级）时用 `git worktree add` 开临时目录，验证完 `git worktree remove`。不在主工作树上切分支试验。**新 worktree 里门禁整套不生效。** `core.hooksPath` 指向的 `.husky/_` 是 husky 生成物，被 gitignore 且不进版本库，那里没钩子可跑。要验门禁本身必须在主工作树，或先在 worktree 里跑 `pnpm install`（`prepare` 会重建钩子）。
+3. **禁裸 `git stash` / `git stash pop`**（共享工作区特例硬禁令）。`pop` 会盖掉别人的改动。确需暂存时：带唯一 tag，记下条目，用 `git stash apply <ref>` 精确恢复，只清自己那条。**最常见的违规场景是自己做临时实验**（变异测试、临时改配置对照验证）。这种场景不需要 stash：改动是自己刚做的，目标是还原，用 `git checkout -- <路径>` 精确还原自己那个文件即可。
+4. **多 Worker 并行与隔离验证默认用 worktree**。开发新任务、多路并发或做高风险试验一律在主仓同级目录执行 `git worktree add ../<repo>-wt-<topic> -b <branch>`，不在主工作树直接切分支并发施工。新 Worktree 内执行 `pnpm install --offline`（复用同盘全局 `pnpm-store` 硬链接秒级就绪 `node_modules` 并自动触发 `prepare` 重建 `.husky/_` 钩子，无需退回主仓验门禁；严禁开发树用目录联接挂主仓 `node_modules`）；同步方向固定为主分支合入 Worktree，合入主干须用户明示授权，合入后立即 `git worktree remove` 回收。
 5. **共享文件按类别认域**。`AGENTS.md`、`package.json` 与锁文件、`src/config.ts`、同名 DESIGN 文档都是高频冲突面。改前先确认无人在途，改后立即同步引用处（见 §3「改代码的会话负责同步文档」）。
 6. **改判须回改原小节并写状态**。任何改判要回改对应裁定行或 § 小节。未经裁定的建议不得写成「裁定」。一次改判常牵动多处，落地前全文搜关键词，确认没有留旧口径。
 7. **数字必须现测**。写进文档或结论的数字，要标测量时间与工作区状态；仓库规模与豁免计数直接跑 `pnpm run stats`（`gate/report-stats.mjs`），不再人工手数。旧数字只作背景，并声明可能失效。
@@ -271,4 +271,4 @@ SmartRead（`smart-read`）是面向人、脚本与 Agent 的结构感知渐进�
 | 棘轮基线只收不松 & 测试语料哈希不可偷改 | L2 Gate | `gate/baseline-integrity.mjs`、`gate/fixture-hashes.mjs` |
 | 文档与报告规模计数不靠人工手数 | L2 Script | `pnpm run stats`（`gate/report-stats.mjs`，带 HEAD 与脏区状态） |
 | 本地门禁与远端 CI 执行同一命令链 | L2 CI | `.github/workflows/ci.yml`（跑 `build` + `bench:gen` + `check` + `knip`；`tests/unit/correctGates.test.ts` 校验） |
-| 并行工作区定向 `git add`、设计对齐先摆输入输出再拍板 | L4 Docs | 属判断类规则，留本文 §4.1 人工与协作约定 |
+| 多 Worker 默认隔离 Worktree、DAG 单行串行特例下定向 `git add`、设计对齐先摆输入输出再拍板 | L4 Docs | 属判断类规则，留本文 §4.1 人工与协作约定 |
