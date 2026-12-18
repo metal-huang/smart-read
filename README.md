@@ -75,10 +75,10 @@ npx skills add metal-huang/smart-read
 ```bash
 git clone https://github.com/metal-huang/smart-read.git
 cd smart-read
-npm install && npm run build
+pnpm install && pnpm run build
 ```
 
-Point your MCP client to `node "<repo>/dist/cli.js" serve` (also compatible with `node "<repo>/dist/index.js"`). Run `npm run build` after editing `src/`.
+Point your MCP client to `node "<repo>/dist/cli.js" serve` (also compatible with `node "<repo>/dist/index.js"`). Run `pnpm run build` after editing `src/`.
 
 </details>
 
@@ -141,7 +141,7 @@ Each underlying rule is documented in `docs/reference.md` and linked directly by
 
 - **[Full Reference (English)](https://github.com/metal-huang/smart-read/blob/main/docs/reference.md)** · **[完整参考手册（中文）](https://github.com/metal-huang/smart-read/blob/main/docs/reference.zh-CN.md)**
 - **[Design Rulings](https://github.com/metal-huang/smart-read/blob/main/docs/tech/DECISIONS.md)** · **[PRD](https://github.com/metal-huang/smart-read/blob/main/docs/prd/20260914_PRD_%E7%BB%93%E6%9E%84%E6%84%9F%E7%9F%A5%E6%B8%90%E8%BF%9B%E5%BC%8F%E6%96%87%E6%A1%A3%E9%98%85%E8%AF%BB.md)** · **[AGENTS.md](https://github.com/metal-huang/smart-read/blob/main/AGENTS.md)** (source repository only; excluded from npm tarball)
-- Local gates and benchmarks: [Development & checks](https://github.com/metal-huang/smart-read/blob/main/docs/reference.md#design-docs) (`npm run check` / `npm run check:full`).
+- Local gates and benchmarks: [Development & checks](https://github.com/metal-huang/smart-read/blob/main/docs/reference.md#design-docs) (`pnpm run check` / `pnpm run check:full`).
 
 ## License
 

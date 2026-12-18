@@ -37,10 +37,10 @@ describe("CI 工作流与本地门禁命令一致（Class 6）", () => {
   it(".github/workflows/ci.yml 存在并执行与本地一致的门禁链", () => {
     expect(existsSync(ciPath), "缺少 .github/workflows/ci.yml").toBe(true);
     const yml = readFileSync(ciPath, "utf8");
-    expect(yml).toContain("npm run build");
-    expect(yml).toContain("npm run bench:gen");
-    expect(yml).toContain("npm run check");
-    expect(yml).toContain("npx knip");
+    expect(yml).toContain("pnpm run build");
+    expect(yml).toContain("pnpm run bench:gen");
+    expect(yml).toContain("pnpm run check");
+    expect(yml).toContain("pnpm exec knip");
     // dependency-cruiser@18 要求 Node >=22，矩阵不得包含会被其直接拒绝的 Node 20
     expect(yml).not.toMatch(/node-version:\s*\[[^\]]*\b20\b/);
   });

@@ -102,7 +102,7 @@ function run() {
   if (failures.length) {
     console.error(
       `基线完整性守卫失败：工作区基线不得松于 HEAD、阈值字段必须是有限数字——\n  - ${failures.join("\n  - ")}` +
-        `\n收紧请用 npm run ratchet:tighten；换工具大版本后的合法重建请 npm run ratchet:init -- --force。`,
+        `\n收紧请用 pnpm run ratchet:tighten；换工具大版本后的合法重建请 pnpm run ratchet:init -- --force。`,
     );
     process.exit(1);
   }

@@ -204,7 +204,7 @@ SmartRead（`smart-read`）是面向人、脚本与 Agent 的结构感知渐进�
   一句话：**改「怎么做」回 DESIGN，改「具体怎么落的」进 IMPL，「当时说到哪一步」谁都不改——只有「整个方案完结了」要在头上标一行。**
 
 - **方案与实现分家**：DESIGN 只写「怎么做」的方案与裁定。校准值、实现细节、踩坑进 IMPL，DESIGN 原位留指针。
-- **易腐值零抄写**：测试数、分数、进度等能现查的值不写进文档，只写「在哪查、怎么查」（跑 `npm test`）。快照里的历史数值必须带日期。
+- **易腐值零抄写**：测试数、分数、进度等能现查的值不写进文档，只写「在哪查、怎么查」（跑 `pnpm test`）。快照里的历史数值必须带日期。
 - **改代码的会话负责同步文档**：触碰核心模块时同步 DESIGN、IMPL 对应小节，同一 commit 内完成。
 - **命名**：快照类 `YYYYMMDD_类型_主题.md`，日期为创建日。归档加尾缀 `_归档YYYYMMDD.md`，就地改名，不另开 `archive/` 目录。（本仓文档至今零归档，此惯例尚未被行使。）
 
@@ -212,7 +212,7 @@ SmartRead（`smart-read`）是面向人、脚本与 Agent 的结构感知渐进�
 
 - **验证命令**（三档，2026-09-24 起。原「三门禁」已被钩子取代）：
 
-  - `npm run check` 是默认档。并行跑：脏区守护、依赖白名单、lint 对基线、重复代码对基线、fixture 哈希钉死（2026-10-06 新增）、文档引用守卫（2026-10-07 新增）、定向格式、类型检查、全量测试。再独占串行跑性能守卫确定性检查项。
+  - `pnpm run check` 是默认档。并行跑：脏区守护、依赖白名单、lint 对基线、重复代码对基线、fixture 哈希钉死（2026-10-06 新增）、文档引用守卫（2026-10-07 新增）、定向格式、类型检查、全量测试。再独占串行跑性能守卫确定性检查项。
   - `check:fast` 只跑秒级档，即 CORE 组 + 定向格式。
   - `check:full` 再加构建、knip 与完整性能守卫。
 
@@ -224,16 +224,16 @@ SmartRead（`smart-read`）是面向人、脚本与 Agent 的结构感知渐进�
   - `commit-msg`：`type(scope): 中文描述`，≤72 字，禁句号结尾。规则在 `gate/commit-msg.mjs`。
   - `post-commit` / `post-checkout`：转调 `.git/hooks` 下的 Qoder AI 统计埋点。该埋点机制已被 Qoder 产品端废弃（2026-10-05 裁定）。两份转调保留无害（空调用、`|| true` 不挡路），不再守护任何东西，删留皆可。
 
-  棘轮基线在 `gate/lint_baseline.json` 与 `gate/dup_baseline.json`，自描述，含工具版本。收紧用 `npm run ratchet:tighten`，只向下。换 ESLint 大版本须重建基线（2026-10-09 起 init 带护栏：任一维度变松即中止，仅 `npm run ratchet:init -- --force` 且 tool_version 确已变更才放行；check 各档另挂基线完整性守卫，工作区基线松于 HEAD 即红；阈值字段必须是有限数字，字符串或缺字段形态在守卫与读取侧都硬报错——手改基线 JSON 这条路也堵死）。
+  棘轮基线在 `gate/lint_baseline.json` 与 `gate/dup_baseline.json`，自描述，含工具版本。收紧用 `pnpm run ratchet:tighten`，只向下。换 ESLint 大版本须重建基线（2026-10-09 起 init 带护栏：任一维度变松即中止，仅 `pnpm run ratchet:init -- --force` 且 tool_version 确已变更才放行；check 各档另挂基线完整性守卫，工作区基线松于 HEAD 即红；阈值字段必须是有限数字，字符串或缺字段形态在守卫与读取侧都硬报错——手改基线 JSON 这条路也堵死）。
 
 - **条件门禁：性能守卫**。触发条件是改动以下任一处：
 
   - 度量台 import 图覆盖的 src 模块。触发名单由 `gate/check.mjs` 从 `bench/*.ts` 的 `../src/…` import 反推，再加 src 内传递闭包。2026-10-06 起不再手写名单。
   - `bench/` 下任何文件。
 
-  触发后另跑 `npm run check:perf` 并全绿。阈值真源在 `bench/verify-perf.ts`。缺语料或语料 `scale≠1` 一律硬报错，静默跳过等于守卫不存在。
+  触发后另跑 `pnpm run check:perf` 并全绿。阈值真源在 `bench/verify-perf.ts`。缺语料或语料 `scale≠1` 一律硬报错，静默跳过等于守卫不存在。
 
-  **钩子里跑的是确定性检查项**，即 `npm run check:guard`，2 轮约 6 秒（2026-10-06 实测墙钟 6.4 秒，含 npm/tsx 启动开销）。它只在暂存文件触及上述路径时跑。
+  **钩子里跑的是确定性检查项**，即 `pnpm run check:guard`，2 轮约 6 秒（2026-10-06 实测墙钟 6.4 秒，含 npm/tsx 启动开销）。它只在暂存文件触及上述路径时跑。
 
   耗时与稳态两类检查项只在 `check:full` 跑，并且是全档里唯一的串行项。原因是耗时判定与别的检查抢 CPU，会被自己的噪声判红（实测）。
 
@@ -248,10 +248,10 @@ SmartRead（`smart-read`）是面向人、脚本与 Agent 的结构感知渐进�
 1. **动手前先看现场**：跑 `git status` 与 `git log --oneline -5`。发现他人在途改动，先报告，不动它。不 stash，不 restore，不覆盖。
 2. **只定向 `git add <路径>`**。禁 `git add -A` 与 `git add .`。禁止把别人的未提交改动带进暂存区。提交前用 `git diff --cached` 核对区块归属。
 3. **禁裸 `git stash` / `git stash pop`**。本仓共享工作区，pop 会盖掉别人的改动。确需暂存时：带唯一 tag，记下条目，用 `git stash apply <ref>` 精确恢复，只清自己那条。**最常见的违规场景是自己做临时实验**（变异测试、临时改配置对照验证）。这种场景不需要 stash：改动是自己刚做的，目标是还原，用 `git checkout -- <路径>` 精确还原自己那个文件即可。
-4. **隔离验证用 worktree**。要试危险改动（历史重写、依赖大升级）时用 `git worktree add` 开临时目录，验证完 `git worktree remove`。不在主工作树上切分支试验。**新 worktree 里门禁整套不生效。** `core.hooksPath` 指向的 `.husky/_` 是 husky 生成物，被 gitignore 且不进版本库，那里没钩子可跑。要验门禁本身必须在主工作树，或先在 worktree 里跑 `npm install`（`prepare` 会重建钩子）。
+4. **隔离验证用 worktree**。要试危险改动（历史重写、依赖大升级）时用 `git worktree add` 开临时目录，验证完 `git worktree remove`。不在主工作树上切分支试验。**新 worktree 里门禁整套不生效。** `core.hooksPath` 指向的 `.husky/_` 是 husky 生成物，被 gitignore 且不进版本库，那里没钩子可跑。要验门禁本身必须在主工作树，或先在 worktree 里跑 `pnpm install`（`prepare` 会重建钩子）。
 5. **共享文件按类别认域**。`AGENTS.md`、`package.json` 与锁文件、`src/config.ts`、同名 DESIGN 文档都是高频冲突面。改前先确认无人在途，改后立即同步引用处（见 §3「改代码的会话负责同步文档」）。
 6. **改判须回改原小节并写状态**。任何改判要回改对应裁定行或 § 小节。未经裁定的建议不得写成「裁定」。一次改判常牵动多处，落地前全文搜关键词，确认没有留旧口径。
-7. **数字必须现测**。写进文档或结论的数字，要标测量时间与工作区状态；仓库规模与豁免计数直接跑 `npm run stats`（`gate/report-stats.mjs`），不再人工手数。旧数字只作背景，并声明可能失效。
+7. **数字必须现测**。写进文档或结论的数字，要标测量时间与工作区状态；仓库规模与豁免计数直接跑 `pnpm run stats`（`gate/report-stats.mjs`），不再人工手数。旧数字只作背景，并声明可能失效。
 8. **对齐阶段单独守**。讨论设计时一次只议一条。先摆真实输入输出，再要判断。落档范围严格等于被点名的内容。未获明确放行不改源码，「看起来同意」不算放行。
 
 ## 5. 规则 ↔ 机械执行器对照表（`/correct` 活表）
@@ -263,12 +263,12 @@ SmartRead（`smart-read`）是面向人、脚本与 Agent 的结构感知渐进�
 | 零网络 / 零子进程 / 禁正则解析 Markdown | L2 Lint | `gate/eslint-rules/{no-network,no-exec,no-regex-markdown}.mjs`（`src/` 全目录零 `no-regex-markdown` 豁免由 `tests/integration/text-adversarial.test.ts` 钉死） |
 | 禁裸构造 Runtime / Server 污染本机配置 | L2 Lint | `gate/eslint-rules/no-bare-runtime.mjs` |
 | 零外部运行时依赖（单文件 bundle） | L2 Gate | `gate/deps-allowlist.mjs` |
-| `src/` 分层方向与新子目录登记（单一真源） | L1 + L2 Gate | `.dependency-cruiser.cjs`（`npm run check:deps`，含 `no-unclassified-src-dir`；`tests/unit/depGuard.test.ts` 负向钉死） |
+| `src/` 分层方向与新子目录登记（单一真源） | L1 + L2 Gate | `.dependency-cruiser.cjs`（`pnpm run check:deps`，含 `no-unclassified-src-dir`；`tests/unit/depGuard.test.ts` 负向钉死） |
 | 禁引用未公开草稿目录 & 主仓本地相对断链 | L2 Gate | `gate/doc-links.mjs`（挂 CORE 与文档快速通道；`tests/unit/gateChecks.test.ts` 覆盖） |
 | 三工具契约 ↔ CLI 旗标 ↔ 参考手册参数表同步 | L3 Test | `tests/integration/cli-mcp-parity.test.ts`（走 `tools/list` 校验 CLI 与中英文 `docs/reference*.md`） |
 | 响应单出口附加公共 notice & hint 必带 `doc_version` | L1 架构 + L2 类型 | `withLoadedDoc` 隐藏底层加载出口（`src/orchestrate/docLoad.ts`）；`EnvelopeInput` 判别联合与必填 `docVersion`（`src/envelope.ts`、`tests/unit/envelope.test.ts`） |
 | 文本底层原语统一（无正则剥 `#`、码位零分配、CRLF/代理对/`İ` 防御） | L1 + L3 Test | `src/util/text/{codePoints,stripHeadingHashes}.ts`、`tests/integration/text-adversarial.test.ts` |
 | 棘轮基线只收不松 & 测试语料哈希不可偷改 | L2 Gate | `gate/baseline-integrity.mjs`、`gate/fixture-hashes.mjs` |
-| 文档与报告规模计数不靠人工手数 | L2 Script | `npm run stats`（`gate/report-stats.mjs`，带 HEAD 与脏区状态） |
+| 文档与报告规模计数不靠人工手数 | L2 Script | `pnpm run stats`（`gate/report-stats.mjs`，带 HEAD 与脏区状态） |
 | 本地门禁与远端 CI 执行同一命令链 | L2 CI | `.github/workflows/ci.yml`（跑 `build` + `bench:gen` + `check` + `knip`；`tests/unit/correctGates.test.ts` 校验） |
 | 并行工作区定向 `git add`、设计对齐先摆输入输出再拍板 | L4 Docs | 属判断类规则，留本文 §4.1 人工与协作约定 |

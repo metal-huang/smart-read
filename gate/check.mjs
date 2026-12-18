@@ -42,7 +42,7 @@ const stagedCodeFiles = async () => {
 const checkFormatStaged = async () => {
   const targets = await stagedCodeFiles();
   if (!targets.length) return { code: 0, out: "暂存区无代码类文件，跳过格式检查", skipped: true };
-  return run("npx", ["prettier", "--check", ...targets]);
+  return run("pnpm", ["exec", "prettier", "--check", ...targets]);
 };
 
 /**
@@ -76,7 +76,7 @@ const GUARD_DET = {
   serial: true,
   fn: async () =>
     (await guardNeeded())
-      ? run("npx", ["tsx", "bench/verify-perf.ts", "--deterministic"])
+      ? run("pnpm", ["exec", "tsx", "bench/verify-perf.ts", "--deterministic"])
       : { code: 0, out: "暂存改动未触及度量台 import 图覆盖的模块，跳过确定性检查项", skipped: true },
 };
 
@@ -126,10 +126,10 @@ const CORE = [
   BASELINE_GUARD,
 ];
 const FORMAT = { label: "定向格式检查（仅暂存文件）", fn: checkFormatStaged };
-const TYPED = { label: "类型检查（含 tests/bench）", cmd: "npm", args: ["run", "--silent", "typecheck"] };
-const TEST = { label: "全量测试", cmd: "npm", args: ["run", "--silent", "test"] };
-const BUILD = { label: "构建", cmd: "npm", args: ["run", "--silent", "build"] };
-const GUARD = { label: "性能守卫（独占串行）", cmd: "npm", args: ["run", "--silent", "check:perf"], serial: true };
+const TYPED = { label: "类型检查（含 tests/bench）", cmd: "pnpm", args: ["run", "--silent", "typecheck"] };
+const TEST = { label: "全量测试", cmd: "pnpm", args: ["run", "--silent", "test"] };
+const BUILD = { label: "构建", cmd: "pnpm", args: ["run", "--silent", "build"] };
+const GUARD = { label: "性能守卫（独占串行）", cmd: "pnpm", args: ["run", "--silent", "check:perf"], serial: true };
 /**
  * 依赖方向守卫（DESIGN src 分层与依赖方向守 · 批 4，2026-11-28）：dependency-cruiser 按真实解析
  * 的依赖图判定，补批 3.5 ESLint `no-restricted-imports` 的两条实测缺口——三层深子目录违规不报、
@@ -139,11 +139,11 @@ const GUARD = { label: "性能守卫（独占串行）", cmd: "npm", args: ["run
  */
 const DEPS = {
   label: "依赖方向守卫·dependency-cruiser（环/任意深度/动态 import）",
-  cmd: "npm",
+  cmd: "pnpm",
   args: ["run", "--silent", "check:deps"],
 };
 /** 存量死导出已清退（2026-10-05），knip 转严：全量档零报告才放行 */
-const KNIP = { label: "死代码 knip", cmd: "npx", args: ["knip"] };
+const KNIP = { label: "死代码 knip", cmd: "pnpm", args: ["exec", "knip"] };
 
 const TIERS = {
   fast: [...CORE, FORMAT],
@@ -183,7 +183,7 @@ async function main() {
       );
     /** 提醒口：通过但有棘轮松口时提示收紧——不是门禁，不影响退出码 */
     const gap = ok && !r.skipped && item.loose ? item.loose(r.out) : null;
-    if (gap) console.log(`    ⚠ ${gap}——基线高于实测，可跑 npm run ratchet:tighten 收紧（只提示不判红）`);
+    if (gap) console.log(`    ⚠ ${gap}——基线高于实测，可跑 pnpm run ratchet:tighten 收紧（只提示不判红）`);
     return ok || item.advisory ? 0 : 1;
   };
 
@@ -200,7 +200,7 @@ async function main() {
  * 照常打印"全部 N 项通过"，整项静默蒸发。与 lint-count/dup-count 同一纪律：拒绝以「跳过」冒充通过。
  */
 if (TIERS[TIER].includes(KNIP) && !existsSync(`${ROOT}node_modules/knip`)) {
-  console.error("检查中止：未安装 knip（G17 死代码检查在全量档）。拒绝以「跳过」冒充通过——请先 npm install。");
+  console.error("检查中止：未安装 knip（G17 死代码检查在全量档）。拒绝以「跳过」冒充通过——请先 pnpm install。");
   process.exit(1);
 }
 

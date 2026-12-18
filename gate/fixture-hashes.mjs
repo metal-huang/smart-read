@@ -4,7 +4,7 @@
  * tests/unit/metrics.test.ts 等），改一个 fixture 就是改测试前提——但它是 .md，曾顺着 G16 的
  * 后缀判据走文档快速通道、跳过全量测试。docsOnly 判据已改成路径来源（见 check.mjs），本脚本守另一半：
  * fixture 内容变了但哈希清单没同笔更新 ⇒ 硬拦。
- * 合法更新流程：改 fixture → `npm run fixtures:rehash`（本脚本 --write）→ 清单与 fixture 同笔提交。
+ * 合法更新流程：改 fixture → `pnpm run fixtures:rehash`（本脚本 --write）→ 清单与 fixture 同笔提交。
  * 默认档为比对模式；枚举走 git ls-files（只钉受版本控制的 fixture，.tmp 一类生成物不在其列）。
  */
 import { execFileSync } from "node:child_process";
@@ -63,13 +63,13 @@ function writeManifest() {
 
 function check() {
   if (!existsSync(MANIFEST)) {
-    console.error(`fixture 哈希：缺清单 gate/fixture-hashes.json。首跑请执行：npm run fixtures:rehash`);
+    console.error(`fixture 哈希：缺清单 gate/fixture-hashes.json。首跑请执行：pnpm run fixtures:rehash`);
     process.exit(1);
   }
   const manifest = JSON.parse(readFileSync(MANIFEST, "utf8"));
   if (manifest.algorithm !== ALGORITHM) {
     console.error(
-      `fixture 哈希：清单算法 ${manifest.algorithm} 与本脚本 ${ALGORITHM} 不符——请 npm run fixtures:rehash 重建`,
+      `fixture 哈希：清单算法 ${manifest.algorithm} 与本脚本 ${ALGORITHM} 不符——请 pnpm run fixtures:rehash 重建`,
     );
     process.exit(1);
   }
@@ -85,7 +85,7 @@ function check() {
   }
   if (bad.length) {
     console.error(`fixture 哈希检查失败：\n  - ${bad.join("\n  - ")}`);
-    console.error("合法更新流程：改 fixture → npm run fixtures:rehash → 清单与 fixture 同笔提交。");
+    console.error("合法更新流程：改 fixture → pnpm run fixtures:rehash → 清单与 fixture 同笔提交。");
     process.exit(1);
   }
   console.log(`fixture 哈希：${onDisk.size} 个测试样本全部与清单一致 ✓`);

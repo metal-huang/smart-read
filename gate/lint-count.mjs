@@ -63,11 +63,11 @@ function run() {
   // 只有「stdout 不是报告 JSON」（配置坏了、二进制没了、进程被信号杀掉）才算 ESLint 本身失败。
   let json;
   try {
-    json = execFileSync("npx", ["eslint", ".", "-f", "json"], {
+    json = execFileSync("pnpm", ["exec", "eslint", ".", "-f", "json"], {
       cwd: ROOT,
       encoding: "utf8",
       maxBuffer: 64 << 20,
-      shell: process.platform === "win32", // npx 在 Windows 上是 .cmd，直调 ENOENT
+      shell: process.platform === "win32", // pnpm 在 Windows 上是 .cmd，直调 ENOENT
     });
   } catch (e) {
     const stdout = typeof e.stdout === "string" ? e.stdout : "";
@@ -78,7 +78,7 @@ function run() {
       console.error("lint 检查：ESLint 进程本身失败（不是有告警，是没跑完）——");
       console.error(`  退出码：${e.status ?? e.code ?? "未知"}`);
       if (detail) console.error(`  stderr：${detail.trim().split("\n").slice(0, 5).join("\n  ")}`);
-      console.error("  先让 `npx eslint .` 能裸跑通，再谈基线对账。");
+      console.error("  先让 `pnpm exec eslint .` 能裸跑通，再谈基线对账。");
       process.exit(1);
     }
   }
@@ -93,7 +93,7 @@ function run() {
   if (badShape.length) {
     console.error(
       `lint 检查：基线 max_warnings 缺失或非有限数字（现值 ${JSON.stringify(baseline.max_warnings)}），拒绝比对——` +
-        `基线可能被手改损坏，请人工核对后重建（npm run ratchet:init -- --force 须配合真实工具版本变更）。`,
+        `基线可能被手改损坏，请人工核对后重建（pnpm run ratchet:init -- --force 须配合真实工具版本变更）。`,
     );
     process.exit(1);
   }
@@ -109,7 +109,7 @@ function run() {
     console.error(
       `lint 检查：基线测量环境已与当前不符，拒绝比对——` +
         `tool_version 基线 ${tool_version} / 当前 ${currentTool}；scan_args 基线 "${scan_args}" / 当前 "${SCAN_ARGS}"。` +
-        `请执行 npm run ratchet:init 重建基线。`,
+        `请执行 pnpm run ratchet:init 重建基线。`,
     );
     process.exit(1);
   }

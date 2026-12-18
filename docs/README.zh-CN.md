@@ -75,10 +75,10 @@ npx skills add metal-huang/smart-read
 ```bash
 git clone https://github.com/metal-huang/smart-read.git
 cd smart-read
-npm install && npm run build
+pnpm install && pnpm run build
 ```
 
-在 MCP 客户端配置中指向 `node "<repo>/dist/cli.js" serve`（兼容 `node "<repo>/dist/index.js"`）。改动 `src/` 后须重新执行 `npm run build`。
+在 MCP 客户端配置中指向 `node "<repo>/dist/cli.js" serve`（兼容 `node "<repo>/dist/index.js"`）。改动 `src/` 后须重新执行 `pnpm run build`。
 
 </details>
 
@@ -130,7 +130,7 @@ SmartRead 与整文件读取、`grep`/`rg`、向量 RAG 各自覆盖不同场景
 
 - **[完整参考手册（中文）](https://github.com/metal-huang/smart-read/blob/main/docs/reference.zh-CN.md)** · **[Full Reference (English)](https://github.com/metal-huang/smart-read/blob/main/docs/reference.md)**
 - **[设计裁定总账](https://github.com/metal-huang/smart-read/blob/main/docs/tech/DECISIONS.md)** · **[PRD](https://github.com/metal-huang/smart-read/blob/main/docs/prd/20260914_PRD_%E7%BB%93%E6%9E%84%E6%84%9F%E7%9F%A5%E6%B8%90%E8%BF%9B%E5%BC%8F%E6%96%87%E6%A1%A3%E9%98%85%E8%AF%BB.md)** · **[AGENTS.md](https://github.com/metal-huang/smart-read/blob/main/AGENTS.md)**（源码仓文档，不随 npm 包分发）
-- 本地门禁与基准命令见 [开发与验证命令](https://github.com/metal-huang/smart-read/blob/main/docs/reference.zh-CN.md#design-docs)（`npm run check` / `npm run check:full`）。
+- 本地门禁与基准命令见 [开发与验证命令](https://github.com/metal-huang/smart-read/blob/main/docs/reference.zh-CN.md#design-docs)（`pnpm run check` / `pnpm run check:full`）。
 
 ## 许可证
 

@@ -3,7 +3,7 @@
  *   1/3 pack——prepack 先删 dist 再重建，tarball 结构自查（入口壳 + 工具描述载体）；
  *   2/3 npm install -g——装完核对全局版本与 package.json 一致；
  *   3/3 协议冒烟——spawn 全局副本，stdio 上过 initialize → tools/list → tools/call outline。
- * 用法：npm run release
+ * 用法：pnpm run release
  * 不覆盖的人工步：各客户端指向确认、真实 Agent 实弹——协议通 ≠ 用得好。
  * 零网络：install 只装本仓 tarball；冒烟全程本机 stdio。
  * Windows 注：npm 是 .cmd shim，Node ≥18.20 下 spawnSync 无 shell 起 .cmd 直接 EINVAL，

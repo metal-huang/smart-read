@@ -22,15 +22,16 @@ const WARN_BUFFER = 10;
 /** 同一偏好的重复代码版：三维各留小缓冲（0 容忍会让"任何两行相似"都拦提交，第一天就被绕过） */
 const DUP_BUFFER = { clones: 2, lines: 30, percentage: 0.5 };
 
-const shellOpt = { shell: process.platform === "win32" }; // npx 在 Windows 上是 .cmd，直调 ENOENT
-const eslintVersion = () => execFileSync("npx", ["eslint", "-v"], { cwd: ROOT, encoding: "utf8", ...shellOpt }).trim();
+const shellOpt = { shell: process.platform === "win32" }; // pnpm 在 Windows 上是 .cmd，直调 ENOENT
+const eslintVersion = () =>
+  execFileSync("pnpm", ["exec", "eslint", "-v"], { cwd: ROOT, encoding: "utf8", ...shellOpt }).trim();
 
 function measureLint() {
   // ESLint 有 error 时退出码为 1，但 stdout 仍是合法 JSON 报告——与 lint-count.mjs 同一处置：
   // 报告在就用它（init 的"errors 先改掉"友好报错才可达），报告不在才算进程本身失败。
   let json;
   try {
-    json = execFileSync("npx", ["eslint", ".", "-f", "json"], {
+    json = execFileSync("pnpm", ["exec", "eslint", ".", "-f", "json"], {
       cwd: ROOT,
       encoding: "utf8",
       maxBuffer: 64 << 20,
@@ -87,7 +88,7 @@ function init() {
   if (loose.length && !(force && envChanged)) {
     console.error(
       `棘轮 init 中止：新基线比既有基线松，拒绝重写——\n  - ${loose.join("\n  - ")}` +
-        `\n收紧请用 npm run ratchet:tighten；换工具大版本后的合法重建须带 --force（且 tool_version 须确已变更）。`,
+        `\n收紧请用 pnpm run ratchet:tighten；换工具大版本后的合法重建须带 --force（且 tool_version 须确已变更）。`,
     );
     process.exit(1);
   }
@@ -139,7 +140,7 @@ function tighten() {
   if (dup.scan_args !== "src --min-tokens 50（排除测试）") stale.push(`dup scan_args 基线 "${dup.scan_args}"`);
   if (stale.length) {
     console.error(
-      `棘轮 tighten 中止：基线测量环境已与当前不符——\n  - ${stale.join("\n  - ")}\n请执行 npm run ratchet:init 重建基线。`,
+      `棘轮 tighten 中止：基线测量环境已与当前不符——\n  - ${stale.join("\n  - ")}\n请执行 pnpm run ratchet:init 重建基线。`,
     );
     process.exit(1);
   }

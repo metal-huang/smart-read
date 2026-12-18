@@ -52,12 +52,25 @@ function measure() {
    */
   try {
     execFileSync(
-      "npx",
-      ["jscpd", "src", "--reporters", "json", "--output", OUT, "--min-tokens", "50", "--threshold", "0", "--silent"],
+      "pnpm",
+      [
+        "exec",
+        "jscpd",
+        "src",
+        "--reporters",
+        "json",
+        "--output",
+        OUT,
+        "--min-tokens",
+        "50",
+        "--threshold",
+        "0",
+        "--silent",
+      ],
       {
         cwd: ROOT,
         encoding: "utf8",
-        shell: process.platform === "win32", // npx 在 Windows 上是 .cmd，直调 ENOENT
+        shell: process.platform === "win32", // pnpm 在 Windows 上是 .cmd，直调 ENOENT
       },
     );
   } catch (e) {
@@ -90,7 +103,7 @@ function run() {
   if (badShape.length) {
     console.error(
       `重复代码检查：基线阈值字段缺失或非有限数字（${badShape.join("/")}），拒绝比对——` +
-        `基线可能被手改损坏，请人工核对后重建（npm run ratchet:init -- --force 须配合真实工具版本变更）。`,
+        `基线可能被手改损坏，请人工核对后重建（pnpm run ratchet:init -- --force 须配合真实工具版本变更）。`,
     );
     process.exit(1);
   }
@@ -100,7 +113,7 @@ function run() {
     console.error(
       `重复代码检查：基线测量环境已与当前不符，拒绝比对——` +
         `tool_version 基线 ${want.tool_version} / 当前 ${got.tool_version}；scan_args 基线 "${want.scan_args}" / 当前 "${SCAN_ARGS}"。` +
-        `请执行 npm run ratchet:init 重建基线。`,
+        `请执行 pnpm run ratchet:init 重建基线。`,
     );
     process.exit(1);
   }
