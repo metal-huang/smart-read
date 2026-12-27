@@ -245,7 +245,7 @@ SmartRead（`smart-read`）是面向人、脚本与 Agent 的结构感知渐进�
 
 > 多 Worker 并行开发、修复或独立审查一律默认使用隔离 `git worktree`。共享文件谁在改，用 `git status` 与 `git log -- <路径>` 现查，不在本文件登记名单（登记即腐）。
 
-1. **多 Worker 并行与隔离验证默认用 worktree**。开发新任务、多路并发或做高风险试验一律在主仓同级目录执行 `git worktree add ../<repo>-wt-<topic> -b <branch>`，不在主工作树直接切分支并发施工。新 Worktree 内执行 `pnpm install --offline`（复用同盘全局 `pnpm-store` 硬链接秒级就绪 `node_modules` 并自动触发 `prepare` 重建 `.husky/_` 钩子，无需退回主仓验门禁；严禁开发树用目录联接挂主仓 `node_modules`）；同步方向固定为主分支合入 Worktree，合入主干须用户明示授权，合入后立即 `git worktree remove` 回收。
+1. **多 Worker 并行与隔离验证默认用 worktree**。开发新任务、多路并发或做高风险试验一律在主仓同级目录执行 `git worktree add ../<repo>-wt-<topic> -b <branch>`，不在主工作树直接切分支并发施工。新 Worktree 内执行 `pnpm install --frozen-lockfile --prefer-offline`（复用同盘全局 `pnpm-store` 硬链接秒级就绪 `node_modules` 并自动触发 `prepare` 重建 `.husky/_` 钩子，无需退回主仓验门禁；严禁开发树用目录联接挂主仓 `node_modules`）；同步方向固定为主分支合入 Worktree，合入主干须用户明示授权，合入后立即 `git worktree remove` 回收。
 2. **通用暂存纪律与 DAG 单行串行特例兜底**。开工先跑 `git status` 与 `git log --oneline -5`；只定向 `git add <路径>`（禁 `git add -A` / `.`），提交前用 `git diff --cached` 核对区块归属。仅当任务落到强制串行的 DAG 单行节点确需共享同一工作区时，额外严守防踩踏底线：不触碰他人未提交改动、禁裸 `git stash` / `git stash pop`（临时实验用 `git checkout -- <己方路径>` 精确还原）、同文件混改只局部暂存己方 hunk、改写历史前核对 HEAD 哈希。
 3. **共享文件按类别认域**。`AGENTS.md`、`package.json` 与锁文件、`src/config.ts`、同名 DESIGN 文档都是高频冲突面。改前先确认无人在途，改后立即同步引用处（见 §3「改代码的会话负责同步文档」）。
 4. **改判须回改原小节并写状态**。任何改判要回改对应裁定行或 § 小节。未经裁定的建议不得写成「裁定」。一次改判常牵动多处，落地前全文搜关键词，确认没有留旧口径。
