@@ -44,6 +44,9 @@ jobs:
       - name: Build single-file bundles
         run: npm run build
 
+      - name: Verify npm package surface
+        run: npm run check:pack
+
       - name: Generate benchmark corpus for deterministic guard
         run: npm run bench:gen
 

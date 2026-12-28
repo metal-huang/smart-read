@@ -1,8 +1,8 @@
 # SmartRead 参考手册
 
-[English](reference.md) · 中文 · [返回 README](../README.zh-CN.md)
+[English](reference.md) · 中文 · [返回 README](./README.zh-CN.md)
 
-本文档收录 SmartRead（`smart-read`）的完整接口契约、响应结构、CLI/MCP 行为对照、预算与限制、编码与配置开关，以及源码仓设计文档索引。快速安装与上手请看 [README.zh-CN.md](../README.zh-CN.md)。
+本文档收录 SmartRead（`smart-read`）的完整接口契约、响应结构、CLI/MCP 行为对照、预算与限制、编码与配置开关，以及源码仓设计文档索引。快速安装与上手请看 [README.zh-CN.md](./README.zh-CN.md)。
 
 ---
 

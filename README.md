@@ -5,9 +5,9 @@
 [![node](https://img.shields.io/node/v/smart-read)](https://nodejs.org)
 [![license](https://img.shields.io/npm/l/smart-read)](https://github.com/metal-huang/smart-read/blob/main/LICENSE)
 
-[中文](https://github.com/metal-huang/smart-read/blob/main/README.zh-CN.md) · English
+[中文](https://github.com/metal-huang/smart-read/blob/main/docs/README.zh-CN.md) · English
 
-Progressive Markdown document reader for AI agents and terminals (one `smart-read` binary serving both CLI and MCP stdio). Fetch a line-numbered, byte-sized outline with clue tags first, then pull only the sections you need or locate keywords before drilling in — keeping large documents out of your context window.
+Progressive Markdown document reader for AI agents and terminals (one `smart-read` binary serving both CLI and MCP stdio). Fetch a line-numbered, byte-sized outline with clue tags first, then pull only the sections you need or locate keywords before drilling in — keeping large documents out of your context window. See the [architecture overview](https://metal-huang.github.io/posts/smart-read/) for design rationale and budget tradeoffs.
 
 Documents are sliced at read time along their Markdown heading tree (reverse RAG): no vector database, no network calls, no on-disk cache (parse cache lives in process memory only), and zero runtime dependencies in the bundled package.
 
@@ -108,6 +108,17 @@ Each underlying rule is documented in `docs/reference.md` and linked directly by
 - **Use SmartRead**: Markdown files ≥ 200 lines or ≥ 8 KB (or of unknown size).
 - **Use built-in file readers directly**: short files (< 200 lines and < 8 KB), non-Markdown files, or tasks requiring verbatim full text (full translation, line-by-line proofreading, byte-level audits).
 - **Agent delegation**: for one-pass digestion of large docs, delegate progressive reading to a subagent and require verbatim quotes with real line numbers in its report; for interactive Q&A, drill down turn-by-turn in the main session.
+
+## FAQ
+
+- **How is SmartRead different from vector-database RAG?**
+  SmartRead slices Markdown files along their live heading tree at read time ("reverse RAG"): zero vector store, zero embedding model, zero network calls, and zero on-disk index cache. Every quote maps back to real source line numbers.
+- **Why does SmartRead enforce real UTF-8 byte / code-point budgets instead of token estimates?**
+  Tokenizer counts vary across models and drift over time. Fixed UTF-8 byte and Unicode code-point ceilings (40 KB max response, 18,000 bytes / 6,000 code points per section body) are deterministic, model-agnostic, and fast to check.
+- **Should I connect SmartRead via MCP or via the CLI Agent Skill?**
+  Use MCP (`npx -y smart-read serve`) when your client prefers structured tool calls with CAS `doc_version` stamps; install the companion CLI skill (`npx skills add metal-huang/smart-read`) when you want zero permanent MCP tool-schema tokens in your system prompt.
+- **Does SmartRead ever modify files or call the network?**
+  No. Both CLI and MCP are strictly read-only, block disguised non-Markdown binaries via magic-number sniffing, and support fail-closed `allowedDirs` in `~/.smartread/config.json`.
 
 ## Reference Docs & Development
 

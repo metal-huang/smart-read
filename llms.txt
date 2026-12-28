@@ -1,0 +1,25 @@
+# SmartRead (smart-read)
+
+> Structure-aware progressive Markdown document reader for AI agents and terminals (single binary serving both CLI and MCP stdio). Zero vector database, zero network calls, zero on-disk cache, zero runtime dependencies.
+
+## Canonical Pages
+
+- Overview & Architecture Note: https://metal-huang.github.io/posts/smart-read/
+- GitHub Repository: https://github.com/metal-huang/smart-read
+- npm Package: https://www.npmjs.com/package/smart-read
+- Full Tool Contract & Reference: https://github.com/metal-huang/smart-read/blob/main/docs/reference.md
+
+## Quick Commands
+
+- Claude Code MCP: `claude mcp add smartread --scope user -- npx -y smart-read serve`
+- Global CLI: `npm install -g smart-read`
+- Agent Skill (zero permanent MCP schema overhead): `npx skills add metal-huang/smart-read`
+- Outline: `smart-read docs/guide.md`
+- Section by heading or line: `smart-read docs/guide.md "## Heading"` or `smart-read docs/guide.md --line 82`
+- Search: `smart-read docs/guide.md --search "query"`
+
+## Core Actions
+
+- `smart_read_outline` (`smart-read <file>`): line-numbered heading tree with `{start-end children size_bytes}`, noise-filtered `[tags]`, scalar frontmatter, and break-even `reading_guide`.
+- `smart_read_section` (`smart-read <file> <heading|--line>`): section body with breadcrumb, direct children, CAS `doc_version` staleness protection in MCP, and `paragraph_map` cursors for oversized flat sections.
+- `smart_read_search` (`smart-read <file> --search <query>`): single-file BM25 (CJK bigrams + unigrams) + field scopes (`title:`, `body:`, `tag:`), `+required`/`-excluded`, and regex with static backtracking guards.

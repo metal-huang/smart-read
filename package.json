@@ -1,14 +1,17 @@
 {
   "name": "smart-read",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Structure-aware progressive document reading tool (CLI & MCP server)",
   "license": "MIT",
-  "author": "METAL-H",
+  "author": {
+    "name": "metal-huang",
+    "url": "https://github.com/metal-huang"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/metal-huang/smart-read.git"
   },
-  "homepage": "https://github.com/metal-huang/smart-read#readme",
+  "homepage": "https://metal-huang.github.io/posts/smart-read/",
   "bugs": {
     "url": "https://github.com/metal-huang/smart-read/issues"
   },
@@ -31,7 +34,7 @@
   "files": [
     "dist",
     "README.md",
-    "README.zh-CN.md"
+    "LICENSE"
   ],
   "scripts": {
     "build": "node esbuild.config.mjs",
@@ -51,6 +54,7 @@
     "fixtures:rehash": "node gate/fixture-hashes.mjs --write",
     "analyze:metrics": "tsx bench/analyze-metrics.ts",
     "check:fast": "node gate/check.mjs --fast",
+    "check:pack": "node gate/check-pack.mjs",
     "check:deps": "depcruise src",
     "check": "node gate/check.mjs",
     "check:full": "node gate/check.mjs --full",
