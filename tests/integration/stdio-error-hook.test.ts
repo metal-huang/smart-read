@@ -134,51 +134,68 @@ describe("反斜杠静默无响应（本地工程台账 2026-10-05 条）", () =
     }
   });
 
-  it("统一入口 `smart-read serve` 正常启动 stdio MCP 服务，并拒绝多余参数", () => {
+  it("统一入口 `smart-read serve` 与兼容入口 `dist/index.js` 正常启动 stdio MCP 服务，回带 instructions 与三工具，并拒绝多余参数", () => {
     const cliDist = join(ROOT, "dist", "cli.js");
+    const indexDist = join(ROOT, "dist", "index.js");
     const env = { ...process.env, HOME: FAKE_HOME, USERPROFILE: FAKE_HOME };
     const bad = spawnSync(process.execPath, [cliDist, "serve", "--bogus"], { encoding: "utf8", timeout: 15_000, env });
     expect(bad.status).toBe(2);
     expect(bad.stderr).toContain('"serve" takes no extra arguments');
 
-    const frames = [
-      {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "initialize",
-        params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "serve-test", version: "0" } },
-      },
-      { jsonrpc: "2.0", method: "notifications/initialized" },
-      { jsonrpc: "2.0", id: 2, method: "tools/list" },
-    ];
-    const ok = spawnSync(process.execPath, [cliDist, "serve"], {
-      input: frames.map((f) => JSON.stringify(f)).join("\n") + "\n",
-      encoding: "utf8",
-      timeout: 30_000,
-      env,
-    });
-    expect(ok.status, ok.stderr).toBe(0);
-    const responses = ok.stdout
-      .split("\n")
-      .map((l) => l.trim())
-      .filter(Boolean)
-      .map(
-        (l) =>
-          JSON.parse(l) as {
-            id?: number;
-            result?: { serverInfo?: { name?: string }; tools?: Array<{ name: string }> };
-          },
-      );
-    const init = responses.find((r) => r.id === 1);
-    const list = responses.find((r) => r.id === 2);
-    expect(init?.result?.serverInfo?.name).toBe("smart-read");
-    expect(list?.result?.tools?.map((t) => t.name).sort()).toEqual([
-      "smart_read_outline",
-      "smart_read_search",
-      "smart_read_section",
-    ]);
+    assertStdioHandshake([cliDist, "serve"], env);
+    assertStdioHandshake([indexDist], env);
   }, 60_000);
 });
+
+interface StdioJsonRpcResponse {
+  id?: number;
+  result?: {
+    serverInfo?: { name?: string };
+    capabilities?: { tools?: Record<string, unknown> };
+    instructions?: string;
+    tools?: Array<{ name: string }>;
+  };
+}
+
+function assertStdioHandshake(args: string[], env: NodeJS.ProcessEnv): void {
+  const frames = [
+    {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "serve-test", version: "0" } },
+    },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    { jsonrpc: "2.0", id: 2, method: "tools/list" },
+  ];
+  const ok = spawnSync(process.execPath, args, {
+    input: frames.map((f) => JSON.stringify(f)).join("\n") + "\n",
+    encoding: "utf8",
+    timeout: 30_000,
+    env,
+  });
+  expect(ok.status, ok.stderr).toBe(0);
+  const responses = ok.stdout
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => JSON.parse(l) as StdioJsonRpcResponse);
+  const initResult = responses.find((r) => r.id === 1)?.result;
+  const listResult = responses.find((r) => r.id === 2)?.result;
+  expect(initResult).toBeDefined();
+  expect(listResult).toBeDefined();
+  expect(initResult!.serverInfo?.name).toBe("smart-read");
+  expect(initResult!.capabilities?.tools).toBeDefined();
+  expect(initResult!.instructions).toBeTruthy();
+  expect(initResult!.instructions).toContain("smart_read_outline");
+  expect(initResult!.instructions).toContain("smart_read_section");
+  expect(initResult!.instructions).toContain("smart_read_search");
+  expect(listResult!.tools?.map((t) => t.name).sort()).toEqual([
+    "smart_read_outline",
+    "smart_read_search",
+    "smart_read_section",
+  ]);
+}
 
 async function assertHintForwardSlash(docPath: string): Promise<void> {
   const server = createSmartReadServer(new Runtime({ configPath: ABSENT_CONFIG }));

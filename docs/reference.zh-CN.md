@@ -331,8 +331,39 @@ search 负责**定位**而非全文阅读：返回 grep 式命中清单，一行
 
 ---
 
+<a id="benchmarks"></a>
+## 六、性能基准与实测数据
+
+SmartRead 统一以精确 UTF-8 字节计量，不使用随模型漂移的 token 估算。以下所有数字均直接来自仓内可复现基准与评测实录（无外推或编造值）。
+
+### 6.1 合成语料基准（`npm run bench:gen && npm run bench:perf`）
+
+基于 `scale=1` 语料经 `bench/measure-perf.ts` 实测的确定性字节读数（2026-12-29 实测复核）：
+
+| 语料（`bench/corpus/`） | 全文规模（UTF-8 B） | SmartRead 输出（UTF-8 B） | 占全文比例 | 说明 |
+| :--- | ---: | ---: | ---: | :--- |
+| `structured-chapters.md`（1,040 节） | 1,239,972 | 9,339（目录正文）/ 11,403（完整 MCP 响应） | 0.75% / 0.92% | 240 条折叠骨架，1 窗交付完毕 |
+| `flat-prose.md`（600 段无标题散文） | 154,820 | 715（降级目录正文） | 0.46% | 降级为 19 个段落组，1 窗交付 |
+| `wide-siblings.md`（301 条同级节） | — | 490（单节响应体） | — | 299 条兄弟节下 breadcrumb 恒为 4 字段；目录 1 窗交付 |
+
+### 6.2 真实文档三组问答对照（`bench/eval/run.ts`）
+
+实测记录见 [docs/tech/impl/20261103_IMPL_批C真实任务评测台.md](tech/impl/20261103_IMPL_批C真实任务评测台.md)（2026-11-03 @ `3bc8b4b`，3 份真实文档 / 9 道问答，默认 `outlineFirstLineEnabled=false`）：
+
+| 策略组 | 公共总字节 | 含 MCP 固定注入总字节（含 `tools/list` + `instructions`） | 平均轮次 | 确定性离线证据命中 |
+| :--- | ---: | ---: | ---: | ---: |
+| `full`（整文件读取） | 401,084 | — | 1.00 | 9/9 |
+| `atomic`（行搜 + 固定行窗） | 71,415 | — | 2.00 | 7/9 |
+| `smartread`（默认 `outlineFirstLineEnabled=false`） | 103,597（较 `full` −74.2%） | 195,694（较 `full` −51.2%） | 2.22 | 7/9 |
+
+- 同 9 题真实 Claude Code 冷启动实测（`bench/eval/cold-start.ts`，仅暴露三工具 MCP、每题单次尝试）：首次工具调用合法 **9/9**，发起 section 的 8 题首次即覆盖全部证据 **8/8**（另 1 题仅靠 `smart_read_search` 即拿足证据），最终回答语义正确 **9/9**。
+- 固定开销口径说明：`195,694` B 将每题单次冷启动的 `tools/list` 与 `instructions` 重复计入；实际多轮 MCP 会话中该开销只在握手时付一次，而采用 CLI Agent Skill（`npx skills add metal-huang/smart-read`）则零常驻 MCP schema 开销。
+- 检索字段限定降噪（[docs/cr/20261121_CR_五项改进效果对抗审查.md](cr/20261121_CR_五项改进效果对抗审查.md)，2026-11-21 @ `b916db8`，134 KB / 1,663 行真实文档）：`title:` 限定将命中噪声由 `308 → 3` 条、响应由 `23,755 B → 810 B`（属确定性降噪/省字节收益；Agent A/B 实测未观测到调用轮数减少，故不宣称省轮次）。
+
+---
+
 <a id="design-docs"></a>
-## 六、仓内设计文档与开发命令
+## 七、仓内设计文档与开发命令
 
 以下设计文档仅存源码仓，不随 npm 包分发：
 

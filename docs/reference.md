@@ -330,8 +330,39 @@ All three tools emit the encoding notice via `notices`, and `smart_read_outline`
 
 ---
 
+<a id="benchmarks"></a>
+## 6. Benchmarks & Measured Savings
+
+SmartRead measures exact UTF-8 bytes rather than model-dependent token estimates. All numbers below are taken directly from reproducible repository benchmarks and recorded evaluation logs (no extrapolated figures).
+
+### 6.1 Synthetic Corpus (`npm run bench:gen && npm run bench:perf`)
+
+Deterministic byte figures measured on `scale=1` corpus via `bench/measure-perf.ts` (verified 2026-12-29):
+
+| Corpus (`bench/corpus/`) | Full File (UTF-8 B) | SmartRead Output (UTF-8 B) | Share of Full File | Notes |
+| :--- | ---: | ---: | ---: | :--- |
+| `structured-chapters.md` (1,040 sections) | 1,239,972 | 9,339 (outline text) / 11,403 (full MCP envelope) | 0.75% / 0.92% | 240-entry folded skeleton delivered in 1 window |
+| `flat-prose.md` (600 heading-less paragraphs) | 154,820 | 715 (degraded outline text) | 0.46% | Degraded to 19 paragraph groups in 1 window |
+| `wide-siblings.md` (301 sibling sections) | — | 490 (single section payload) | — | Constant 4-field breadcrumb regardless of 299 siblings; 1-window outline |
+
+### 6.2 Real-Document 3-Way Evaluation (`bench/eval/run.ts`)
+
+Recorded in [docs/tech/impl/20261103_IMPL_批C真实任务评测台.md](tech/impl/20261103_IMPL_批C真实任务评测台.md) (2026-11-03 @ `3bc8b4b`, 3 real documents / 9 QA tasks, default `outlineFirstLineEnabled=false`):
+
+| Strategy | Common Total Bytes | Full MCP Bytes (incl. `tools/list` + `instructions`) | Avg Rounds | Evidence Hit (Deterministic Offline) |
+| :--- | ---: | ---: | ---: | ---: |
+| `full` (whole-file read) | 401,084 | — | 1.00 | 9/9 |
+| `atomic` (line search + fixed line window) | 71,415 | — | 2.00 | 7/9 |
+| `smartread` (default `outlineFirstLineEnabled=false`) | 103,597 (−74.2% vs `full`) | 195,694 (−51.2% vs `full`) | 2.22 | 7/9 |
+
+- In live cold-start Claude Code runs (`bench/eval/cold-start.ts`, MCP-only, 1 attempt per case) on the same 9 real QA tasks: **9/9** valid first tool calls, **8/8** first-section evidence hits (1 task answered directly via `smart_read_search`), and **9/9** correct final answers.
+- Note on fixed overhead: the `195,694` B figure counts per-run `tools/list` + `instructions` schema bytes for each isolated single-question run. In multi-turn MCP sessions that schema is paid once at handshake; using the CLI Agent Skill (`npx skills add metal-huang/smart-read`) avoids permanent MCP schema overhead altogether.
+- Field-scoped search (`docs/cr/20261121_CR_五项改进效果对抗审查.md`, 2026-11-21 @ `b916db8`, 134 KB / 1,663-line real document): `title:` scoping reduced hits from `308 → 3` and response size from `23,755 B → 810 B` (deterministic noise/byte reduction; round-count reduction was not observed in A/B agent trials).
+
+---
+
 <a id="design-docs"></a>
-## 6. Design Docs and Development
+## 7. Design Docs and Development
 
 Design records live in the source repository (not published in the npm tarball):
 

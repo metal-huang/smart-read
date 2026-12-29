@@ -92,6 +92,23 @@ CLI and MCP execute the same parser and renderer, producing identical bytes for 
 | Section | `smart-read file.md "Title"` or `--line N` | `smart_read_section` | Target section body with breadcrumb and direct children; splits at paragraph boundaries with continuation cursors when large |
 | Search | `smart-read file.md --search "query"` | `smart_read_search` | Single-file grep-style locator returning ranked `line method: text` hits under section anchors; hit lines drill down directly |
 
+## Comparison & Measured Savings
+
+SmartRead complements — rather than replaces — full-file readers, `grep`/`rg`, and vector RAG:
+
+| Approach | Scope & Index | Context Cost | Structure Awareness | Drift / Staleness Protection | Best For |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Full read** (`Read` / `cat`) | Single file, zero setup | 100% of file every read | Full text in window (no map) | Live disk | Short files (`< 200` lines & `< 8` KB), full translation, verbatim audits |
+| **`grep` / `rg` + line slice** | Multi-file, zero index | Low on unique hits; noisy on common terms | Line-level only (can cut mid-section) | None (line offsets silently drift after edits) | Cross-repo literal/regex search, raw stream speed |
+| **Vector RAG** | Multi-doc, vector DB + embeddings | Top-K fixed chunks | Write-time chunks (can split arguments; no live TOC) | Stale until re-indexed | Large multi-document semantic / synonym search |
+| **SmartRead** (`smart-read`) | Single Markdown doc, zero DB / zero disk cache | Outline map + needed sections only (≤ 40 KB cap) | Live heading tree, `[tags]`, breadcrumbs, paragraph-boundary paging | CAS `doc_version` stamp fails on file change | Long Markdown docs (`≥ 200` lines or `≥ 8` KB) for AI agents & terminals |
+
+**Measured byte savings** (SmartRead tracks exact UTF-8 bytes rather than model-specific token estimates; full tables and methodology live in [Benchmarks & Measured Savings](https://github.com/metal-huang/smart-read/blob/main/docs/reference.md#benchmarks)):
+
+- **1.24 MB structured Markdown outline** (`bench/corpus/structured-chapters.md`, `1,239,972` bytes / `1,040` sections; `npm run bench:perf`): the complete folded outline is **9,339 bytes** (**0.75%** of full text, **99.25%** smaller; whole MCP JSON envelope **11,403 bytes** / **0.92%**), delivered in 1 window.
+- **Heading-less 600-paragraph prose** (`bench/corpus/flat-prose.md`, `154,820` bytes; `npm run bench:perf`): degraded paragraph-group outline is **715 bytes** (19 groups in 1 window, **0.46%** of full text).
+- **Real-document 3-way QA evaluation** (`bench/eval/run.ts`, 3 real documents / 9 QA cases, recorded in the v1 eval report): **103,597 bytes** common total vs **401,084 bytes** for full-file reads (**−74.2%**); **195,694 bytes** (**−51.2%**) when also counting per-run MCP `tools/list` + `instructions` overhead (paid once per session in live MCP, or zero with the CLI Agent Skill). In live cold-start Claude Code runs on the same 9 cases, **9/9** answered accurately (**8/8** hit evidence on the first section call; 1 answered directly from search).
+
 ## Architecture & Progressive Reference
 
 Each underlying rule is documented in `docs/reference.md` and linked directly by topic:
