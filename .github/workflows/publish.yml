@@ -103,3 +103,45 @@ jobs:
             exit 0
           fi
           gh release create "$TAG" --generate-notes --verify-tag
+
+      - name: Install Cosign (for verifying mcp-publisher)
+        uses: sigstore/cosign-installer@v3.8.2
+
+      - name: Publish to Official MCP Registry (GitHub OIDC)
+        env:
+          PKG_VERSION: ${{ steps.version.outputs.value }}
+          MCP_PUBLISHER_VERSION: v1.8.53
+        run: |
+          set -euo pipefail
+          # Wait until npm registry serves the freshly published version so MCP Registry can verify mcpName
+          for i in $(seq 1 30); do
+            if npm view "smart-read@$PKG_VERSION" mcpName --registry=https://registry.npmjs.org 2>/dev/null | grep -q "io.github.metal-huang/smart-read"; then
+              echo "Verified smart-read@$PKG_VERSION mcpName on npm registry."
+              break
+            fi
+            echo "Waiting for npm registry propagation ($i/30)..."
+            sleep 10
+          done
+
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity-regexp "https://github.com/modelcontextprotocol/registry/.github/workflows/.*" \
+            --certificate-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar -xzf "$archive" mcp-publisher
+
+          ./mcp-publisher validate server.json
+          ./mcp-publisher login github-oidc
+          set +e
+          pub_out=$(./mcp-publisher publish server.json 2>&1)
+          pub_rc=$?
+          set -e
+          echo "$pub_out"
+          if [ "$pub_rc" -ne 0 ] && ! echo "$pub_out" | grep -qi "already exists"; then
+            exit "$pub_rc"
+          fi
+          rm -f "$archive" "$archive.sigstore.json" mcp-publisher

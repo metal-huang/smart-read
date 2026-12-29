@@ -1,0 +1,32 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.metal-huang/smart-read",
+  "title": "SmartRead",
+  "description": "Progressive Markdown reader (CLI & MCP): outlines, section drill-down, and offline search.",
+  "version": "1.0.6",
+  "websiteUrl": "https://metal-huang.github.io/posts/smart-read/",
+  "repository": {
+    "url": "https://github.com/metal-huang/smart-read",
+    "source": "github",
+    "id": "1494591375"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "smart-read",
+      "version": "1.0.6",
+      "runtimeHint": "npx",
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "serve",
+          "description": "Start SmartRead in MCP stdio server mode"
+        }
+      ],
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
