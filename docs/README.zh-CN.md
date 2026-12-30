@@ -4,12 +4,13 @@
 [![npm version](https://img.shields.io/npm/v/smart-read)](https://www.npmjs.com/package/smart-read)
 [![node](https://img.shields.io/node/v/smart-read)](https://nodejs.org)
 [![license](https://img.shields.io/npm/l/smart-read)](https://github.com/metal-huang/smart-read/blob/main/LICENSE)
+[![Glama](https://img.shields.io/badge/Glama-MCP%20Server-5c6bc0)](https://glama.ai/mcp/servers/metal-huang/smart-read)
 
 [English](https://github.com/metal-huang/smart-read/blob/main/README.md) · 中文
 
 面向 AI Agent 与终端的 Markdown 分节阅读工具（统一命令 `smart-read`，同时承接终端 CLI 与 MCP stdio 服务）。面对长 Markdown 文档，先拿一份带源行号、体积和补充线索词的目录，再只取出需要的章节或先搜定位再下钻，避免把整篇文档塞进上下文。
 
-读取时直接按文档标题树现切（反向 RAG）：无向量库、无网络请求、无落盘缓存（解析缓存仅存进程内存），分发产物打进单文件 bundle、零运行时依赖。
+读取时直接按文档标题树现切（反向 RAG）：无向量库、无网络请求、无落盘缓存（解析缓存仅存进程内存），分发产物将两个入口各自打成单文件 bundle（`dist/cli.js` 与 `dist/index.js`），零运行时依赖。
 
 ## 效果示例
 
@@ -84,12 +85,12 @@ pnpm install && pnpm run build
 
 ## 三个动作
 
-CLI 与 MCP 共用同一套解析与渲染代码，同一文件同一节输出逐字节一致；完整参数表与响应字段见 [三工具完整契约](https://github.com/metal-huang/smart-read/blob/main/docs/reference.zh-CN.md#tool-contract)。
+CLI 与 MCP 共用同一套解析与渲染代码，同一文件同一节的正文文本与 MCP payload 一致（CLI 末尾无换行时会补一个 `\n`）；完整参数表与响应字段见 [三工具完整契约](https://github.com/metal-huang/smart-read/blob/main/docs/reference.zh-CN.md#tool-contract)。
 
 | 动作 | CLI | MCP 工具 | 职责与核心能力 |
 | :--- | :--- | :--- | :--- |
 | 取目录 | `smart-read file.md` | `smart_read_outline` | 返回标题树、`{起-止 子节数 字节数}`、正文 `[tags]`、frontmatter 标量字段与盈亏节数建议（`reading_guide`） |
-| 读章节 | `smart-read file.md "标题"` 或 `--line N` | `smart_read_section` | 只取目标节正文，附面包屑与直接子节清单；超预算在段落边界切分并回带续读游标 |
+| 读章节 | `smart-read file.md "标题"` 或 `--line N` | `smart_read_section` | 只取目标节正文，附面包屑与直接子节清单；超预算时优先在段落边界切分（无段间隔时按码点硬切）并回带续读游标 |
 | 搜定位 | `smart-read file.md --search "词"` | `smart_read_search` | 单文档 grep 式定位，按相关度返回 `行号 方式: 原文` 与所属节锚点，命中行号可直接下钻 |
 
 ## 方案对比与实测节省
@@ -105,9 +106,9 @@ SmartRead 与整文件读取、`grep`/`rg`、向量 RAG 各自覆盖不同场景
 
 **实测字节节省**（SmartRead 统一以精确 UTF-8 字节计量，不依赖特定模型的 token 估算；完整基准表与复现方法见 [性能基准与实测数据](https://github.com/metal-huang/smart-read/blob/main/docs/reference.zh-CN.md#benchmarks)）：
 
-- **1.24 MB 结构化长文大纲**（`bench/corpus/structured-chapters.md`，全文 `1,239,972` 字节 / `1,040` 节，`npm run bench:perf` 实测）：完整折叠骨架目录仅 **9,339 字节**（占全文 **0.75%**，缩减 **99.25%**；含元信息与信封的完整 MCP 响应为 **11,403 字节** / **0.92%**），1 窗交付完毕。
-- **无标题 600 段长散文**（`bench/corpus/flat-prose.md`，全文 `154,820` 字节，`npm run bench:perf` 实测）：自动降级后的段落组大纲仅 **715 字节**（19 组、1 窗交付，占全文 **0.46%**）。
-- **真实文档三组问答对照**（`bench/eval/run.ts`，3 份真实文档 / 9 道题，见仓内评测实录）：SmartRead 公共总字节 **103,597 字节**，相比整文件直读 **401,084 字节** 节省 **74.2%**；即使把每次冷启动单独计入的 MCP `tools/list` 与 `instructions` 固定注入开销算上，总计 **195,694 字节**，仍比整读节省 **51.2%**（长会话中 schema 仅握手付一次，CLI Agent Skill 则零常驻 schema 开销）。同 9 题真实 Claude Code 冷启动实测中，**9/9** 全部答对（发起 section 的 8 题 **8/8** 首次即命中证据，另 1 题仅靠 search 即拿足证据）。
+- **1.24 MB 结构化长文大纲**（`bench/corpus/structured-chapters.md`，全文 `1,239,972` 字节 / `1,040` 节，`pnpm run bench:perf` 实测）：完整折叠骨架目录仅 **9,339 字节**（占全文 **0.75%**，缩减 **99.25%**；完整 MCP 信封 `JSON.stringify(envelope)` 为 **11,446 字节** / **0.92%**），1 窗交付完毕。
+- **无标题 600 段长散文**（`bench/corpus/flat-prose.md`，全文 `154,820` 字节，`pnpm run bench:perf` 实测）：自动降级后的段落组大纲仅 **715 字节**（19 组、1 窗交付，占全文 **0.46%**）。
+- **仓外真实文档三组问答历史评测实录**（`bench/eval/run.ts --corpus-root=<目录>`，3 份仓外真实文档 / 9 道题，见仓内历史评测实录）：SmartRead 公共总字节 **103,597 字节**，相比整文件直读 **401,084 字节** 节省 **74.2%**；即使把每次冷启动单独计入的 MCP `tools/list` 与 `instructions` 固定注入开销算上，总计 **195,694 字节**，仍比整读节省 **51.2%**（长会话中 schema 仅握手付一次，CLI Agent Skill 则零常驻 schema 开销）。同 9 题真实 Claude Code 冷启动实测（需本机安装 Claude CLI）中，**9/9** 全部答对（发起 section 的 8 题 **8/8** 首次即命中证据，另 1 题仅靠 search 即拿足证据）。
 
 ## 核心机制与渐进式参考
 
@@ -116,8 +117,8 @@ SmartRead 与整文件读取、`grep`/`rg`、向量 RAG 各自覆盖不同场景
 - **目录地图与线索降噪**：一行一节，保留源标题原文不美化；正文 `[tags]` 自动统计代码块占比（≥ 0.8 剔除，无需语言词表）；同一父节下的同名节从第 2 个起自动加 ` (n)` 显示序号以便唯一定位；超 80 节自动折叠骨架；无标题文档自动降级为段落组（`paragraphs`）不报错。→ [目录行格式与线索规则](https://github.com/metal-huang/smart-read/blob/main/docs/reference.zh-CN.md#outline-format)
 - **按节下钻与防漂移**：标题与起始行号至少给一个即可定位（直接整行照抄目录也能剥尾匹配）；MCP 侧用 `doc_version` CAS 版本戳防文件改动后读脏（也支持显式 `"unverified"` 跳过比对并回带真实戳）；超长平铺节截断时自动附带 `paragraph_map` 段落线索菜单，支持 `start_from_line` 中途跳段。→ [章节下钻、版本戳与分页续读](https://github.com/metal-huang/smart-read/blob/main/docs/reference.zh-CN.md#section-drilldown)
 - **搜索语法与排序**：BM25 主层（中文 bigram + CJK 单字）+ 零命中英文拼写兜底；查询支持 `+必需`、`-排除`、`title:`/`body:`/`tag:` 字段限定、`/pattern/flags` 逐行正则（带静态回溯护栏）、`case_sensitive` 大小写精确匹配与 `rank=structure` 结构加权；`[frontmatter]` 与 `[preamble]` 散行同样可搜可下钻。→ [查询语法、正则护栏与排序](https://github.com/metal-huang/smart-read/blob/main/docs/reference.zh-CN.md#search-syntax)
-- **CLI 与 MCP 边界**：CLI 剥除 JSON 外壳直出纯文本、退出码区分 `0` 成功 / `1` 查无 / `2` 用法错误，诊断仅走 stderr，方便接 `grep`/`head`/`wc`；全程只读不写盘，需要落盘由调用方用 shell 重定向。→ [CLI 与 MCP 对照](https://github.com/metal-huang/smart-read/blob/main/docs/reference.zh-CN.md#dual-interface)
-- **真实字节预算与硬限制**：仅收 `.md` / `.markdown`（魔数嗅探拦伪装二进制），单文件 ≤ 2 MiB（`stat` 预拦）；整响应 ≤ 40 KB，单节内容按 18000 UTF-8 字节与 6000 Unicode 码元双闸切分，不靠 token 估算；内存解析缓存 5 分钟 TTL + 64 MiB 上限。→ [硬限制与默认预算表](https://github.com/metal-huang/smart-read/blob/main/docs/reference.zh-CN.md#budgets-and-limits)
+- **CLI 与 MCP 边界**：CLI 剥除 JSON 外壳直出纯文本、退出码区分 `0` 成功 / `1` 查无 / `2` 用法错误，诊断仅走 stderr，方便接 `grep`/`head`/`wc`；不修改文档、不写结果文件（需要落盘由调用方用 shell 重定向；默认关闭的可选本地遥测显式开启时仅写本地指标日志）。→ [CLI 与 MCP 对照](https://github.com/metal-huang/smart-read/blob/main/docs/reference.zh-CN.md#dual-interface)
+- **真实字节预算与硬限制**：仅收 `.md` / `.markdown`（魔数嗅探拦伪装二进制），单文件默认 ≤ 2 MiB（`stat` 预拦；可通过安全字段 `maxFileSizeBytes` 配置正整数上限，非法值 fail-closed）；整响应 ≤ 40 KB，单节内容按 18000 UTF-8 字节与 6000 Unicode 码点双闸切分，不靠 token 估算；内存解析缓存 5 分钟 TTL + 64 MiB 上限。→ [硬限制与默认预算表](https://github.com/metal-huang/smart-read/blob/main/docs/reference.zh-CN.md#budgets-and-limits)
 - **编码解码与安全配置**：零依赖按顺序嗅探 UTF-8/UTF-16 BOM → 严格 UTF-8 → 默认 GB18030 解码（UTF-32 明确拒读，不会返回乱码）；通过 `~/.smartread/config.json` 配置 fail-closed 目录白名单 `allowedDirs`、可选 `chardet`/`@node-rs/jieba` 探测、本地元数据遥测与实验性开关（无配置文件时默认全放行）。→ [配置文件、编码支持与开关](https://github.com/metal-huang/smart-read/blob/main/docs/reference.zh-CN.md#config-and-encoding)
 
 ## 适用时机与读取分工

@@ -8,7 +8,7 @@ This reference documents the full SmartRead (`smart-read`) tool contract, respon
 
 ## 1. Core Model and Dual Interface
 
-SmartRead cuts documents **at read time** along their Markdown structure (the opposite of write-time chunking in RAG). It requires no vector database, no network calls, and no on-disk cache (the parse cache lives in process memory only). The published artifact is a single bundle with zero runtime dependencies.
+SmartRead cuts documents **at read time** along their Markdown structure (the opposite of write-time chunking in RAG). It requires no vector database, no network calls, and no on-disk cache (the parse cache lives in process memory only). The published package ships two standalone entry bundles (`dist/cli.js` and `dist/index.js`) with zero runtime dependencies.
 
 Each response delivers only what is needed right now — an outline window, one section, or a hit list. Content budgets gate on **both UTF-8 bytes and Unicode code points (whichever is hit first)**, while whole-response budgets stay byte-only (40 KB). Sizes and truncation use real cursors rather than estimated tokens.
 
@@ -40,7 +40,7 @@ Server instructions and tool descriptions express a default preference and do no
 <a id="dual-interface"></a>
 ### 1.2 Terminal CLI and MCP Parity
 
-The same `smart-read` binary serves both humans/scripts (CLI) and agents (`smart-read serve` over stdio). Both execute the same parsing and rendering code, producing identical bytes for the same file and section.
+The same `smart-read` binary serves both humans/scripts (CLI) and agents (`smart-read serve` over stdio). Both execute the same parsing and rendering code, producing identical payload text for the same file and section (CLI appends a single trailing `\n` if absent).
 
 | CLI | MCP tool |
 | :--- | :--- |
@@ -48,11 +48,11 @@ The same `smart-read` binary serves both humans/scripts (CLI) and agents (`smart
 | positional heading, or `--line` | `smart_read_section` |
 | `--search` | `smart_read_search` |
 
-Flags mirror the MCP inputs: `--depth`, `--content-offset`, `--start-from-line` (section); `--context`, `--limit`, `--rank bm25|structure`, `--case-sensitive` (search); `--outline-from-line`, `--doc-version`, `--frontmatter-raw`, `--include-hints` (outline; hints themselves are not printed to stdout — the CLI prints only the outline text).
+Flags mirror the MCP inputs: `--depth`, `--content-offset`, `--start-from-line` (section); `--context`, `--limit`, `--rank bm25|structure`, `--case-sensitive` (search); `--outline-from-line`, `--doc-version`, `--frontmatter-raw`, `--include-hints` (outline; `--include-hints` and `--frontmatter-raw` only affect envelope fields — CLI stdout always prints outline lines only).
 
 - **Plain-text output**: the CLI strips the JSON envelope and prints the payload text — outline rows keep their `{start-end children size}` trailer and `[tags]`, section output is verbatim section text, and search output is the hit list as-is. No `structure_level`, `doc_version`, `payload_bytes`, hints, or notices appear on stdout, and there is no `--json` mode; use MCP when structured fields are needed.
 - **Exit codes**: `0` success (including normal degradation such as a heading-less document), `1` not found (missing section, zero search hits, line outside every section), `2` usage or environment error (invalid arguments, missing or unreadable file). Diagnostics go to stderr only, keeping stdout pipeable into `head`, `grep`, `sed`, or `wc`.
-- **Read-only**: the CLI never writes to disk. Save output with shell redirection (`smart-read docs/a.md "Setup" > out.md`). There is no `-o` flag, so the CLI has no write path and cannot clobber the document it reads.
+- **Read-only**: the CLI never modifies documents or writes output files. Save output with shell redirection (`smart-read docs/a.md "Setup" > out.md`). There is no `-o` flag, so the CLI cannot clobber the document it reads (optional telemetry in §4.3 is off by default and writes local metadata logs only when explicitly enabled).
 
 ---
 
@@ -96,7 +96,7 @@ Call: `smart_read_outline({ path: "docs/prd/....md" })`
 └──────── title, verbatim equal to that line in the source ────────┘└start-end┘ │ │    └ subtree size (UTF-8 bytes)
                                           │ └ child count: 0 = leaf; >0 = deeper levels exist
                                           └ start line = drill-down handle (the title text works too)
-[..] after the tail = top 5 supplementary body clue words (tags), ≤20 chars each, excluding words already in the title
+[..] after the tail = top 5 supplementary body clue words (tags), ranked by weighted score (tf × mild IDF × short-emphasis boost) with dynamic top-relative cutoff, ≤20 code points each, excluding words already in the title
 (omitted when a section has no extra clue words beyond its heading)
 ```
 
@@ -110,7 +110,7 @@ Call: `smart_read_outline({ path: "docs/prd/....md" })`
 
 Call: `smart_read_section({ path: "docs/prd/....md", section_line: 11, doc_version: "<stamp from step 1>" })` (or pass `heading: "### 1.1 The problem"`). Give at least one of `heading` and `section_line`; when both are provided, `heading` locates and `section_line` verifies.
 
-The response carries `content` (including the heading line), `line_range`, `section_path`, `breadcrumb`, a capped `children` prefix, and byte statistics. Bodies exceeding the per-section budget (default **6000 Unicode code points or 18000 UTF-8 bytes, whichever hits first**) split at paragraph boundaries and return `next_content_offset`. If the child list is capped, `children_outline_from_line` points back to `smart_read_outline`. Truncated **flat sections (no subsections)** also carry `paragraph_map` (see §3.3) with `{start_line, size_bytes, clue}` entries for jumping via `start_from_line`. Each `clue` is a verbatim locator snippet, not a summary.
+The response carries `content` (including the heading line), `line_range`, `section_path`, `breadcrumb`, a capped `children` prefix, and byte statistics. Bodies exceeding the per-section budget (default **6000 Unicode code points or 18000 UTF-8 bytes, whichever hits first**) prefer splitting at the nearest paragraph boundary (falling back to a code-point hard cut when no paragraph break exists) and return `next_content_offset`. If the child list is capped, `children_outline_from_line` points back to `smart_read_outline`. When a **flat section (no real subsections, non-degraded)** has truncated content and at least one candidate paragraph ≥ 40 UTF-8 bytes, it also carries `paragraph_map` (see §3.3) with `{start_line, size_bytes, clue}` entries for jumping via `start_from_line`. The prefix of each `clue` before any ellipsis is a verbatim snippet (≤ 20 code points), appending `…（省 N 字）` when truncated; treat it as a locator rather than a summary.
 
 **Version stamp vs. coordinate handling**:
 
@@ -131,7 +131,7 @@ Ambiguous duplicate headings that cannot be disambiguated by `section_line` retu
 
 Call: `smart_read_search({ path: "docs/prd/....md", query: "reverse RAG", limit: 3 })`
 
-Search locates lines rather than reading whole sections: it returns a grep-style hit list (`line method: text`) ordered by relevance, with section anchor rows (`## Title {start-end}`) whenever the owning section changes. Hits outside any section carry region labels: `[frontmatter]` or `[preamble]`.
+Search locates lines rather than reading whole sections: it returns a grep-style hit list (`line method: text`) ordered by relevance, with section anchor rows (`## Title {start-end}`) whenever the owning section changes. Hits outside any heading section carry region labels — `[frontmatter]` or `[preamble]` (degraded paragraph-group chunks do not print region labels).
 
 ```jsonc
 {
@@ -144,11 +144,11 @@ Search locates lines rather than reading whole sections: it returns a grep-style
     "context_delivered": { "requested": 0, "lines": 0, "trimmed": false }
   },
   "next_actions_hint": ["smart_read_section(section_line=23, path=\"D:/repo/docs/prd.md\", doc_version=\"0cf1b7351f09\")", "smart_read_search(query=\"<keyword or question>\", path=\"D:/repo/docs/prd.md\")"],
-  "notices": ["Found 8 hits, but limit=3 returned only the first 3. Raise limit or narrow the query"]
+  "notices": ["Found 8 hits; limit=3 returned only the first 3. Raise limit (maximum 100) to see more, or narrow the query"]
 }
 ```
 
-Retrieval runs a BM25 main layer (bigrams plus CJK unigrams for Chinese); only when the entire document has zero hits does an English edit-distance fallback run (never expanding CJK, never mixed with the main layer). `exact` = line contains every query term, `partial` = only some, `fuzzy` = English spelling-variant fallback hit. Any hit line number can be passed directly to `smart_read_section(..., section_line=23, doc_version=...)`, including hits in `[frontmatter]` or `[preamble]` (which return the whole region with `section_path: null`).
+Retrieval runs a BM25 main layer (bigrams plus CJK unigrams for Chinese); only when the entire document has zero hits does an English edit-distance fallback run (never expanding CJK, never mixed with the main layer). `exact` = line contains every query term, `partial` = only some, `fuzzy` = English spelling-variant fallback hit, `regex` = regular-expression mode match. Any hit line number can be passed directly to `smart_read_section(..., section_line=23, doc_version=...)`, including hits in `[frontmatter]` or `[preamble]` (which return the whole region with `section_path: null`).
 
 ### 2.4 Degradation and Explicit Refusal
 
@@ -157,7 +157,7 @@ Documents without headings degrade to paragraph groups (`structure_level: "parag
 ```jsonc
 {
   "structure_level": "paragraphs",
-  "structure_level_reason": "No heading structure detected; grouped by paragraphs",
+  "structure_level_reason": "No heading structure detected; content is grouped by paragraphs",
   "payload": { "structure": { "outline": "(Paragraph group 1) {1-9 0 381}\n..." } }
 }
 ```
@@ -167,7 +167,7 @@ Unsupported files are refused explicitly with `payload: null` as a business resp
 ```jsonc
 {
   "structure_level": "none",
-  "error": "Only Markdown (.md / .markdown) is supported in v1; received extension .json. Convert it to .md or use the native Read/Grep tool"
+  "error": "v1 supports only Markdown (.md / .markdown); received extension .json: D:/repo/data.json. Convert the file to .md, or use the native Read/Grep tools"
 }
 ```
 
@@ -183,7 +183,7 @@ Unsupported files are refused explicitly with `payload: null` as a business resp
 - `path` is required on all three tools. Prefer absolute paths; relative paths resolve against client MCP roots (single hit reads that file, multiple hits return candidates, zero hits return file-not-found plus roots). When the client does not provide roots, resolution falls back to server cwd and states the resolved path in `notices`. Roots are a convenience anchor only; the allowlist still governs the final path.
 - `doc_version` is a CAS version stamp, not a locator. Required on `section`; required on `outline` only with `outline_from_line`; not accepted by `search` (though always returned in responses). Stale stamps fail as business failures. `section` also accepts the exact string `"unverified"` to skip version comparison, returning the real 12-character stamp plus a notice.
 - Successful responses omit `error`; business failures include `error` without throwing at the protocol layer. Only zod strict validation errors and missing action-specific required parameters return `-32602`.
-- Top-level `payload_bytes` measures UTF-8 bytes of `JSON.stringify(payload)` only. `file_meta.size_bytes` is the on-disk byte size (encoding-dependent); `file_meta.char_count` is Unicode code points across the decoded document (including frontmatter and line breaks); `file_meta.line_count` is total line count (both encoding-independent). Outline rows, `children[].size_bytes`, and `content_bytes` / `direct_bytes` / `subtree_bytes` / `remaining_bytes` are exact UTF-8 bytes. `next_actions_hint` lists only copyable next calls; `notices` describes actual folding, truncation, degradation, path resolution, or presentation events.
+- Top-level `payload_bytes` measures UTF-8 bytes of `JSON.stringify(payload)` only. `file_meta.size_bytes` is the on-disk byte size (encoding-dependent); `file_meta.char_count` is Unicode code points across the decoded document (including frontmatter and line breaks); `file_meta.line_count` is total line count (both encoding-independent). Outline rows, `children[].size_bytes`, and `content_bytes` / `direct_bytes` / `subtree_bytes` / `remaining_bytes` are exact UTF-8 bytes. `next_actions_hint` provides next-step guidance (some entries are `<…>` placeholder templates or explanatory prose); `notices` describes actual folding, truncation, degradation, path resolution, or presentation events.
 
 ### 3.2 `smart_read_outline`
 
@@ -193,7 +193,7 @@ Unsupported files are refused explicitly with `payload: null` as a business resp
 | `outline_from_line` | Optional continue cursor, 1-based source line; resume the outline from there |
 | `doc_version` | Required when `outline_from_line` is present; echo the stamp from the previous window |
 | `frontmatter_raw` | Optional boolean, default `false`. When false, `payload.frontmatter.raw` is omitted and `raw_omitted_chars` equals the full frontmatter length. Set true to also return verbatim raw text (capped at 4000 characters) |
-| `include_hints` | Optional boolean, default `false`. When false, `next_actions_hint` omits fixed teaching samples (`smart_read_section` and `smart_read_search` examples); functional hints are kept and the field is omitted when none remain. Set true to append both teaching samples verbatim |
+| `include_hints` | Optional boolean, default `false`. When false, `next_actions_hint` omits fixed teaching samples (`smart_read_section` and `smart_read_search` examples); functional hints are kept and the field is omitted when none remain. Set true to append fixed teaching samples (both `section` and `search` when entries exist; only the `search` sample on an empty outline window) |
 
 - One row per section: `title {start-end children_count size_bytes}`, optionally followed by `[tags]`.
 - **Duplicate-title display ordinal**: when the same heading text appears ≥ 2 times under the same parent, the 2nd onwards prints ` (n)`. `heading="Tool: read (2)"` locates the 2nd; `heading="Tool: read"` returns candidates.
@@ -216,11 +216,11 @@ Unsupported files are refused explicitly with `payload: null` as a business resp
 - `heading` > 2500 Unicode code points is a usage error (`-32602`).
 - `heading` matching tries whole-row copy → title-only → truncated-title prefix; only after all three fail are self-printed `[tags]`, `{start-end children size}` tails, and duplicate ordinals ` (n)` stripped and the first three passes re-run. Verbatim collisions win before stripping; multiple matches disambiguate by strictly-nearest `section_line` or return candidates.
 - Same stamp with disagreeing coordinates reads at the current location and reports the new range in `notices`; missing sections return an in-band `error` with copyable coordinates. A `section_line` before the first heading returns that preamble verbatim with `section_path: null`.
-- When both `content_offset` and `start_from_line` are supplied, `content_offset` wins. `start_from_line` inside a child section returns the child's locator in `notices`; outside the section fails as a business failure; starting mid-section notes omitted leading content.
+- When both `content_offset` and `start_from_line` are supplied, `content_offset` wins. `start_from_line` inside a child section still returns the current parent section from its start while giving the child's locator in `notices` / hints; outside the section fails as a business failure; starting mid-section notes omitted leading content.
 - `truncated=true` always provides `next_content_offset`; at end-of-section the cursor is `null`.
-- Main payload fields: `content`, `content_bytes` (delivered now), `direct_bytes` (this section's own content at `depth=0`), `subtree_bytes` (full subtree), `line_range`, `section_path`, `children`, `breadcrumb`. `children[].omitted=true` means the child's body was not delivered (not that it is absent).
+- Main payload fields: `content`, `content_bytes` (delivered now), `direct_bytes` (this section's own content at `depth=0`), `subtree_bytes` (full subtree), `line_range`, `section_path`, `children`, `breadcrumb`. `children[].omitted=true` means the child's body was not delivered in full — either omitted or partially truncated (not that it is absent).
 - `children` is a document-order prefix capped at 50 entries, 12000 Unicode code points, and 36000 UTF-8 bytes for `JSON.stringify(children)`, whichever stops first. `children_total` and `children_truncated` are always returned; on truncation, `children_outline_from_line` is the parent start line with a copyable outline hint. Content truncation and child-list truncation are independent.
-- `paragraph_map` appears only when a flat section (no subsections) has truncated content. Shape: `{ total_paragraphs, sampled, paragraphs: [{ start_line, size_bytes, clue }] }`, up to 20 entries (evenly sampled preserving first and last), self-capped at 2048 UTF-8 bytes. Each `clue` (≤ 20 code points) is a verbatim snippet (bold phrase, link text, first sentence, or top word) for jumping via `start_from_line`.
+- `paragraph_map` appears only when content is truncated, the section has no real subsections (flat), is not a degraded paragraph group, and has at least one candidate paragraph ≥ 40 UTF-8 bytes. Shape: `{ total_paragraphs, sampled, paragraphs: [{ start_line, size_bytes, clue }] }`, up to 20 entries (evenly sampled preserving first and last), self-capped at 2048 UTF-8 bytes. In each `clue`, the prefix before any ellipsis is a verbatim snippet (≤ 20 code points: bold phrase, link text, first sentence, or top word), appending `…（省 N 字）` when truncated (so the full `clue` string can exceed 20 code points); jump via `start_from_line`.
 - `breadcrumb.parent/prev/next` are `{line, upto, title}` (`line` goes into `section_line`, `upto` is navigation-only, `title` is hashless); `siblings_total` gives sibling count.
 - Title truncation rulers: 2000 code points for outline/search anchor titles; 200 code points per `children[].title`, breadcrumb title, and `section_path` component (2000 code points total for `section_path`). `section_id` is internal-only and never sent on the wire.
 
@@ -239,7 +239,7 @@ Unsupported files are refused explicitly with `payload: null` as a business resp
   - `+term` **requires** the term; prefixing every term with `+` returns only lines containing all of them.
   - `title:term` / `body:term` / `tag:term` **field-limits** matching to frontmatter (`tag`), anchorable heading first lines (`title`), or everything else (`body`). Combinable as `-title:term` / `+body:term`.
   - Escape literal sigils with backslash (`\-`, `\+`, `\:`) or wrap tokens in double quotes (quoted text is still tokenized normally; no phrase adjacency matching). `http://x` is treated as a plain term.
-  - Invalid syntax (`+`/`-`/`field:` followed by nothing, or all terms excluded) returns `-32602`.
+  - Invalid syntax (`field:`, `+field:`, or `-field:` followed by nothing, or all terms excluded) returns `-32602`. A standalone `+` or `-` token is treated as an ordinary separator (no error, no constraint).
 - **Regex mode (`/pattern/flags`)**: trimmed queries of the form `/…/flags` switch to JS `RegExp` (flags `i m s u`; `g`/`y` ignored), tested per line (never cross-line). Best-effort static guards reject patterns > 200 code points, empty patterns, nested quantifiers, quantified alternations, and syntax errors (`-32602`). Guards cannot guarantee blocking every catastrophic-backtracking pattern; do not pass untrusted patterns.
 - **`rank`**: default `"bm25"`; `"structure"` boosts heading and tag hits (shallower headings receive a larger bonus) in term mode, and sorts regex hits by section depth then line number. Affects ordering only.
 - **Retrieval layers**: scoped to the single file at `path`. BM25 main layer runs first; English spelling-variant fuzzy fallback runs only on zero hits across the document (no CJK expansion, no layer mixing). No synonym rewriting or vector recall.
@@ -249,19 +249,19 @@ Unsupported files are refused explicitly with `payload: null` as a business resp
 ### 3.5 Refusal and Degradation Paths
 
 - Non-Markdown extensions, binary magic numbers, oversized files, allowlist violations, and missing/unreadable files return business failure responses (`structure_level: "none"` when unreadable).
-- Heading-less documents group by paragraph (`structure_level: "paragraphs"`); empty files return `none` with `Empty file; no readable content`.
-- Unparseable config files fail closed on the allowlist; mistyped convenience fields fall back to defaults with stderr notices.
+- Heading-less documents group by paragraph (`structure_level: "paragraphs"`); empty files set `structure_level: "none"` and `structure_level_reason: "Empty file; no readable content"` (not an `error` on `outline`/`search`: `outline` succeeds with an empty outline, `search` returns 0 hits with CLI exit code 1, and only `section` returns an in-band `error`).
+- Unparseable config files or invalid security fields (`allowedDirs`, `maxFileSizeBytes`) fail closed; mistyped convenience fields fall back to defaults with stderr notices.
 
 ---
 
 ## 4. Limits, Encoding, and Configuration
 
 <a id="budgets-and-limits"></a>
-### 4.1 Hard Limits (v1 Design Boundaries)
+### 4.1 Hard Limits & Default Boundaries (v1)
 
 - `.md` / `.markdown` only; binaries, PDFs, and ZIPs renamed to `.md` are rejected by magic-number sniffing.
-- Single file ≤ **2 MiB** (checked via `stat` before reading into memory).
-- Zero network, zero external persistence: parse cache is in-memory only and cleared on restart; stateless server.
+- Single file ≤ **2 MiB** by default (checked via `stat` before reading into memory; configurable via `maxFileSizeBytes` as a positive integer — a security field whose invalid values fail closed and refuse reads).
+- Zero network, no document writes or on-disk parse cache: parse cache is in-memory only and cleared on restart (optional metadata-only telemetry in §4.3 is disabled by default).
 
 ### 4.2 Default Budgets and Cache
 
@@ -294,13 +294,13 @@ Security boundaries and convenience switches use a config file rather than envir
 ```
 
 - **No config file = all paths allowed**.
-- **Unreadable or invalid config file = refuse all reads** (fail-closed allowlist).
+- **Unreadable or invalid config file (or invalid security fields `allowedDirs` / `maxFileSizeBytes`) = refuse all reads** (fail-closed).
 - Paths resolve `realpath` before matching so symlinks cannot escape; Windows case and slash direction are normalized.
 - `allowedDirs` expands `~` (`~/docs`, `~\docs`, `~`), not `~user`, `$HOME`, or `%USERPROFILE%`. Expansion is a shorthand only and does not confine paths to the home directory.
 - Invalid convenience fields (`telemetry`, `structureQuality`, `outlineFirstLineEnabled`, `outlineFirstLineChars`, `tagTokenizer`, `encodingDetector`) fall back to defaults with a startup stderr notice. `telemetry` and `structureQuality` require object form `{ "enabled": true }`.
 - `tagTokenizer` (default `icu`): `icu` uses Node's built-in `Intl.Segmenter`; `jieba` probes for locally installed `@node-rs/jieba` (not bundled, falls back to `icu` with notice); `auto` uses it when present and falls back silently.
 - `encodingDetector` (default `off`): `off` never loads a detector (non-UTF-8 falls back to GB18030); `chardet` probes for locally installed `chardet` (not bundled, falls back to GB18030 with notice); `auto` uses it when present and falls back silently.
-- With telemetry enabled, daily metadata-only logs (never document content) write to `~/.smartread/metrics/YYYYMMDD.jsonl`. Run `npm run analyze:metrics [days=7]` for a summary report.
+- With telemetry enabled, daily metadata-only logs (never document content) write to `~/.smartread/metrics/YYYYMMDD.jsonl`. Run `pnpm run analyze:metrics [days=7]` for a summary report.
 
 ### 4.4 Encoding Support
 
@@ -333,21 +333,21 @@ All three tools emit the encoding notice via `notices`, and `smart_read_outline`
 <a id="benchmarks"></a>
 ## 6. Benchmarks & Measured Savings
 
-SmartRead measures exact UTF-8 bytes rather than model-dependent token estimates. All numbers below are taken directly from reproducible repository benchmarks and recorded evaluation logs (no extrapolated figures).
+SmartRead measures exact UTF-8 bytes rather than model-dependent token estimates. §6.1 reports deterministic benchmarks reproducible directly inside this repository; §6.2 cites historical evaluation records measured on 3 out-of-repo real documents (summary numbers archived in the linked IMPL doc; raw JSON runs under `bench/out/` are gitignored and not committed).
 
-### 6.1 Synthetic Corpus (`npm run bench:gen && npm run bench:perf`)
+### 6.1 Synthetic Corpus (`pnpm run bench:gen && pnpm run bench:perf`)
 
-Deterministic byte figures measured on `scale=1` corpus via `bench/measure-perf.ts` (verified 2026-12-29):
+Deterministic byte figures measured on `scale=1` corpus via `bench/measure-perf.ts`:
 
 | Corpus (`bench/corpus/`) | Full File (UTF-8 B) | SmartRead Output (UTF-8 B) | Share of Full File | Notes |
 | :--- | ---: | ---: | ---: | :--- |
-| `structured-chapters.md` (1,040 sections) | 1,239,972 | 9,339 (outline text) / 11,403 (full MCP envelope) | 0.75% / 0.92% | 240-entry folded skeleton delivered in 1 window |
+| `structured-chapters.md` (1,040 sections) | 1,239,972 | 9,339 (outline text) / 11,446 (full MCP `JSON.stringify(envelope)`) | 0.75% / 0.92% | 240-entry folded skeleton delivered in 1 window |
 | `flat-prose.md` (600 heading-less paragraphs) | 154,820 | 715 (degraded outline text) | 0.46% | Degraded to 19 paragraph groups in 1 window |
-| `wide-siblings.md` (301 sibling sections) | — | 490 (single section payload) | — | Constant 4-field breadcrumb regardless of 299 siblings; 1-window outline |
+| `wide-siblings.md` (1 root + 300 sibling sections; 301 total) | — | 490 (single section payload) | — | Constant 4-field breadcrumb (`siblings_total=299` for target section); 1-window outline |
 
-### 6.2 Real-Document 3-Way Evaluation (`bench/eval/run.ts`)
+### 6.2 Historical Real-Document 3-Way Evaluation (`bench/eval/run.ts --corpus-root=<dir>`)
 
-Recorded in [docs/tech/impl/20261103_IMPL_批C真实任务评测台.md](tech/impl/20261103_IMPL_批C真实任务评测台.md) (2026-11-03 @ `3bc8b4b`, 3 real documents / 9 QA tasks, default `outlineFirstLineEnabled=false`):
+Historical record archived in [docs/tech/impl/20261103_IMPL_批C真实任务评测台.md](tech/impl/20261103_IMPL_批C真实任务评测台.md) (2026-11-03 @ `3bc8b4b`, 3 out-of-repo real documents / 9 QA tasks, default `outlineFirstLineEnabled=false`; re-running requires `--corpus-root=<local-corpus-dir>` containing the 3 documents referenced in `bench/eval/cases.json`, and `bench/eval/cold-start.ts` additionally requires a local Claude CLI):
 
 | Strategy | Common Total Bytes | Full MCP Bytes (incl. `tools/list` + `instructions`) | Avg Rounds | Evidence Hit (Deterministic Offline) |
 | :--- | ---: | ---: | ---: | ---: |
@@ -376,11 +376,12 @@ Design records live in the source repository (not published in the npm tarball):
 **Local development and checks**:
 
 ```bash
-npm install
-npm run build         # required after editing src/ (runtime executes dist/cli.js and dist/index.js)
-npm run dev           # start stdio MCP process directly
-npm run check:fast    # fast core checks
-npm run check         # default gate (same as .husky/pre-commit, includes deterministic perf guards)
-npm run check:full    # adds build, knip, and full perf guard
-npm run bench:gen && npm run bench:perf   # generate corpus and run benchmarks
+pnpm install --frozen-lockfile
+pnpm run build                 # required after editing src/ (runtime executes dist/cli.js and dist/index.js)
+pnpm run dev                   # start stdio MCP process directly
+pnpm run check:fast            # fast core checks
+pnpm run check                 # full default gate (always runs deterministic perf guards; unlike --staged)
+node gate/check.mjs --staged   # exact .husky/pre-commit command (docs-only fast path & staged formatting)
+pnpm run check:full            # adds build, knip, and full perf guard
+pnpm run bench:gen && pnpm run bench:perf   # generate corpus and run benchmarks
 ```

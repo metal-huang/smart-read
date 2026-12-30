@@ -19,7 +19,7 @@ description: >-
 - **Use `smart-read` ONLY when a `.md`/`.markdown` file hits one of these three cases:**
   1. **Broad or multi-term search on long-line Markdown** (e.g., prose / Chinese specs / PRDs where one physical line is 800–2,000+ bytes): raw `rg` dumps entire multi-KB lines; `smart-read --search` focuses 200-char windows around hits, ranks with BM25, groups hits under real section headings, and caps at 20 hits by default.
   2. **Huge or code-heavy Markdown outlines**: documents with > 80 headings (auto-folded to a 2-level skeleton) or heavy shell/Python/YAML fenced code blocks where `rg -n "^#{1,6} "` falsely matches `#` comments inside code blocks.
-  3. **Bounded reading of oversized sections**: a single section > 18 KB / 6,000 codepoints where raw line-slicing risks dumping tens of kilobytes into context; `smart-read` truncates on paragraph boundaries and gives a `--content-offset` cursor (or mid-section entry via `--start-from-line`).
+  3. **Bounded reading of oversized sections**: a single section > 18 KB / 6,000 codepoints where raw line-slicing risks dumping tens of kilobytes into context; `smart-read` prefers truncating on paragraph boundaries (falling back to code-point hard cuts when no paragraph break exists) and gives a `--content-offset` cursor (or mid-section entry via `--start-from-line`).
 
 - **Skip `smart-read` and use `rg` + your built-in file reader instead when:**
   - **Exact keyword / symbol lookup**: `rg -n` answers in ~15 ms and 1 call; `smart-read` adds ~200 ms cold start and extra turns.
