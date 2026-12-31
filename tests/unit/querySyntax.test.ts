@@ -171,7 +171,7 @@ describe("正则模式：识别与护栏", () => {
   });
 
   it("被拦 pattern 本身是合法 RegExp：证明拦截发生在编译前，而非编译失败", () => {
-    for (const p of ["((a+))+$", "(a|aa)+$", "(.+)+", "(\\w+\\s?)*$"]) {
+    for (const p of ["((a+))+$", "(a|aa)+$", "(.+)+", "(\\w+\\s?)*$", "(a+)\\1", ".*.*.*x", "\\w+\\w+\\w+x"]) {
       expect(() => new RegExp(p), `${p} 本应可编译`).not.toThrow();
       const r = parseQuerySyntax(`/${p}/`);
       expect(r.ok, `${p} 应在编译前被护栏拒绝`).toBe(false);
@@ -182,5 +182,51 @@ describe("正则模式：识别与护栏", () => {
     const e = err("/a(/i");
     expect(e).toMatch(/failed to compile/);
     expect(e).not.toMatch(/\n\s*at /);
+  });
+});
+
+describe("正则模式：反向引用与相邻重叠无界量词护栏", () => {
+  it("分组后空白与量词、以及不相交的实用模式均放行", () => {
+    for (const p of [
+      "/(a+) +/",
+      "/foo.*bar/",
+      "/^##\\s+\\w+/",
+      "/\\S+\\s+/",
+      "/[a-z]+\\d+/",
+      "/[^,]+,+/",
+      "/a+b+/",
+      "/a+A+/",
+      "/\\d{4}\\d{2}/",
+      "/(\\w+)\\s+(\\w+)/",
+      "/\\\\1/",
+      "/[\\1]/",
+    ]) {
+      expect(spec(p).mode, `期望 ${p} 为合法正则`).toBe("regex");
+    }
+  });
+
+  it("反向引用与相邻重叠无界量词在编译前被拒绝", () => {
+    const rejected = [
+      "/(a+)\\1/",
+      "/(\\w+)-\\1/",
+      "/(?<g>a)\\k<g>/",
+      "/.*.*.*x/",
+      "/\\w+\\w+\\w+x/",
+      "/.+.+/",
+      "/\\s+\\s+/",
+      "/a+a+/",
+      "/a+A+/i",
+      "/\\d*\\d*/",
+      "/[a-z]+[a-z]+/",
+      "/[a-z]+[a-f]+/",
+      "/\\d+\\w+/",
+      "/.*?.*?x/",
+      "/(ab)+(ab)+/",
+    ];
+    for (const q of rejected) {
+      const r = parseQuerySyntax(q);
+      expect(r.ok, `期望 ${JSON.stringify(q)} 被拒`).toBe(false);
+      if (!r.ok) expect(r.error).toMatch(/catastrophic backtracking/);
+    }
   });
 });

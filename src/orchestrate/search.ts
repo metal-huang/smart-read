@@ -1,4 +1,4 @@
-/** smart_read_search 编排与响应组装；从 router.ts 机械抽取（src 分层批 5c）。 */
+/** smart_read_search 编排与响应组装。 */
 
 import { CONFIG } from "../config.js";
 import {
@@ -23,9 +23,8 @@ import { tokenize } from "../search/tokenizer.js";
 import { type Envelope, type IndexedNode, type ParsedDoc, type SearchArgs } from "../types.js";
 
 /**
- * depth=0 单跳是否装不下某节的直接内容（2026-11-17 双闸）：字节或码元任一超预算即会截断，需提示 sfl 中点入场。
- * 先看已缓存的 directBytes（够大直接判）；字节未超再按码点数复核——此时直接内容 ≤ 字节闸，
- * 切片与码点计数成本有界（仅对首个命中的属主节各一次）。
+ * depth=0 单跳是否装不下某节的直接内容：字节或码点任一超预算即会截断，需提示 start_from_line 中点入场。
+ * 先看已缓存的 directBytes（超预算直接返回）；字节未超再按码点数复核，切片与计数成本有界。
  */
 function directContentExceedsOneCallBudget(p: ParsedDoc, node: IndexedNode): boolean {
   if (node.meta.directBytes > CONFIG.sectionByteBudget) return true;
@@ -34,8 +33,8 @@ function directContentExceedsOneCallBudget(p: ParsedDoc, node: IndexedNode): boo
 }
 
 export async function handleSearch(args: SearchArgs, rt: Runtime, anchor: PathAnchor = cwdAnchor): Promise<Envelope> {
-  // DESIGN 20261118：先解析查询语法（纯字符串、无需文档）。MCP 侧 server 的 zod refine 已把非法语法
-  // 转成 -32602；这里再判一次是给 CLI 直接调用 handleSearch 的兜底——非法语法回 in-band 失败，不崩。
+  // 先解析查询语法（纯字符串、无需文档）。MCP 侧 zod 校验已将非法语法转为 -32602；
+  // 这里再校验一次供 CLI 直接调用兜底，返回 in-band 失败。
   const parsedSyntax = parseQuerySyntax(args.query);
   if (!parsedSyntax.ok) {
     return businessFailure("smart_read_search", parsedSyntax.error, [], rt.metricsSink);
@@ -52,17 +51,16 @@ function runSearchInDoc(
   spec: Extract<ReturnType<typeof parseQuerySyntax>, { ok: true }>["spec"],
 ): Envelope {
   const regexMode = spec.mode === "regex";
-  // 语法 term 模式（含 -/+/field: 等 sigil）：走 runTermSearch，本身就不跑 fuzzy 兜底。
+  // 语法 term 模式（含 -/+/field: 等 sigil）走 runTermSearch，不执行 fuzzy 兜底
   const syntaxTermMode = spec.mode === "terms" && spec.usedSyntax;
   const rank = args.rank ?? "bm25";
   const { docVersion, parsed: p, cacheHit, parseMs } = ctx;
 
-  // terms 取本层实际命中的词集（主层=切词，兜底层=扩展词）：命中行长行窗口聚焦的定位词源。
-  // 语法模式 / 正则模式由 runSearch 内部按解析结果分派（默认无语法时逐字节等同现状）。
+  // terms 取本层实际命中的词集（主层=切词，兜底层=扩展词），供长行窗口聚焦定位使用
   const { hits, terms } = runSearch(p.search, args.query, args.case_sensitive === true, rank);
-  // 裁定 1 + 2026-12-13 默认闸收紧：不传 limit 默认返回 searchDefaultLimit(20)，显式传参可调高至 searchMaxHits(100)
+  // 未传 limit 时默认返回 searchDefaultLimit(20)，显式传参最高钳制至 searchMaxHits(100)
   const maxHits = Math.min(args.limit ?? CONFIG.searchDefaultLimit, CONFIG.searchMaxHits);
-  // context 同款钳制（2026-09-26 审查返修）：无上限时巨型 context 会把交付单元撑过 40 KB 整响应闸
+  // context 上限钳制，防止过大上下文撑穿 40 KB 整响应预算
   const context = Math.min(args.context ?? 0, CONFIG.searchMaxContext);
   const format = (maxBytes: number): FormattedHits =>
     formatHits(hits, p.search, {
@@ -71,9 +69,9 @@ function runSearchInDoc(
       context,
       lineChars: CONFIG.searchHitLineChars,
       terms,
-      // 词边界用可插拔分词器定界（与 tags 同一策略实例）：多片段省略切点不切词
+      // 词边界使用与 tags 一致的外部可插拔分词器，避免多片段省略切在词中间
       wordStarts: (text) => wordStarts(rt.tagTokenizer, text),
-      // 区域标签归属（DESIGN 20261116）：ParsedDoc 内部字段透传，只为无章节归属的命中印 [frontmatter]/[preamble]
+      // 透传 frontmatter 区间，为无章节归属的命中标注 [frontmatter]/[preamble]
       frontmatterRange: p.frontmatterRange,
     });
 
@@ -81,25 +79,21 @@ function runSearchInDoc(
     const empty = formatted.totalHits === 0;
     const payload = {
       query: args.query,
-      // total_hits 是全文档真实命中数（裁定 1），不受双闸影响；闸只切交付，不切事实
+      // total_hits 是全文档真实命中数，不受条数/字节预算影响；预算只限制交付
       total_hits: formatted.totalHits,
       shown_hits: formatted.shownHits,
       truncated: formatted.truncated,
       results: formatted.text,
-      // context 裁减信号（2026-10-06 台账 P2-9，产品主人拍板双通道之一：机器可读字段；
-      // 另一通道是下方 notices 的人话）。字段恒定回带（口径一致、不玩"有时缺席"）。
-      // requested=钳制后的请求值（每条前后各 N 行），lines=实际印出的上下文行数，trimmed=有行因预算被裁
+      // 上下文交付状态（恒定回带）：requested 为钳制后的请求行数，lines 为实际印出行数，trimmed 表示因预算被裁减
       context_delivered: formatted.context,
     };
     const hints: string[] = [];
     if (empty) {
       hints.push(outlineHint(p.absPath));
     } else {
-      // hint 恒指首个命中：文头零散行命中同样可下钻（2026-09-27 裁定①——section 直接返回该区域原文）。
-      // 巨节条件发射（2026-10-04 P4）：属主节超一跳预算时 hint 直接带 start_from_line 中点入场，
-      // 否则修复永不触发（小节照旧整节给）。判定用**直接内容**口径（2026-10-06 台账 P1-1）：
-      // depth=0 一跳只交付直接内容，子树口径会让「短引言+巨子树」节过发射——跟 hint 走 sfl
-      // 反而截头丢标题行，普通 section(line=N) 本可整节给全
+      // hint 恒指首个命中（含文头零散行，section 可直读该区域原文）。
+      // 属主节直接内容超单跳预算时带 start_from_line 中点入场；按直接内容而非子树口径判断，
+      // 避免“短引言 + 大子树”被误判而截掉节首标题行。
       const owner = p.search.anchorable.get(hits[0].docId);
       hints.push(
         owner !== undefined && directContentExceedsOneCallBudget(p, owner)
@@ -109,7 +103,7 @@ function runSearchInDoc(
       if (formatted.truncated) hints.push(searchHint(p.absPath));
     }
     const notices: string[] = [];
-    // 非 UTF-8 解码公告（DESIGN 20261116 §七）：UTF-8 无此条
+    // 非 UTF-8 解码提示（UTF-8 无此条）
     if (p.encodingNotice) notices.push(p.encodingNotice);
     const delivered = hits.slice(0, formatted.shownHits);
     if (delivered.some((hit) => hit.method === "partial" || hit.method === "fuzzy")) {
@@ -138,12 +132,7 @@ function runSearchInDoc(
       );
     }
     if (empty) {
-      // 措辞不许说谎（裁定 24 同款）：零词查询根本没进检索层；2026-09-27 裁定②起 CJK 词
-      // 不进 fuzzy——查询里一个可扩展的词都没有时，不能声称"拼写变体兜底已试过"。
-      // 2026-11-16 case_sensitive=true 时 fuzzy 兜底层被整体关闭，同样不能声称试过拼写变体。
-      // 2026-11-18 正则模式零命中：不是词集/拼写问题，直接报"没有行匹配该 pattern"。
-      // 2026-11-18 深审 P2-1：语法 term 模式（-/+/field:）零命中也不能说"拼写变体已试过"——
-      // 该模式根本不跑 fuzzy。按 regexMode 同款分叉给如实措辞。
+      // 零命中提示按实际执行的路径如实说明：正则、语法 term、纯标点零词、区分大小写以及不含可扩展英文词的查询均未走拼写变体兜底
       const qTokens = tokenize(args.query);
       notices.push(
         regexMode
@@ -159,10 +148,7 @@ function runSearchInDoc(
                   : "No hits: try broader or shorter keywords, or browse sections through the outline",
       );
     } else if (formatted.truncated) {
-      // 2026-10-09 盲测战利品（台账「search 的 refine 建议 notice 触发条件不透明」）：原英文
-      // "Refine query…" 在 26 命中/limit=5 时照样印，把「显示条数被截断」说成「该收紧查询」，
-      // 提示与事实打架。改为先报命中总数事实，再按闸型给对症指引（2026-10-10 对抗审查黄项：
-      // 字节闸场景「调高 limit」无效——shown < maxHits 即字节闸先停，条数闸场景 shown==maxHits）。
+      // 截断提示先报真实命中总数，再按先触发的闸型给指引：shown >= maxHits 为条数上限，shown < maxHits 为 40 KB 整响应预算
       notices.push(
         formatted.shownHits >= maxHits
           ? maxHits < CONFIG.searchMaxHits
@@ -171,7 +157,7 @@ function runSearchInDoc(
           : `Found ${formatted.totalHits} hits; the 40 KB whole-response budget fit only the first ${formatted.shownHits}. Narrow the query, or read the owning sections with smart_read_section`,
       );
     }
-    // P2-9 双通道之二：人话说明裁减为什么发生（整次响应 40 KB 主闸），并指路 section 精读
+    // 当上下文因 40 KB 整响应预算被裁减时，附人类可读说明并指引改用 smart_read_section
     if (formatted.context.trimmed) {
       notices.push(
         `Context lines requested with context=${formatted.context.requested} were trimmed by the 40 KB whole-response budget (${formatted.context.lines} context lines delivered; hit lines and anchors are preserved). Use smart_read_section for the complete surrounding context`,
@@ -190,17 +176,14 @@ function runSearchInDoc(
       path: p.absPath,
       sizeBytes: p.sizeBytes,
       parseMs,
-      // 遥测维度（2026-10-06 §三-8）：命中条数与 limit/context 的**生效值**（钳制后）复用 presentation
-      // 字段印出；查询词原文永不记（裁定 13"永不记文档内容"——查询词常是正文里抄出的一句），只记码位数
+      // 遥测复用 presentation 记录命中条数、生效 limit/context 与查询码位数；不记录查询原文，避免泄露文档内容
       presentation: `hits=${formatted.shownHits}/${formatted.totalHits} limit=${maxHits} context=${context} qchars=${Array.from(args.query).length}`,
     };
     return { input, envelope: buildEnvelope(input) };
   };
 
-  // 与大纲同一迭代回校（裁定 22 的口径在 search 复用，裁定 2 紧凑配套②）：主闸量整次响应字节，
-  // 撞闸时把响应包装其余开销从闸里预扣、按新预算重排。2026-09-26 审查返修：截断态翻转会多长
-  // hint/notice（约 110 B），"第二次只会更少不会更多"被证伪——改为每轮按当前响应包装实算 reserve
-  // 迭代收敛（形状最多变一次，三轮内收敛）；遥测只对最终交付的响应包装记一次。
+  // 整次响应字节预算回校：撞闸时按当前响应包装实算固定开销 reserve 并重排
+  // （截断态翻转会新增 hint/notice，每轮实算可在两轮内收敛）；遥测只记录最终交付的响应包装。
   let budget = CONFIG.searchResponseMaxBytes;
   let formatted = format(budget);
   let built = build(formatted);
@@ -212,10 +195,9 @@ function runSearchInDoc(
     formatted = format(budget);
     built = build(formatted);
   }
-  // 终局兜底（与 handleOutline 同款，2026-10-05 本地工程台账『§三』）：两轮后仍越闸就退化为只给统计不给
-  // 命中文本——「首条无条件交付」（hitFormat）在预算 ≤0 时会合法越闸，出口必须有后置断言
+  // 终局兜底：两轮回校后仍越闸（如预算 ≤0 时首条无条件交付导致超限），退化为只给统计不给命中文本
   if (Buffer.byteLength(JSON.stringify(built.envelope), "utf8") > CONFIG.searchResponseMaxBytes) {
-    // 命中文本整体从略 ⇒ 上下文实际交付 0 行，context 字段不能照抄撒谎（P2-9）
+    // 命中文本整体省略，同步清零实际交付的上下文行数
     built = build({
       ...formatted,
       text: "",
