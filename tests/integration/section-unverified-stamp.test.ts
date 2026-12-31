@@ -21,11 +21,16 @@ const DOC = join(TMP, "doc.md");
 const NESTED = "# Alpha\n\n正文甲。\n\n## Child\n\n子节正文。\n\n# Beta\n\n正文乙。\n";
 const BODY = "# Alpha\n\n正文甲。\n\n# Beta\n\n正文乙。\n";
 const SENTINEL = UNVERIFIED_DOC_VERSION;
-const UNVERIFIED_NOTICE =
-  "doc_version was the explicit unverified sentinel, so this call did not compare versions and used the file now on disk. Pass this response's doc_version back verbatim next time";
 const CWD_NOTICE = "Relative path resolved against the server working directory:";
 const gates = CONFIG as unknown as { outlineWindowMaxBytes: number };
 const ORIGINAL_WINDOW = gates.outlineWindowMaxBytes;
+
+/** 契约：声明本次使用 unverified 未比对版本、读当前磁盘文件、下次原样回传响应里的 doc_version */
+function hasUnverifiedNotice(notices: readonly string[] | undefined): boolean {
+  return (notices ?? []).some(
+    (n) => /\bunverified\b/i.test(n) && /did not compare/i.test(n) && /\bdoc_version\b.*verbatim/i.test(n),
+  );
+}
 
 function writeDoc(text = BODY): void {
   mkdirSync(TMP, { recursive: true });
@@ -71,7 +76,7 @@ afterAll(() => rmSync(TMP, { recursive: true, force: true }));
 function expectSentinelFailure(env: Envelope): void {
   expect(env.error).toBeTruthy();
   expect(JSON.stringify(env.payload)).not.toContain("content");
-  expect(env.notices ?? []).toContain(UNVERIFIED_NOTICE);
+  expect(hasUnverifiedNotice(env.notices)).toBe(true);
   expect((env.notices ?? []).join("\n")).not.toContain("returned the file now on disk");
   expect(env.doc_version).toMatch(/^[0-9a-f]{12}$/);
 }
@@ -87,7 +92,7 @@ describe("section doc_version 哨兵", () => {
     expect(rs.doc_version).toBe(opened.doc_version);
     expect(rs.doc_version).toMatch(/^[0-9a-f]{12}$/);
     expect(rs.doc_version).not.toBe(SENTINEL);
-    expect(rs.notices ?? []).toContain(UNVERIFIED_NOTICE);
+    expect(hasUnverifiedNotice(rs.notices)).toBe(true);
     const hints = (rs.next_actions_hint ?? []).join("\n");
     expect(hints).toContain(`doc_version=${JSON.stringify(rs.doc_version)}`);
     expect(hints).not.toMatch(/doc_version="unverified"/);
@@ -99,15 +104,13 @@ describe("section doc_version 哨兵", () => {
     const skipped = await section(client, { section_line: 3, doc_version: SENTINEL });
     expect(skipped.error).toBeUndefined();
     expect(contentOf(skipped)).toContain("正文甲");
-    expect(skipped.notices ?? []).toContain(UNVERIFIED_NOTICE);
+    expect(hasUnverifiedNotice(skipped.notices)).toBe(true);
     expect((skipped.notices ?? []).join("\n")).toContain("doc_version was not compared");
     expect((skipped.notices ?? []).join("\n")).not.toContain("file version is unchanged");
 
     const matched = await section(client, { section_line: 3, doc_version: opened.doc_version });
-    expect((matched.notices ?? []).join("\n")).toContain(
-      "file version is unchanged because doc_version matches the current version",
-    );
-    expect(matched.notices ?? []).not.toContain(UNVERIFIED_NOTICE);
+    expect((matched.notices ?? []).join("\n")).toContain("file version is unchanged");
+    expect(hasUnverifiedNotice(matched.notices)).toBe(false);
   });
 
   it("把响应里的真实戳原样回传后成功，且不再带 unverified notice", async () => {
@@ -118,7 +121,7 @@ describe("section doc_version 哨兵", () => {
     expect(again.error).toBeUndefined();
     expect(contentOf(again)).toContain("正文甲");
     expect(again.doc_version).toBe(first.doc_version);
-    expect(again.notices ?? []).not.toContain(UNVERIFIED_NOTICE);
+    expect(hasUnverifiedNotice(again.notices)).toBe(false);
   });
 
   it("文件改变后旧真实戳仍失败且不读内容，哨兵再读到新内容", async () => {
@@ -128,7 +131,7 @@ describe("section doc_version 哨兵", () => {
 
     const stale = await section(client, { doc_version: before.doc_version });
     expect(stale.payload).toBeNull();
-    expect(stale.error).toContain("doc_version does not match the current version");
+    expect(stale.error).toContain("doc_version does not match");
     expect(JSON.stringify(stale)).not.toContain("正文甲已改");
 
     const fresh = await section(client, { doc_version: SENTINEL });
@@ -164,8 +167,8 @@ describe("section doc_version 哨兵", () => {
     for (const [index, rs] of rejected.entries()) {
       const variant = variants[index];
       expect(rs.payload, variant).toBeNull();
-      expect(rs.error, variant).toContain("doc_version does not match the current version");
-      expect(rs.notices ?? [], variant).not.toContain(UNVERIFIED_NOTICE);
+      expect(rs.error, variant).toContain("doc_version does not match");
+      expect(hasUnverifiedNotice(rs.notices), variant).toBe(false);
     }
   });
 });
@@ -228,11 +231,11 @@ describe("哨兵失败出口仍说明未比对，且不覆盖路径锚定", () =
       heading: "Alpha",
       doc_version: before.doc_version,
     });
-    expect(rs.error).toContain("doc_version does not match the current version");
+    expect(rs.error).toContain("doc_version does not match");
     expect(rs.payload).toBeNull();
     expect(JSON.stringify(rs)).not.toContain("正文甲已改");
     expect((rs.notices ?? []).some((notice) => notice.includes(`${CWD_NOTICE} ${forwardSlash(DOC)}`))).toBe(true);
-    expect(rs.notices ?? []).not.toContain(UNVERIFIED_NOTICE);
+    expect(hasUnverifiedNotice(rs.notices)).toBe(false);
     writeDoc();
   });
 });
@@ -245,7 +248,7 @@ describe("哨兵不改变查无，也不进入 outline 与 search", () => {
     expect(rs.error).toContain("No section");
     expect(rs.doc_version).toBe(opened.doc_version);
     expect(rs.doc_version).toMatch(/^[0-9a-f]{12}$/);
-    expect(rs.notices ?? []).toContain(UNVERIFIED_NOTICE);
+    expect(hasUnverifiedNotice(rs.notices)).toBe(true);
     expect(JSON.stringify(rs.payload)).not.toContain("正文甲");
   });
 

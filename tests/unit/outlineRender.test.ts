@@ -21,7 +21,6 @@ import {
 import { truncateHeading } from "../../src/util/text/truncateHeading.js";
 import { CONFIG } from "../../src/config.js";
 import { outlineEntries } from "../../tools/csv.js";
-import type { StructureScore } from "../../src/types.js";
 
 /** 每节都带足够正文：全文字节撑得住大纲成本比，档位稳在 tree，折叠与翻页才是本用例的变量 */
 const BODY = "\n正文若干段，用来把全文规模撑住，免得大纲成本比触发瘦身档位。\n\n".repeat(10);
@@ -29,15 +28,7 @@ const DEEP = `# A${BODY}## A1${BODY}### A11${BODY}#### A111${BODY}## A2${BODY}# 
 /** 同一棵标题树、正文削到一行：大纲成本必然贵过正文 → compact 档 */
 const THIN = "# A\n\na\n\n## A1\n\na1\n\n### A11\n\na11\n\n#### A111\n\nx\n\n## A2\n\na2\n\n# B\n\nb\n";
 
-const GOOD: StructureScore = {
-  score: 0.8,
-  metrics: { heading_density: 3, avg_paragraph_bytes: 80, lexical_cohesion: 0.2, top_term_dispersion: 0.4 },
-  strategy_hint: "结构良好",
-};
-const POOR: StructureScore = { ...GOOD, score: 0.2 };
-
-/** 呈现选项：开关两态是本文件的主变量之一，故每个用例都把它写明（默认态 = 关）。
- * firstLineChars 必传（2026-10-06 缺陷 1 修复：默认参数曾让"漏传"静默兜成 40） */
+/** 呈现选项：开关两态是本文件的主变量之一，故每个用例都把它写明（默认态 = 关）。 */
 const FLC = CONFIG.outlineFirstLineChars;
 const OFF = { degraded: false, firstLineInToc: false, firstLineChars: FLC };
 const ON = { degraded: false, firstLineInToc: true, firstLineChars: FLC };
@@ -45,19 +36,18 @@ const UNLIMITED = { maxBytes: Number.MAX_SAFE_INTEGER, maxLines: Number.MAX_SAFE
 
 const rootsOf = (src: string) => indexSections(parseStructure(src)).roots;
 type Entries = ReturnType<typeof renderOutline>["entries"];
-const renderDeep = (score: StructureScore | undefined = GOOD, present = OFF) =>
-  renderOutline(rootsOf(DEEP), score, Buffer.byteLength(DEEP, "utf8"), present);
+const renderDeep = (present = OFF) => renderOutline(rootsOf(DEEP), Buffer.byteLength(DEEP, "utf8"), present);
 /** 一个条目的渲染文本（开关开态下叶子条目是两行） */
 const blockOf = (entry: Entries[number]): string => renderOutlineLines([entry], FLC);
-/** 与生产同口径：大纲成本按**渲染出的行**算（裁定 22 之后是字节 + 行数，折算值只留给 compact 判据） */
+/** 与生产同口径：大纲成本按渲染出的行计算 */
 const cost = (entries: Entries): number => entries.reduce((sum, e) => sum + Buffer.byteLength(blockOf(e), "utf8"), 0);
 const wireBytes = (entries: Entries): number => Buffer.byteLength(renderOutlineLines(entries, FLC), "utf8");
 const wireLines = (entries: Entries): number =>
   entries.length === 0 ? 0 : renderOutlineLines(entries, FLC).split("\n").length;
 
 describe("render：折叠是纯变换", () => {
-  it("高分 → 完整树按文档序展开（前序），form=tree 且条目数=节数", () => {
-    const rendered = renderOutline(rootsOf(DEEP), GOOD, Buffer.byteLength(DEEP, "utf8"), OFF);
+  it("小目录完整树按文档序展开（前序），form=tree 且条目数=节数", () => {
+    const rendered = renderOutline(rootsOf(DEEP), Buffer.byteLength(DEEP, "utf8"), OFF);
     expect(rendered.presentation).toEqual({ form: "tree", folded_below_level: null, encoding: "markdown" });
     expect(rendered.entries.map((e) => e.section_id)).toEqual([
       "s-a",
@@ -70,23 +60,15 @@ describe("render：折叠是纯变换", () => {
     expect(rendered.entries.length).toBe(rendered.totalEntries);
   });
 
-  it("低分不再触发折叠（2026-10-16 改判：评分降为实验性观察，折叠只看规模）", () => {
-    const rendered = renderOutline(rootsOf(DEEP), POOR, Buffer.byteLength(DEEP, "utf8"), OFF);
-    expect(rendered.presentation).toEqual({ form: "tree", folded_below_level: null, encoding: "markdown" });
-    expect(rendered.entries.length).toBe(rendered.totalEntries);
-  });
-
   it("同输入两次渲染序列全等（无状态、不改文档）", () => {
     const roots = rootsOf(DEEP);
     const totalBytes = Buffer.byteLength(DEEP, "utf8");
-    expect(renderOutline(roots, POOR, totalBytes, OFF).entries).toEqual(
-      renderOutline(roots, POOR, totalBytes, OFF).entries,
-    );
+    expect(renderOutline(roots, totalBytes, OFF).entries).toEqual(renderOutline(roots, totalBytes, OFF).entries);
   });
 
   it("降级段落组列表即 flattened，且没有折叠线", () => {
     const src = "第一段内容。\n\n第二段内容。\n";
-    const rendered = renderOutline(rootsOf(src), POOR, Buffer.byteLength(src, "utf8"), {
+    const rendered = renderOutline(rootsOf(src), Buffer.byteLength(src, "utf8"), {
       degraded: true,
       firstLineInToc: false,
       firstLineChars: FLC,
@@ -95,9 +77,9 @@ describe("render：折叠是纯变换", () => {
     expect(rendered.entries.length).toBeGreaterThan(0);
   });
 
-  it("低分但本就浅于折叠线 → 无条目被丢，form 仍为 tree（form 说真话）", () => {
+  it("浅于折叠线的普通目录无条目被丢，form 为 tree", () => {
     const src = "# 甲\n\n内容。\n\n## 乙\n\n内容。\n";
-    const rendered = renderOutline(rootsOf(src), POOR, Buffer.byteLength(src, "utf8"), OFF);
+    const rendered = renderOutline(rootsOf(src), Buffer.byteLength(src, "utf8"), OFF);
     expect(rendered.presentation.folded_below_level).toBeNull();
     expect(rendered.presentation.form).not.toBe("flattened");
   });
@@ -109,10 +91,10 @@ const chapters = (n: number) =>
     "\n",
   );
 
-describe("render：折叠的第二个触发面——大目录先给骨架（2026-09-22 裁定）", () => {
-  it("条目数刚过门槛（81）→ 结构良好的文档也只给前两层，深层以 children_count 表意", () => {
+describe("render：大目录按规模折叠先给骨架", () => {
+  it("条目数刚过门槛（81）→ 只给前两层，深层以 children_count 表意", () => {
     const src = chapters(27);
-    const rendered = renderOutline(rootsOf(src), GOOD, Buffer.byteLength(src, "utf8"), OFF);
+    const rendered = renderOutline(rootsOf(src), Buffer.byteLength(src, "utf8"), OFF);
     expect(rendered.totalEntries).toBe(81); // 全文节数不因折叠而改口
     expect(rendered.entries.length).toBe(54); // 只剩章 + 节
     expect(rendered.presentation.form).toBe("flattened");
@@ -123,7 +105,7 @@ describe("render：折叠的第二个触发面——大目录先给骨架（2026
 
   it("门槛以下（78 条）三层全铺开——不为小目录动手脚", () => {
     const src = chapters(26);
-    const rendered = renderOutline(rootsOf(src), GOOD, Buffer.byteLength(src, "utf8"), OFF);
+    const rendered = renderOutline(rootsOf(src), Buffer.byteLength(src, "utf8"), OFF);
     expect(rendered.entries.length).toBe(78);
     expect(rendered.presentation.folded_below_level).toBeNull();
   });
@@ -142,7 +124,7 @@ describe("render：折叠的第二个触发面——大目录先给骨架（2026
     ].join("\n");
     const roots = rootsOf(src);
     const wide = roots[0].children[0].children.find((node) => node.id.endsWith("--wide"))!;
-    const rendered = renderOutline(roots, GOOD, Buffer.byteLength(src, "utf8"), OFF);
+    const rendered = renderOutline(roots, Buffer.byteLength(src, "utf8"), OFF);
     const presented = new Set(rendered.entries.map((entry) => entry.section_id));
 
     expect(rendered.totalEntries).toBeGreaterThan(CONFIG.outlineSkeletonEntryThreshold);
@@ -153,7 +135,7 @@ describe("render：折叠的第二个触发面——大目录先给骨架（2026
 
   it("降级模式永不按规模折叠（段落组本就是平铺，折无可折）", () => {
     const src = chapters(27);
-    const rendered = renderOutline(rootsOf(src), GOOD, Buffer.byteLength(src, "utf8"), {
+    const rendered = renderOutline(rootsOf(src), Buffer.byteLength(src, "utf8"), {
       degraded: true,
       firstLineInToc: false,
       firstLineChars: FLC,
@@ -165,24 +147,22 @@ describe("render：折叠的第二个触发面——大目录先给骨架（2026
   it("折叠是纯变换：同输入的骨架序列逐条全等", () => {
     const roots = rootsOf(chapters(27));
     const totalBytes = Buffer.byteLength(chapters(27), "utf8");
-    expect(renderOutline(roots, GOOD, totalBytes, OFF).entries).toEqual(
-      renderOutline(roots, GOOD, totalBytes, OFF).entries,
-    );
+    expect(renderOutline(roots, totalBytes, OFF).entries).toEqual(renderOutline(roots, totalBytes, OFF).entries);
   });
 
   it("骨架折叠之后开关仍是零影响——折叠剩下的全是父节，没有叶子可追加", () => {
     const src = chapters(27);
     const roots = rootsOf(src);
     const totalBytes = Buffer.byteLength(src, "utf8");
-    const foldedOff = renderOutline(roots, GOOD, totalBytes, OFF);
-    const foldedOn = renderOutline(roots, GOOD, totalBytes, ON);
+    const foldedOff = renderOutline(roots, totalBytes, OFF);
+    const foldedOn = renderOutline(roots, totalBytes, ON);
     expect(foldedOn.entries.every((e) => e.children_count > 0)).toBe(true);
     expect(wireLines(foldedOn.entries)).toBe(wireLines(foldedOff.entries)); // 行数一条不差
     expect(renderOutlineLines(foldedOn.entries, FLC)).toBe(renderOutlineLines(foldedOff.entries, FLC));
   });
 });
 
-describe("render：正文首行开关（裁定 21 两态）", () => {
+describe("render：正文首行开关两态", () => {
   it("默认关 → 一行只有标题 + 尾注，整份目录不含第二个字段", () => {
     const rendered = renderDeep();
     expect(rendered.entries.every((e) => e.summary_preview === "")).toBe(true);
@@ -191,12 +171,12 @@ describe("render：正文首行开关（裁定 21 两态）", () => {
   });
 
   it("打开 → 只有叶子节多一行；那行的 {N} 钉在源文件第 N 行（拿原文对，不拿条目字段自证）", () => {
-    const rendered = renderDeep(GOOD, ON);
+    const rendered = renderDeep(ON);
     const internal = rendered.entries.filter((e) => e.children_count > 0);
     const leaves = rendered.entries.filter((e) => e.children_count === 0);
     expect(internal.length).toBeGreaterThan(0);
     expect(leaves.length).toBeGreaterThan(0);
-    expect(internal.every((e) => e.summary_preview === "")).toBe(true); // 有子节的节不给（裁定 12②沿用）
+    expect(internal.every((e) => e.summary_preview === "")).toBe(true); // 有子节的节不给
     expect(leaves.every((e) => e.summary_preview.length > 0)).toBe(true);
     expect(rendered.entries.every((e) => e.preview_line >= e.line_range[0])).toBe(true); // 那句在本节范围内
     const wire = renderOutlineLines(rendered.entries, FLC).split("\n");
@@ -222,17 +202,17 @@ describe("render：正文首行开关（裁定 21 两态）", () => {
 
   it("那句话取前 40 字，超出加省略号（索引期存整句、渲染处才截）", () => {
     const long = `# 甲\n\n${"很长的正文首行".repeat(20)}\n`;
-    const rendered = renderOutline(rootsOf(long), GOOD, Buffer.byteLength(long, "utf8"), ON);
+    const rendered = renderOutline(rootsOf(long), Buffer.byteLength(long, "utf8"), ON);
     const row = renderOutlineLines(rendered.entries, FLC).split("\n")[1];
     const text = row.replace(/^- /, "").replace(/ \{\d+\}$/, "");
     expect(Array.from(text)).toHaveLength(CONFIG.outlineFirstLineChars + 1); // 40 字 + 省略号
     expect(text.endsWith("…")).toBe(true);
   });
 
-  it("降级（无标题）文档的段落组列表也带这句（2026-09-24 补判③）", () => {
+  it("降级（无标题）文档的段落组列表也带这句", () => {
     const src = "第一段的第一句。\n\n第二段的第一句。\n";
     const roots = indexSections(parseStructure(src)).roots; // 无标题 → indexSections 走降级分段
-    const rendered = renderOutline(roots, POOR, Buffer.byteLength(src, "utf8"), {
+    const rendered = renderOutline(roots, Buffer.byteLength(src, "utf8"), {
       degraded: true,
       firstLineInToc: true,
       firstLineChars: FLC,
@@ -243,13 +223,13 @@ describe("render：正文首行开关（裁定 21 两态）", () => {
   });
 });
 
-describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判③）", () => {
+describe("render：schema 经济化档位", () => {
   it("满配成本贵过正文 → 降 compact 档；该档收掉的就是那句正文首行", () => {
-    const thin = renderOutline(rootsOf(THIN), GOOD, Buffer.byteLength(THIN, "utf8"), ON);
+    const thin = renderOutline(rootsOf(THIN), Buffer.byteLength(THIN, "utf8"), ON);
     expect(thin.presentation.form).toBe("compact");
     expect(thin.entries.every((e) => e.summary_preview === "")).toBe(true);
     expect(cost(thin.entries)).toBeGreaterThan(Buffer.byteLength(THIN, "utf8") * CONFIG.outlineCompactOverheadRatio);
-    const thick = renderDeep(GOOD, ON);
+    const thick = renderDeep(ON);
     expect(thick.presentation.form).toBe("tree");
     expect(cost(thick.entries)).toBeLessThanOrEqual(
       Buffer.byteLength(DEEP, "utf8") * CONFIG.outlineCompactOverheadRatio,
@@ -258,27 +238,26 @@ describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判�
   });
 
   it("开关关时 compact 永不出现——瘦的东西都不出网，报它就是报假话", () => {
-    const thin = renderOutline(rootsOf(THIN), GOOD, Buffer.byteLength(THIN, "utf8"), OFF);
+    const thin = renderOutline(rootsOf(THIN), Buffer.byteLength(THIN, "utf8"), OFF);
     expect(thin.presentation.form).not.toBe("compact");
     expect(thin.presentation.form).toBe("tree");
   });
 
-  it("大纲载体恒为 markdown（裁定 20）——条目多少不再换载体", () => {
-    const ROWS = 25; // 旧行式阈值 20 之上：条目多寡不再影响载体（rowTable 已随 2026-10-09 裁定删除）
+  it("大纲载体恒为 markdown——条目多少不再换载体", () => {
+    const ROWS = 25;
     const many = ["# 根\n"];
     for (let i = 0; i < ROWS; i++) many.push(`## 节${i}\n\n正文${i}。\n`);
     const src = many.join("\n");
-    const big = renderOutline(rootsOf(src), GOOD, Buffer.byteLength(src, "utf8"), OFF);
+    const big = renderOutline(rootsOf(src), Buffer.byteLength(src, "utf8"), OFF);
     expect(big.totalEntries).toBeGreaterThanOrEqual(ROWS);
-    // 原口径是"整表达阈值切 CSV、不足给 JSON"；裁定 20 之后大纲只有一种载体
     expect(big.presentation.encoding).toBe("markdown");
-    const small = renderOutline(rootsOf("# 甲\n\n内容。\n\n## 乙\n\n内容。\n"), GOOD, 100, OFF);
+    const small = renderOutline(rootsOf("# 甲\n\n内容。\n\n## 乙\n\n内容。\n"), 100, OFF);
     expect(small.presentation.encoding).toBe("markdown");
   });
 
   it("目录行形态：井号来自原文、尾注三项齐（{起-止 子节数 规模}）", () => {
     const src = "# 根\n\n正文。\n\n## 甲 服务划分\n\n内容若干。\n\n## 乙\n\n内容。\n";
-    const rendered = renderOutline(rootsOf(src), GOOD, Buffer.byteLength(src, "utf8"), OFF);
+    const rendered = renderOutline(rootsOf(src), Buffer.byteLength(src, "utf8"), OFF);
     const lines = renderOutlineLines(rendered.entries, FLC).split("\n");
     expect(lines).toHaveLength(rendered.entries.length);
     expect(lines[0]).toMatch(/^# 根 \{\d+-\d+ \d+ [\d.]+k?\}$/);
@@ -287,11 +266,11 @@ describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判�
     expect(renderOutlineLines([], FLC)).toBe("");
   });
 
-  it("尾注后跟高频词 tags（批 B 裁定 4）；无 tags 时不印方括号", () => {
+  it("尾注后跟高频词 tags；无 tags 时不印方括号", () => {
     const src = "# 根\n\n正文。\n\n## 甲\n\n内容。\n";
     const roots = rootsOf(src);
     const tags = new Map([[roots[0].children[0].id, ["npm", "install", "配置"]]]);
-    const withTags = renderOutline(roots, GOOD, Buffer.byteLength(src, "utf8"), OFF, tags);
+    const withTags = renderOutline(roots, Buffer.byteLength(src, "utf8"), OFF, tags);
     const lines = renderOutlineLines(withTags.entries, FLC).split("\n");
     expect(lines[1]).toMatch(/^## 甲 \{\d+-\d+ \d+ [\d.]+k?\} \[npm, install, 配置\]$/);
     expect(lines[0]).toMatch(/\}$/); // 根节没给 tags → 行尾就是尾注，没有空括号
@@ -301,13 +280,13 @@ describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判�
     expect(back[0].tags).toEqual([]);
   });
 
-  it("setext 标题在目录里没有井号——按裁定照原文印、不补", () => {
+  it("setext 标题在目录里没有井号——按原文印、不补", () => {
     const src = "概述\n=====\n\n正文。\n\n# 另一节\n\n内容。\n";
-    const rendered = renderOutline(rootsOf(src), GOOD, Buffer.byteLength(src, "utf8"), OFF);
+    const rendered = renderOutline(rootsOf(src), Buffer.byteLength(src, "utf8"), OFF);
     expect(renderOutlineLines(rendered.entries, FLC).split("\n")[0]).toMatch(/^概述 \{/);
   });
 
-  it("单行限长（裁定 22⑥）：2000 字符以内的标题逐字，超出的部分砍掉并明说，尾注始终完整", () => {
+  it("单行限长：2000 字符以内的标题逐字，超出的部分砍掉并明说，尾注始终完整", () => {
     const base = {
       section_id: "s-x",
       level: 2,
@@ -330,11 +309,11 @@ describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判�
     expect(line.endsWith("{7-9 0 12}")).toBe(true); // 入口没被砍掉
   });
 
-  it("尾注形状回归（DESIGN §11 待办 9 欠的那条）：标题里连两段都像尾注，还原仍逐字正确", () => {
+  it("尾注形状回归：标题里连两段都像尾注，还原仍逐字正确", () => {
     // 防的是将来有人把"从行尾往前剥最后一段"改成"从左往右找第一个花括号"——那会悄悄吃掉标题
     const src =
       "# 正常节\n\n正文。\n\n## 配置 {5-24 4 2629}\n\n内容。\n\n## 更狠 {1-1 0 1000} {2-2 0 2000}\n\n内容。\n";
-    const rendered = renderOutline(rootsOf(src), GOOD, Buffer.byteLength(src, "utf8"), OFF);
+    const rendered = renderOutline(rootsOf(src), Buffer.byteLength(src, "utf8"), OFF);
     const wire = renderOutlineLines(rendered.entries, FLC);
     const parsed = outlineEntries({ presentation: rendered.presentation, outline: wire });
     expect(parsed.map((e) => e.title)).toEqual([
@@ -345,12 +324,12 @@ describe("render：schema 经济化档位（裁定 12②③ + 2026-09-24 补判�
   });
 });
 
-describe("同名节显示序号（2026-11-22 DESIGN 高重复标题文档适配 §三）", () => {
+describe("同名节显示序号", () => {
   /** 30 个同名节的日志形态：目录行是 Agent 唯一的定位凭据，第 2 个起必须能区分 */
   const LOG = ["# 日志", ...Array.from({ length: 30 }, (_, i) => `## Tool: read\n\n第 ${i + 1} 轮。\n`)].join("\n");
 
   it("第 1 个不加后缀，第 2 个起印 ` (n)`——只动显示，不动 title", () => {
-    const rendered = renderOutline(rootsOf(LOG), GOOD, Buffer.byteLength(LOG, "utf8"), OFF);
+    const rendered = renderOutline(rootsOf(LOG), Buffer.byteLength(LOG, "utf8"), OFF);
     const lines = renderOutlineLines(rendered.entries, FLC).split("\n");
     expect(lines[1].startsWith("## Tool: read {")).toBe(true); // 第 1 个：原样
     expect(lines[2].startsWith("## Tool: read (2) {")).toBe(true);
@@ -365,7 +344,7 @@ describe("同名节显示序号（2026-11-22 DESIGN 高重复标题文档适配 
 
   it("无重名的普通文档：目录逐字节不变（回归钉死）", () => {
     const src = "# 甲\n\n正文。\n\n## 乙\n\n内容。\n\n## 丙\n\n内容。\n";
-    const rendered = renderOutline(rootsOf(src), GOOD, Buffer.byteLength(src, "utf8"), OFF);
+    const rendered = renderOutline(rootsOf(src), Buffer.byteLength(src, "utf8"), OFF);
     const lines = renderOutlineLines(rendered.entries, FLC).split("\n");
     // 逐行逐字等于"标题 + 尾注"，一个多余字符都不许有
     for (const line of lines) expect(line).not.toMatch(/\(\d+\) \{/);
@@ -393,7 +372,7 @@ describe("同名节显示序号（2026-11-22 DESIGN 高重复标题文档适配 
   });
 
   it("还原器把序号从 title 里摘出来单列，title 仍与原文标题同形", () => {
-    const rendered = renderOutline(rootsOf(LOG), GOOD, Buffer.byteLength(LOG, "utf8"), OFF);
+    const rendered = renderOutline(rootsOf(LOG), Buffer.byteLength(LOG, "utf8"), OFF);
     const wire = renderOutlineLines(rendered.entries, FLC);
     const back = outlineEntries({ presentation: rendered.presentation, outline: wire });
     expect(back[1].title).toBe("## Tool: read");
@@ -527,8 +506,8 @@ describe("section children 共享双闸纯函数", () => {
   });
 });
 
-describe("paginate：双闸 + 行号游标（裁定 22）", () => {
-  const all = renderOutline(rootsOf(DEEP), GOOD, Buffer.byteLength(DEEP, "utf8"), OFF).entries;
+describe("paginate：双闸 + 行号游标", () => {
+  const all = renderOutline(rootsOf(DEEP), Buffer.byteLength(DEEP, "utf8"), OFF).entries;
 
   it("两闸都不咬时一窗给完：truncated=false、无续读游标、还差 0 条", () => {
     const w = paginateOutline(all, undefined, UNLIMITED, FLC);
@@ -545,11 +524,11 @@ describe("paginate：双闸 + 行号游标（裁定 22）", () => {
     expect(wouldBe).toBeGreaterThan(limits.maxBytes);
   });
 
-  it("撞行数闸：开关开态下一节占两行就算两行的额度（无特例，2026-09-24 补判⑤）", () => {
+  it("撞行数闸：开关开态下一节占两行就算两行的额度", () => {
     const limits = { maxBytes: Number.MAX_SAFE_INTEGER, maxLines: 5 };
     const off = paginateOutline(all, undefined, limits, FLC);
     const on = paginateOutline(
-      renderOutline(rootsOf(DEEP), GOOD, Buffer.byteLength(DEEP, "utf8"), ON).entries,
+      renderOutline(rootsOf(DEEP), Buffer.byteLength(DEEP, "utf8"), ON).entries,
       undefined,
       limits,
       FLC,
@@ -602,8 +581,11 @@ describe("paginate：双闸 + 行号游标（裁定 22）", () => {
     expect(w.next_outline_from_line).toBeNull();
   });
 
-  it("窗口边界不因折叠而错位（裁定 11 守卫）：折叠后的序列一窗装得下", () => {
-    const folded = renderOutline(rootsOf(DEEP), POOR, Buffer.byteLength(DEEP, "utf8"), OFF).entries;
+  it("窗口边界不因折叠而错位：折叠后的序列翻页仍精准对齐", () => {
+    const src = chapters(27);
+    const rendered = renderOutline(rootsOf(src), Buffer.byteLength(src, "utf8"), OFF);
+    expect(rendered.presentation.folded_below_level).toBe(CONFIG.outlineFoldKeepLevels);
+    const folded = rendered.entries;
     const w = paginateOutline(
       folded,
       folded[1].line_range[0],

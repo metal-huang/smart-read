@@ -165,21 +165,22 @@ describe("S1 握手", () => {
     expect(instructions!.trim().length).toBeGreaterThan(0);
     expect(instructions).not.toMatch(CJK_PATTERN);
     expect(instructions!.length).toBeLessThanOrEqual(2048);
-    // 只钉高辨识度契约句式，不复制附录 C 全文，避免测试成为第二份运行时文案真源。
-    expect(instructions).toContain(
-      "SmartRead is the preferred way to read Markdown documents of >=200 lines or >=8 KB",
-    );
-    expect(instructions).toContain("Call smart_read_outline BEFORE the built-in file reader");
-    expect(instructions).toContain(
-      "Skip SmartRead and use the built-in file reader directly if you already know the file is short (<200 lines AND <8 KB), non-Markdown, or the task requires verbatim complete text",
-    );
-    for (const name of ["smart_read_outline", "smart_read_section", "smart_read_search"]) {
-      expect(instructions).toContain(`- ${name}:`);
+    // 钉契约要点而非整句快照，避免文案微调误红。
+    const contractPatterns = [
+      />=200 lines.*>=8 KB/i,
+      /smart_read_outline\b.*\bbuilt-in file reader/i,
+      SKIP_BOUNDARY_ANCHOR,
+      /\bsmart_read_outline\b/,
+      /\bsmart_read_section\b/,
+      /\bsmart_read_search\b/,
+      /\{start-end[^}]*\}.*\[tags\]/i,
+      /\bdoc_version\b.*CAS/i,
+      /\banchors?\b.*smart_read_section/i,
+      /\boffline\b.*single-document/i,
+    ];
+    for (const pattern of contractPatterns) {
+      expect(instructions, `instructions 未承接 ${String(pattern)}`).toMatch(pattern);
     }
-    expect(instructions).toContain("a {start-end children size} trailer and [tags]");
-    expect(instructions).toContain("doc_version is the CAS stamp from the previous response");
-    expect(instructions).toContain("Hit lines are valid anchors for smart_read_section drill-down.");
-    expect(instructions).toContain("Case-insensitive, fully offline, single-document scope.");
   });
 });
 
@@ -266,20 +267,28 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     const { client } = await setup();
     const { tools } = await client.listTools();
     const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool])) as Record<string, Tool>;
-    expect(byName.smart_read_outline.description).toContain(`fold below ${CONFIG.outlineFoldKeepLevels} levels`);
-    expect(byName.smart_read_section.description).toContain(
-      `capped at ${CONFIG.sectionChildrenMaxCount} entries, ${CONFIG.sectionChildrenMaxCodepoints} codepoints, or ${CONFIG.sectionChildrenMaxBytes} UTF-8 bytes`,
+    expect(byName.smart_read_outline.description).toMatch(
+      new RegExp(`fold\\b[^.]*\\b${CONFIG.outlineFoldKeepLevels}\\b`, "i"),
     );
+    for (const cap of [
+      CONFIG.sectionChildrenMaxCount,
+      CONFIG.sectionChildrenMaxCodepoints,
+      CONFIG.sectionChildrenMaxBytes,
+    ]) {
+      expect(byName.smart_read_section.description).toMatch(new RegExp(`\\b${cap}\\b`));
+    }
     const depth = (byName.smart_read_section.inputSchema.properties as Record<string, { description: string }>).depth;
-    expect(depth.description).toContain(
-      `${CONFIG.sectionChildrenMaxCount}-entry, ${CONFIG.sectionChildrenMaxCodepoints}-codepoint, and ${CONFIG.sectionChildrenMaxBytes}-byte caps`,
-    );
-    expect(depth.description).toContain(
-      `at most ${CONFIG.sectionByteBudgetMaxCodepoints} codepoints / ${CONFIG.sectionByteBudget} bytes of direct content`,
-    );
-    expect(depth.description).toContain(
-      `${CONFIG.depthByteBudgetMaxCodepoints} codepoints / ${CONFIG.depthByteBudget} bytes`,
-    );
+    for (const cap of [
+      CONFIG.sectionChildrenMaxCount,
+      CONFIG.sectionChildrenMaxCodepoints,
+      CONFIG.sectionChildrenMaxBytes,
+      CONFIG.sectionByteBudgetMaxCodepoints,
+      CONFIG.sectionByteBudget,
+      CONFIG.depthByteBudgetMaxCodepoints,
+      CONFIG.depthByteBudget,
+    ]) {
+      expect(depth.description).toMatch(new RegExp(`\\b${cap}\\b`));
+    }
     expect(depth.description).toContain("next_content_offset");
   });
 

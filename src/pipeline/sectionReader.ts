@@ -84,12 +84,6 @@ function sectionChain(node: IndexedNode, index: Map<string, IndexedNode>): Index
   return chain;
 }
 
-/** section_path：祖先标题链 "A > B > C"（经 parentId 上溯，与 id 同源稳定），组件与整链双闸截断 */
-function sectionPath(node: IndexedNode, index: Map<string, IndexedNode>): string {
-  const chain = sectionChain(node, index).map((n) => metaTitle(plainTitle(n)));
-  return truncateHeading(chain.join(" > "), CONFIG.sectionPathMaxChars);
-}
-
 /** depth 组装：目标节直接内容 + ≤depth 层后代各节直接内容（文档序，语义上不连续处在 span 间留空隙） */
 function collectIncluded(node: IndexedNode, depth: number): IndexedNode[] {
   const out: IndexedNode[] = [];
@@ -357,9 +351,9 @@ export function readSection(
   const parent = handleOf(node.meta.parentId);
   const prev = handleOf(node.meta.prevSiblingId);
   const next = handleOf(node.meta.nextSiblingId);
-  const path = sectionPath(node, index);
-  const chain = sectionChain(node, index);
-  const fullPath = chain.map((n) => plainTitle(n)).join(" > ");
+  const plainChain = sectionChain(node, index).map((n) => plainTitle(n));
+  const path = truncateHeading(plainChain.map(metaTitle).join(" > "), CONFIG.sectionPathMaxChars);
+  const fullPath = plainChain.join(" > ");
   const breadcrumbTruncated = [parent, prev, next].some((handle, i) => {
     const id = [node.meta.parentId, node.meta.prevSiblingId, node.meta.nextSiblingId][i];
     return handle !== undefined && cpLength(plainTitle(index.get(id!)!)) > CONFIG.sectionMetaTitleChars;
@@ -367,7 +361,7 @@ export function readSection(
   const metadataTruncated =
     node.children.some((child) => cpLength(child.title) > CONFIG.sectionMetaTitleChars) ||
     breadcrumbTruncated ||
-    chain.some((n) => cpLength(plainTitle(n)) > CONFIG.sectionMetaTitleChars) ||
+    plainChain.some((title) => cpLength(title) > CONFIG.sectionMetaTitleChars) ||
     cpLength(fullPath) > CONFIG.sectionPathMaxChars;
   if (metadataTruncated) {
     notices.push(

@@ -249,7 +249,7 @@ function recordSeparateFlag(
   return { ok: true, next: taken.next };
 }
 
-/** `--flag=value` 形态的登记入口（抽出 scanArgv 的分支，压 scanArgv 复杂度）：布尔旗标走布尔登记，其余走普通登记 */
+/** `--flag=value` 形态的登记入口：布尔旗标走布尔登记，其余走普通登记 */
 function applyEqualsFlag(
   eq: { flag: string; value: string },
   flags: RawFlags,

@@ -225,7 +225,7 @@ export function parseStructure(source: string): ParseResult {
       const raw = (node as { value: string }).value;
       frontmatter = readFrontmatter(raw);
       frontmatterRaw = raw;
-      // yaml 节点 position 覆盖两侧 `---` 围栏（实测 start=1、end=闭合围栏行），正是「frontmatter 块」的完整区间
+      // yaml 节点 position 覆盖两侧 `---` 围栏（首行至闭合围栏行），对应 frontmatter 块的完整区间
       frontmatterRange = { startLine: pos.start.line, endLine: pos.end.line };
     } else {
       blocks.push({
