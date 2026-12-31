@@ -113,10 +113,12 @@ jobs:
           MCP_PUBLISHER_VERSION: v1.8.53
         run: |
           set -euo pipefail
-          # Wait until npm registry serves the freshly published version so MCP Registry can verify mcpName
+          # Query the per-version npm endpoint directly with Cache-Control: no-cache
+          # to avoid npm CLI _cacache and 300s packument caching after npm publish
           verified=0
           for i in $(seq 1 30); do
-            if npm view "smart-read@$PKG_VERSION" mcpName --registry=https://registry.npmjs.org 2>/dev/null | grep -q "io.github.metal-huang/smart-read"; then
+            if curl --fail --silent --show-error -H "Cache-Control: no-cache" "https://registry.npmjs.org/smart-read/${PKG_VERSION}" 2>/dev/null \
+              | node -e 'const p = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.exit(p.mcpName === "io.github.metal-huang/smart-read" ? 0 : 1);'; then
               echo "Verified smart-read@$PKG_VERSION mcpName on npm registry."
               verified=1
               break
