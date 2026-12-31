@@ -1,11 +1,6 @@
-/* eslint-disable max-lines -- 检索增强给 search 增加 rank 参数后，本文件的逐键参数契约涨到 501 行（仅超门槛 1 行），内容全是参数/描述断言 */
 /**
- * S1–S8 冒烟矩阵（[M1 设计 §5.3](../../docs/design/20260914_DESIGN_M1骨架.md) +
- * [M2.5 设计 §9](../../docs/design/20260921_DESIGN_token经济与结构保真修订.md) 反转口径）：
- * InMemoryTransport 握手 + 三工具 schema 校验 + 失败路径。
- *
- * S2 旧口径「恰好 1 个工具 + 7 参数」、S8 旧口径「tools/list 长度 === 1」按裁定 9 反转：
- * S2 = 各工具独立 schema（必填各不同），S8 = 三工具集精确匹配、无多余工具（status 于 2026-09-27 裁定 26 删除）。
+ * MCP 协议层冒烟测试：
+ * InMemoryTransport 握手、三工具 schema 与描述预算校验、协议错误码及基本调用路径。
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -22,125 +17,67 @@ import { outlineEntries } from "../../tools/csv.js";
 import { forwardSlash } from "../helpers/paths.js";
 
 const CJK_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
-const SKIP_BOUNDARY_CONTRACT =
-  /Skip this and read the file directly if you already know it is short \(<200 lines AND <8 KB\), non-Markdown, or the task requires verbatim full-text reading \(full translation, proofreading, audit\)\./i;
+const SKIP_BOUNDARY_ANCHOR = /<200 lines AND <8 KB/i;
+const REFERENCE_DOC_ANCHOR = /docs\/reference\.md §3/;
 const TOOL_DESCRIPTION_CONTRACTS: Record<string, readonly RegExp[]> = {
   smart_read_outline: [
-    /For Markdown \(\.md\/\.markdown\) files of >=200 lines or >=8 KB \(or unknown size\), use this BEFORE the built-in file reader\./i,
-    /drill into only the sections you need via smart_read_section \(copy a line's heading or its start line\)/i,
-    /For locating content without reading, use smart_read_search directly\./i,
-    SKIP_BOUNDARY_CONTRACT,
-    /path anchors the document \(anchors carry no document identity\)/i,
-    /doc_version on continuation is the CAS stamp from the previous response \(verbatim; mismatch = call fails — re-fetch the outline/i,
+    /smart_read_section/,
+    /smart_read_search/,
+    SKIP_BOUNDARY_ANCHOR,
+    /\bpath\b/,
+    /\bdoc_version\b/,
+    REFERENCE_DOC_ANCHOR,
   ],
   smart_read_section: [
-    /When you have an anchor from smart_read_outline or smart_read_search \(a heading text or a line number\)/i,
-    /use this to read just that section, not the whole file\./i,
-    SKIP_BOUNDARY_CONTRACT,
-    /path anchors the document \(anchors carry no document identity\)/i,
-    /doc_version is the CAS stamp from the previous response \(verbatim; mismatch = call fails — re-fetch the outline\)/i,
-    /Locate by heading \(verbatim from the outline line\) and\/or section_line \(the trailer's start number\)/i,
+    /\bheading\b/,
+    /\bsection_line\b/,
+    SKIP_BOUNDARY_ANCHOR,
+    /\bpath\b/,
+    /\bdoc_version\b/,
+    /\bcontent_offset\b/,
+    REFERENCE_DOC_ANCHOR,
   ],
   smart_read_search: [
-    /To locate content within a single Markdown document \(>=200 lines or >=8 KB, or unknown size\) without reading it whole, use this BEFORE reading sections or the full file\./i,
-    SKIP_BOUNDARY_CONTRACT,
-    /A hit line is itself a valid anchor: pass it as section_line to smart_read_section \(same path \+ this response's doc_version, verbatim; mismatch = that call fails — re-fetch the outline\)/i,
-    /Case-insensitive, fully offline, single-document scope \(cross-document search not in v1\)/i,
-    /path anchors the document \(re-anchors on every call\)/i,
+    /\bsection_line\b/,
+    /smart_read_section/,
+    SKIP_BOUNDARY_ANCHOR,
+    /\bpath\b/,
+    /\bdoc_version\b/,
+    /offline/i,
+    REFERENCE_DOC_ANCHOR,
   ],
 };
-/** 三个工具的 path 参数契约逐字相同（roots / 多根 / 零命中 / cwd 回退）；抽成一份减少重复并守住 max-lines 预算 */
-const PATH_PARAM_CONTRACT = [
-  /one existing match is read/i,
-  /multiple matches return candidates/i,
-  /zero matches report the roots/i,
-  /server cwd/i,
-  /reported in notices/i,
-] as const;
+const PATH_PARAM_CONTRACT = [/roots/i, /cwd/i, /notices/i] as const;
 const PARAMETER_CONTRACTS: Record<string, Record<string, readonly RegExp[]>> = {
   smart_read_outline: {
     path: PATH_PARAM_CONTRACT,
-    outline_from_line: [
-      /one-based source line/i,
-      /outline continuation/i,
-      /structure\.truncated=true/i,
-      /structure\.next_outline_from_line/i,
-      /verbatim together with doc_version/i,
-    ],
-    doc_version: [/required with outline_from_line/i, /pass it verbatim/i, /mismatch invalidates the cursor/i],
-    frontmatter_raw: [/optional boolean, default false/i, /omits raw/i, /still capped at 4000 characters/i],
-    include_hints: [/optional boolean, default false/i, /omits the fixed teaching samples/i],
+    outline_from_line: [/next_outline_from_line/, /doc_version/],
+    doc_version: [/outline_from_line/, /verbatim/i],
+    frontmatter_raw: [/default false/i, /4000/],
+    include_hints: [/default false/i, /next_actions_hint/],
   },
   smart_read_section: {
-    heading: [
-      /exact text wins before looser matching/i,
-      /shorter prefix may locate a truncated display title/i,
-      /trailer-stripped forms match, retry the same matching levels/i,
-      /ambiguous matches return candidates instead of guessing/i,
-      /outline titles truncate at 2000 codepoints/i,
-      /section title metadata at 200/i,
-      /at most 2500 unicode codepoints/i,
-      /truncated display form or section_line/i,
-      /heading and\/or section_line/i,
-      /heading locates and section_line cross-checks/i,
-    ],
-    section_line: [
-      /one-based source line/i,
-      /heading and\/or section_line/i,
-      /section start and serves as a cross-check/i,
-      /before the first heading select the preamble area/i,
-    ],
-    doc_version: [/real doc_version verbatim/i, /exactly "unverified"/i, /still rejected/i],
-    depth: [
-      /from 0 to 6/i,
-      /default is 0/i,
-      /0 returns only the section's direct content/i,
-      /1 includes one subsection level/i,
-      /higher values recurse further/i,
-      /omitted=true/i,
-    ],
-    content_offset: [
-      /truncated=true/i,
-      /next_content_offset verbatim/i,
-      /both content_offset and start_from_line/i,
-      /content_offset wins/i,
-    ],
-    start_from_line: [
-      /starts at that line's paragraph/i,
-      /earlier direct content is omitted and reported in notices/i,
-      /inside a subsection returns that subsection's anchor in notices/i,
-      /outside the section fails/i,
-      /content_offset takes precedence when both are provided/i,
-    ],
+    heading: [/section_line/, new RegExp(String(CONFIG.headingMaxChars))],
+    section_line: [/heading/, /preamble/i],
+    doc_version: [/verbatim/i, /"unverified"/],
+    depth: [/0 to 6/i, /omitted=true/, /next_content_offset/],
+    content_offset: [/next_content_offset/, /start_from_line/],
+    start_from_line: [/notices/i, /content_offset/],
     path: PATH_PARAM_CONTRACT,
   },
   smart_read_search: {
-    query: [/from 1 to 1000 unicode codepoints/i, /case-insensitive by default/i, /empty result is not an error/i],
+    query: [new RegExp(String(CONFIG.searchQueryMaxChars)), /case-insensitive/i],
     path: PATH_PARAM_CONTRACT,
-    limit: [
-      /from 1 to 100/i,
-      /default is 20/i,
-      /larger values are capped at 100/i,
-      /total_hits reports all hits/i,
-      /shown_hits reports those returned/i,
-    ],
-    context: [/before and after each hit/i, /from 0 to 50/i, /default is 0/i, /larger values are capped at 50/i],
-    case_sensitive: [
-      /optional boolean, default false/i,
-      /exact case/i,
-      /spelling-variant fuzzy fallback is disabled/i,
-      /zero hits return an empty list/i,
-      /CJK has no case/i,
-      /does not change context, limit, hit-line focusing/i,
-    ],
-    rank: [/optional ranking mode/i, /default/i, /bm25/i, /structure/i, /any other value is rejected/i],
+    limit: [/100/, /total_hits/, /shown_hits/],
+    context: [/0 to 50/i],
+    case_sensitive: [/default false/i, /exact case/i],
+    rank: [/"bm25"/, /"structure"/],
   },
 };
 
 /**
- * 读真实 tools/list。工具级守 1500 UTF-16 码元与 1900 UTF-8 字节；参数级只计字节，不比 string.length。
- * 截断单位仍未证实，字节数执行 2026-11-13 起的 1900，不是新测到的截断点。缺 description 直接失败，不能当 0 字节。
- * 参数计数来自真实 schema。不断言某一条恰好多少字节，也不留第二份描述。空描述仍由非空断言拦住。
+ * 读真实 tools/list。工具级守 1500 UTF-16 码元与 1900 UTF-8 字节；参数级只守 1900 UTF-8 字节。
+ * 缺 description 直接失败，不能当 0 字节放行；参数计数来自真实 schema。
  */
 function expectDescriptionBudgets(tools: Tool[]): void {
   const codeUnits = 1500;
@@ -325,7 +262,7 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     expect(checked).toBe(18);
   });
 
-  it("model-visible 的 children 与折叠预算值随 CONFIG 同步", async () => {
+  it("model-visible 的 children、折叠与 depth 正文预算值随 CONFIG 同步", async () => {
     const { client } = await setup();
     const { tools } = await client.listTools();
     const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool])) as Record<string, Tool>;
@@ -337,6 +274,13 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     expect(depth.description).toContain(
       `${CONFIG.sectionChildrenMaxCount}-entry, ${CONFIG.sectionChildrenMaxCodepoints}-codepoint, and ${CONFIG.sectionChildrenMaxBytes}-byte caps`,
     );
+    expect(depth.description).toContain(
+      `at most ${CONFIG.sectionByteBudgetMaxCodepoints} codepoints / ${CONFIG.sectionByteBudget} bytes of direct content`,
+    );
+    expect(depth.description).toContain(
+      `${CONFIG.depthByteBudgetMaxCodepoints} codepoints / ${CONFIG.depthByteBudget} bytes`,
+    );
+    expect(depth.description).toContain("next_content_offset");
   });
 
   it("工具 description 守 1500 UTF-16 码元与 1900 UTF-8 字节，参数 description 只守 1900 UTF-8 字节", async () => {

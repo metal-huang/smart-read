@@ -1,19 +1,16 @@
 /**
- * BM25 打分与 fuzzy 词项扩展（DESIGN M4 search §5，裁定 3）。
- * k1=1.2（Elasticsearch 8.x/Lucene 9+ 默认值）、b=0：单文档场景里章节长度差异是结构特征
- * 而非噪声，不惩罚长章节——b=0 时长度归一项不存在，avgdl 整个不用算，函数签名里也就没有它。
- * "先 BM25、零命中再 fuzzy 兜底、不混合打分"的管线在 searchIndex.ts，这里只有纯函数。
- * k1 与结构评分器的 HEADING_DENSITY_CAP 等同属算法校准常量，按仓惯例留在模块内（取值依据见 IMPL）。
+ * BM25 打分与 fuzzy 词项扩展（纯函数模块）。
+ * k1=1.2、b=0：单文档内章节长度差异属于结构特征而非噪声，不惩罚长章节，无需长度归一化项。
  */
 
 import { CJK_RUN } from "../util/text/tokenizer.js";
 
-/** 裁定 3：k1 控制词频饱和速度（tf 越大增量越小，趋于 k1+1 倍 idf）。b 旋钮存在过且被定为 0（见头注） */
+/** 控制词频饱和速度（tf 越大增量越小，趋于 k1+1 倍 idf）；长度归一化因子 b 固定为 0 */
 export const BM25_K1 = 1.2;
 
 /**
- * Lucene 风格 idf：ln(1 + (N - df + 0.5) / (df + 0.5))，在 df ≤ N 时恒正。
- * 经典 Robertson idf 在 df > N/2 时变负——"的"这种遍布各节的词会给命中文档倒扣分，必须避开。
+ * Lucene 风格 idf：ln(1 + (N - df + 0.5) / (df + 0.5))，在 df ≤ N 时恒正，
+ * 避免高频词（df > N/2）出现负权重。
  */
 export function idf(docCount: number, docFreq: number): number {
   return Math.log(1 + (docCount - docFreq + 0.5) / (docFreq + 0.5));
@@ -45,7 +42,7 @@ export function bm25Score(
   return score;
 }
 
-/** Levenshtein 编辑距离（两行 DP）。按码位比较，CJK 字与 emoji 代理对不按 UTF-16 码元切半 */
+/** Levenshtein 编辑距离（两行 DP）。按码位比较，不按 UTF-16 码元切半代理对 */
 export function editDistance(a: string, b: string): number {
   const xs = Array.from(a);
   const ys = Array.from(b);
@@ -65,31 +62,23 @@ export function editDistance(a: string, b: string): number {
   return prev[ys.length];
 }
 
-/** fuzzy 容忍度：≤4 码位允许 1 编辑，更长允许 2 编辑（短词的 1 编辑邻域已经极大） */
+/** fuzzy 容忍度：≤4 码位允许 1 编辑，更长允许 2 编辑 */
 export function maxEditsFor(term: string): number {
   return Array.from(term).length <= 4 ? 1 : 2;
 }
 
-/**
- * 单个查询词最多扩展出多少个近邻词。防爆闸：1 编辑邻域对高频短词可能有几十个，
- * 全放进来会把兜底层变成噪声层；截断按"距离近优先、同距字典序"保证确定性。
- */
+/** 单个查询词最多扩展出的近邻词上限（按距离升序、同距字典序截断以保证确定性） */
 const FUZZY_MATCH_CAP = 10;
 /**
- * 该词是否进 fuzzy 兜底（2026-09-27 裁定②：CJK 词不扩展）。编辑距离对英文≈拼写错误模型，
- * 对 CJK 不成立——换一个字是"另一个词"（"界湖"的 1-编辑邻域是"界河/界限"），且首码位闸
- * 恰好挡住中文错字的常见位置；本工具的调用方是 Agent，错别字极少，中文零命中就给诚实的空。
- * 词长 < 2 同不扩展：单字符的 1 编辑邻域等于半个字表，无精度可言。
+ * 是否参与 fuzzy 扩展：仅长度 ≥2 的非 CJK 词（编辑距离仅适用于英文拼写变体，对 CJK 与单字符无意义）。
  */
 export function fuzzyExpandable(term: string): boolean {
   return Array.from(term).length >= 2 && !CJK_RUN.test(term);
 }
 
 /**
- * fuzzy 词项扩展（裁定 3 的兜底层；裁定②起仅 ASCII 词）：在词表里找编辑距离 ≤ 阈值的变体词。
- * 两道剪枝：①长度差 > 阈值的不可能达阈值，跳过 DP；②**首码位必须相同**——
- * 拼写变体极少错在首字母，这道闸把短词爆炸剪掉。
- * 精确命中（距离 0）是 BM25 层的事，这里只捡变体。
+ * fuzzy 词项扩展（仅非 CJK 词）：在词表中找编辑距离 ≤ 阈值的变体词。
+ * 两道剪枝：长度差超阈值跳过；首码位必须相同以抑制短词爆炸。精确命中（距离 0）由 BM25 主层处理。
  */
 export function fuzzyExpand(term: string, vocab: ReadonlySet<string>, cap: number = FUZZY_MATCH_CAP): string[] {
   if (!fuzzyExpandable(term)) return [];

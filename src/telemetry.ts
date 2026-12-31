@@ -1,8 +1,6 @@
 /**
- * 本地遥测落盘（裁定 13）：JSONL 追加写，默认关、用户配置开启、写失败静默。
- *
- * 零网络、零外部持久化——它是旁路观察不是功能依赖，关闭时行为不变。
- * 落盘位置：`~/.smartread/metrics/YYYYMMDD.jsonl`（按日切分，便于 analyze:metrics 回读）。
+ * 本地遥测落盘：按日追加 JSONL（`~/.smartread/metrics/YYYYMMDD.jsonl`），默认关闭、显式开启、写失败静默。
+ * 仅作旁路观察，永不记录文档内容，关闭时读取行为不变。
  */
 import { appendFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";

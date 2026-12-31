@@ -1,17 +1,10 @@
 /**
- * 相对路径锚定（2026-10-01 裁定 29）：相对路径优先锚到**客户端声明的项目根**（MCP roots 机制）。
+ * 相对路径锚定：相对路径优先锚到客户端声明的 MCP roots 项目根。
+ * - 恰好一个根命中 → 锚到该根；多根命中 → 歧义失败并列候选；零命中 → 文件不存在并列根列表。
+ * - 客户端不支持 roots 或根列表为空 → 退回服务端 cwd 解析，并在 notices 声明最终绝对路径。
+ * - 绝对路径直接解析，不查 roots。roots 仅作便利锚点，白名单仍作用于最终路径。
  *
- * 语义（裁定原文要点）：
- * 1. 客户端支持 roots 且根列表非空：相对路径在恰好一个根下文件存在 → 锚到该根；多个根下都存在
- *    → in-band 失败（歧义，列候选绝对路径）；零命中 → 文件不存在失败（响应包装列根列表）。
- * 2. 客户端不支持 roots、或根列表为空：退回服务端 cwd 解析（旧行为），且响应 notices 必须声明
- *    「相对路径已按服务端工作目录解析为 <绝对路径>」——调用方看不见服务端 cwd，这句声明是它能核对
- *    的唯一通道（裁定 28 复核残留问题 A）。
- * 3. 绝对路径完全照旧，不查 roots（一次 roots/list 往返都不付）。
- * 4. roots 是便利锚点不是安全边界：白名单 checkPath 照旧作用于解析后的最终路径，两者不合并。
- *
- * 实现形态：懒加载 + 进程级缓存（stdio 一进程一客户端）。首次遇到相对路径才发 roots/list，
- * 并发调用共等同一个 Promise；接到 notifications/roots/list_changed 即作废缓存下次重取。
+ * 懒加载 + 进程级缓存：首次遇相对路径才发 roots/list，并发共享同一 Promise；收到 list_changed 通知后失效重取。
  */
 import { existsSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
@@ -22,12 +15,12 @@ import { displayPath } from "./util/path/displayPath.js";
 
 export type ResolvedPath = { ok: true; absPath: string; notice?: string } | { ok: false; reason: string };
 
-/** router 侧的锚定接口；server 装配时注入 RootsAnchor，直接调 handler 的测试走 cwdAnchor */
+/** 相对路径锚定接口；server 装配时注入 RootsAnchor，直接调 handler 的场景走 cwdAnchor */
 export interface PathAnchor {
   resolvePath(rawPath: string): Promise<ResolvedPath>;
 }
 
-/** 无 roots 上下文时的旧行为：相对路径按服务端 cwd 解析（不追加 notice，供进程外直接调用 handler 的场景） */
+/** 无 roots 上下文时的默认锚点：相对路径按服务端 cwd 解析 */
 export const cwdAnchor: PathAnchor = {
   resolvePath: (rawPath) => Promise.resolve({ ok: true, absPath: resolve(rawPath) }),
 };
@@ -51,7 +44,7 @@ export class RootsAnchor implements PathAnchor {
   private rootsPromise: Promise<string[]> | undefined;
 
   constructor(private readonly server: Server) {
-    // 客户端声明 listChanged 才会发这个通知；不声明时注册处理器也无害（收不到而已）
+    // 客户端声明 listChanged 才会发此通知；不声明时注册处理器也无害
     this.server.setNotificationHandler(RootsListChangedNotificationSchema, () => {
       this.rootsPromise = undefined;
     });
@@ -59,7 +52,7 @@ export class RootsAnchor implements PathAnchor {
 
   private roots(): Promise<string[]> {
     if (this.rootsPromise === undefined) {
-      // listRoots 在不支持 roots 的客户端上会拒；任何取根失败都视同"不支持"，退回 cwd 分支
+      // listRoots 失败视同不支持，退回 cwd 分支
       this.rootsPromise = this.server
         .listRoots()
         .then((result) => rootsToPaths(result.roots))
@@ -68,11 +61,7 @@ export class RootsAnchor implements PathAnchor {
     return this.rootsPromise;
   }
 
-  /**
-   * 响应包装文案里印出的路径一律过 displayPath（2026-10-07 台账 P2 #17）：notice/reason 与 hint 同为响应包装
-   * 内容，win32 下原样印反斜杠等于诱导 AI 抄录会蒸发的单反斜杠路径——与 qPath 同一把安全化的尺。
-   * absPath 本体不动（文件 IO 用真实路径），只安全化印出去的字符串。
-   */
+  /** 对外展示路径统一过 displayPath（仅用于文案展示，文件 IO 仍用原 absPath） */
   async resolvePath(rawPath: string): Promise<ResolvedPath> {
     if (isAbsolute(rawPath)) return { ok: true, absPath: resolve(rawPath) };
 

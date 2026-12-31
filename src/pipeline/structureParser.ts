@@ -1,8 +1,7 @@
 /**
- * StructureParser（设计 §4.2）：remark-parse + mdast 提取标题树与段落。
- * 严禁正则解析标题——mdast 天然忽略代码块内的 #，且 position 自带 1-based 行号。
- * 文档头由 remark-frontmatter 识别成 `yaml` 节点后跳过（设计 §6.1）：手工剥离前置元数据会
- * 让所有行号整体错位，破坏 line_range 与续读闭环；插件产出的节点自带 position，天然对齐。
+ * StructureParser：使用 remark-parse + mdast 提取标题树、段落与行内区间。
+ * 严禁正则解析 Markdown 结构——mdast 天然忽略代码块内的 #，且 position 自带 1-based 行号；
+ * 文档头由 remark-frontmatter 识别为 `yaml` 节点跳过，避免手工剥离导致行号整体偏移。
  */
 import { unified } from "unified";
 import remarkParse from "remark-parse";
@@ -13,12 +12,10 @@ import type { CodeSpan } from "../types.js";
 
 export interface HeadingDraft {
   level: number;
-  titleText: string; // 去行内标记后的纯文本（NFC），只服务 slug；wire 的 title 取原文行（设计 §6 D1）
+  titleText: string; // 去行内标记后的纯文本（NFC），用于 slug；wire 的 title 取原文行
   /**
-   * 该标题节点自己的源文本切片（mdast 的 offset 起止，含行内标记与 setext 下划线行）。
-   * 2026-11-22 用它做「同一标题文本」的判等键：`titleText` 剥掉行内标记后，`***● 插件***` 这类
-   * 嵌套强调会变成空串，一批互不相干的标题因此折成同一个键；而按 offset 切片与行号口径无关，
-   * 不受 CR-only 行尾那类行号错位影响。
+   * 标题节点自身的源文本切片（按 mdast offset 切，含行内标记与 setext 下划线）。
+   * 用于同组兄弟重复标题判等，避免行内标记剥离后折成空串且不受 CR-only 行尾行号错位影响。
    */
   rawText: string;
   startLine: number; // 1-based
@@ -30,55 +27,30 @@ export interface Span {
   endLine: number; // 1-based inclusive
 }
 
-/** 根级块：降级分段的最小单位，分隔线须被识别出来（它不成组，设计 §5.2-3） */
+/** 根级块：降级分段的最小单位，标记分隔线以便分组时吸收而不单独成组 */
 export interface BlockSpan extends Span {
   thematicBreak: boolean;
-  /**
-   * 代码块内容的第一个非空行（设计 §6 D4 的 preview 兜底，2026-09-22 裁定）。
-   * 取 mdast 的 code 节点 value 而非源行：value 天然不含围栏标记与缩进，
-   * 所以"整节只有代码"时 preview 给的是真实内容，不必猜哪行是围栏。
-   */
+  /** 代码块内容的首个非空行（取 mdast code.value，天然不含围栏标记与缩进），作无段落节的 preview 兜底 */
   codeFirstLine?: string;
 }
 
-// `CodeSpan`（代码区间：UTF-16 码元偏移，左闭右开；2026-11-22 DESIGN §四）2026-11-28 形状下沉到
-// `types.ts`——它是 `SearchIndex.codeSpans` 的元素类型，留在这里会让最底层的类型模块反过来依赖 pipeline。
-// 本文件仍产出它（`ParseResult.codeSpans`），因此保留这条 import。
-
 export interface ParseResult {
-  headings: HeadingDraft[]; // 树（≥2 个标题时使用）
+  headings: HeadingDraft[];
   blocks: BlockSpan[]; // 根级块（段落/列表/代码等），降级分段用
-  paragraphs: Span[]; // 根级段落，preview（§6 D4）与评分器衔接度共用
-  frontmatter?: Record<string, string>; // 文档头顶层标量键值（§6.1 可选增量）
-  /** 文档头整段原文（不含两侧分隔线）：开发者 2026-09-22 裁定连原文一起给，出口在 router */
+  paragraphs: Span[]; // 根级段落，供 preview、paragraph_map 与评分器衔接度共用
+  frontmatter?: Record<string, string>; // 文档头顶层标量键值
+  /** 文档头整段原文（不含两侧分隔线） */
   frontmatterRaw?: string;
-  /**
-   * 文档头块在源文件里的行区间（1-based，含两侧 `---` 围栏）：取 remark-frontmatter 的 yaml 节点
-   * position。DESIGN 20261116_search命中区域标注 §五 用它在 search 命中渲染里判 `[frontmatter]` 归属。
-   * 无 frontmatter（或空块）时为 undefined。
-   */
+  /** 文档头块在源文件里的行区间（1-based，含两侧 `---` 围栏）；无 frontmatter（或空块）时为 undefined */
   frontmatterRange?: Span;
   lineCount: number;
-  /**
-   * 全文代码区间（2026-11-22 DESIGN 高重复标题文档适配 §四）：mdast 的 code 与 inlineCode 节点，
-   * 按 offset 升序、已合并相邻/重叠段。tags 的代码块词判据按它算「落在代码里的出现次数」。
-   * 只收真代码：HTML 块、表格、链接标题等不算。
-   */
+  /** 全文代码区间（mdast code 与 inlineCode 节点，按 offset 升序合并），供大纲 tags 判断代码词 */
   codeSpans: CodeSpan[];
-  /**
-   * 全文短强调区间（2026-12-13）：mdast 非标题内的短 `strong` 节点（去空白后码点数 ≤ CONFIG.searchTagStrongMaxChars），
-   * 按 offset 升序、已合并。供大纲 tags 给作者主动强调的短概念加权，跳过整句加粗。
-   */
+  /** 全文非标题内短强调区间（去空白后码点数 ≤ CONFIG.searchTagStrongMaxChars），供大纲 tags 加权 */
   strongSpans: CodeSpan[];
-  /**
-   * 全文链接/图片目标 URL 区间（2026-12-13）：mdast `link`/`image` 的目标地址部分与 `definition` 节点，
-   * 按 offset 升序、已合并。供大纲 tags 扣除链接目标里的域名、路径哈希与 query 参数，保留可见链接文本。
-   */
+  /** 全文链接/图片目标 URL 与 definition 区间（按 offset 升序合并），供大纲 tags 扣除 URL 噪声 */
   urlSpans: CodeSpan[];
-  /**
-   * 解码正文的 Unicode 码点数（`for...of` 计，非 UTF-16 码元）：DESIGN 20261121 outline 的
-   * `file_meta.char_count` 用它。解析期算一次，随 ParsedDoc 缓存，避免每次 outline 重扫。
-   */
+  /** 解码正文的 Unicode 码点数（按码点迭代，非 UTF-16 码元），供 outline 的 file_meta.char_count */
   charCount: number;
   sourceText: string;
 }

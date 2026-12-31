@@ -1,9 +1,6 @@
 /**
- * SectionIndexer（设计 §5.1）：稳定 section_id（标题路径 slug + 同名去重后缀）、
- * 行范围、规模字节数、preview。绝不基于数组下标。
- * 降级模式（无标题）：把根级块按预算累加成段落组，chunk-N 编号。
- * chunk id 是**序位型**而非内容定 id（设计 §5.2-4）：组边界取决于前序块的字节累加，
- * 前文改动会让后续组漂移——只承诺"文件不变期间稳定"，文件一改即整体重建（mtime 失效 notice 兜底）。
+ * SectionIndexer：生成稳定内部 section_id（标题路径 slug + 去重后缀）、行范围、规模字节数与首行 preview。
+ * 降级模式（无标题）：把根级块按预算累加成段落组（chunk-N），在文件不变期间稳定。
  */
 import { CONFIG } from "../config.js";
 import { sliceLines } from "../util/text/sliceLines.js";
@@ -15,9 +12,9 @@ export type { IndexedNode };
 export interface IndexResult {
   roots: IndexedNode[];
   index: Map<string, IndexedNode>;
-  /** 结构化提取程度（2026-10-06 裁定 32，原 `mode`）；索引器只产full / paragraphs 两档，`none` 由调用方按"没读到"填 */
+  /** 结构化提取程度：索引器只产 full / paragraphs 两档，none 由调用方按未读到填 */
   structureLevel: "full" | "paragraphs";
-  /** 档位成因（裁定 32，原 `modeReason`） */
+  /** 档位成因 */
   structureLevelReason?: string;
 }
 
@@ -30,7 +27,7 @@ export function buildLineStarts(source: string): number[] {
   return starts;
 }
 
-/** §5.1 slug：NFC → ASCII 小写 → 保留 \p{L}\p{N}_-（含 CJK）→ 其余折叠为单个 - → 去首尾 */
+/** slug 生成：NFC → ASCII 小写 → 保留 \p{L}\p{N}_-（含 CJK）→ 其余折叠为单个 - → 去首尾并限长 */
 export function slugify(titleText: string): string {
   const slug = titleText
     .normalize("NFC")
@@ -38,25 +35,14 @@ export function slugify(titleText: string): string {
     .replace(/[^\p{L}\p{N}_-]+/gu, "-")
     .replace(/-{2,}/gu, "-")
     .replace(/^-+|-+$/gu, "");
-  // 2026-10-09 台账 P1-11：slug 由标题派生，不限长时 6000 码位标题带出约 18 KB 的 section_id。
-  // 2026-11-27 起该 id 已不出网（wire 上的 `section_id` 移除，见 DESIGN 去掉wire上的section_id），
-  // 但内部仍按它键控（tags 键、paragraphMapCache 键），18 KB 的键照样吃内存，故闸值保留。
-  // 截断不带标记；同前缀撞名由 assignIds 的「试到空位」去重后缀保唯一。
+  // 限制内部键长度以控制内存占用；同前缀撞名由 allocateId 试空位保唯一
   const chars = Array.from(slug);
   return chars.length > CONFIG.sectionIdSlugMaxChars ? chars.slice(0, CONFIG.sectionIdSlugMaxChars).join("") : slug;
 }
 
 /**
- * 唯一 id 分配（2026-11-22 修撞键）：先试 `base` 本身，被占则依次试 `base-dup2`、`base-dup3`……
- * 直到找到空位。
- *
- * **为什么不是"出现次数直接拼后缀"**：slug 的字符集是 `\p{L}\p{N}_-`，所以**任何**固定后缀格式
- * 都能被某个真标题的 slug 逐字造出来——真标题 `步骤 (2)` 的 slug 就是 `步骤-2`，正好撞上重复组
- * 第 2 个的 `-2`；换成 `-dup2` 也只是把撞法换成真标题 `步骤 dup2`。撞键的后果不是"id 不好看"，
- * 而是 `index.set` 用后者覆盖前者、**把真标题节整个逐出索引**（它的 tags、邻位、children 一起错位，
- * `heading` 定位静默落到别的节）。只有"试到空位为止"才真正保证唯一。
- *
- * 结果仍是确定性的：分配按文档序（前序遍历）进行，同一份文档同一版本每次得到同一套 id。
+ * 唯一 id 分配：先试 `base`，被占则依次试 `base-dup2`、`base-dup3`…直到找到空位。
+ * 试空位可防止固定后缀与真标题 slug 碰撞导致节点被覆盖；按文档前序遍历分配，结果确定。
  */
 function allocateId(base: string, taken: Set<string>): string {
   if (!taken.has(base)) {
@@ -115,10 +101,8 @@ function locateLine(source: string, lineStarts: number[], span: Span, text: stri
 }
 
 /**
- * 正文首行（裁定 21 追加行的取材）：取该节范围内第一个段落的首行（设计 §6 D4）；
- * 一节里没有段落时（裁定 17）首块是代码块就给代码内容的第一行——围栏标记当摘要只会让
- * Agent 以为响应被截断了。**存整句不截断**：截 40 字放在渲染处（2026-09-24 裁定 22 开工清单第①步）。
- * 一并返回那句话**自己所在的行号**（追加行末尾的 `{N}` 用它，与整节范围各管各的，裁定 21 补④）。
+ * 正文首行取材：优先取本节首个段落首行；无段落且首块为代码块时取代码首行（避开围栏标记）；
+ * 否则回退首个非空行。索引期存整句不截断（截断在渲染期），一并返回该句真实源行号。
  */
 function pickPreview(
   parse: ParseResult,
@@ -154,13 +138,10 @@ function makeNode(
   meta: Omit<SectionMeta, "directEndLine" | "directBytes">,
 ): IndexedNode {
   const source = parse.sourceText;
-  // 只计量「直接内容」（标题行至 directEndLine）；子树规模由 build() 自底向上求和（设计 §3.2-1）。
-  // 直接口径同时留档 meta.directBytes（2026-10-06 台账 P1-1：hint 发射判定与 section
-  // 响应双重量都要它，sizeBytes 求和后就只剩子树口径了）
+  // 先计量直接内容（标题行至 directEndLine），子树规模由 build() 自底向上汇总；直接字节同时留存 meta.directBytes
   const directText = sliceLines(source, lineStarts, startLine, directEndLine);
   const directBytes = Buffer.byteLength(directText, "utf8");
-  // 段落的"标题行"占一行，故正文从它的下一行算起；段落组的假名字「（段落组 N）」不占源行，
-  // 正文首行就是本组起始那一行（2026-09-24 裁定 21③ 要求降级列表也带这句时暴露出来的）
+  // 普通节正文从标题行下一行算起；段落组伪标题不占源行，正文从本组起始行算起
   const bodyStart = Math.min(meta.isChunk ? startLine : startLine + 1, directEndLine);
   const preview = pickPreview(parse, lineStarts, bodyStart, directEndLine);
   return {
@@ -186,7 +167,7 @@ export function indexSections(parse: ParseResult): IndexResult {
   const flat = collectFlat(parse);
   const flatByDraft = new Map<HeadingDraft, FlatEntry>(flat.map((f) => [f.draft, f]));
 
-  // pass 1：分配 id（父路径 slug 连接 + 完整路径同名去重）与同级邻位（E 裁定：只留 prev/next/总数）
+  // pass 1：分配 id（父路径 slug 连接 + 唯一后缀）与同级邻位（只留 prev/next/总数）
   const info = new Map<
     HeadingDraft,
     {
@@ -198,15 +179,11 @@ export function indexSections(parse: ParseResult): IndexResult {
       titleOrdinal: number;
     }
   >();
-  /** 已分配的 id 全表（2026-11-22 修撞键）：`allocateId` 靠它试空位，保证任何真标题 slug 都不会被顶掉 */
+  /** 已分配的 id 全表，供 allocateId 试空位防碰撞 */
   const taken = new Set<string>();
   /**
-   * 同一父节下同一标题文本的出现次序（2026-11-22 DESIGN §三）：只统计**同一组兄弟**里的同题重复，
-   * 第 1 个记 1、第 2 个记 2……判等用的是**标题原文行**（目录上印的就是它，D1 逐字保真），
-   * 不用 `HeadingDraft.titleText`——那是剥掉行内标记后的纯文本，`***● 插件***` 这类嵌套强调会被
-   * 剥成空串，把一批互不相干的标题折成同一个键（2026-11-22 真实语料实测踩到）。
-   * 计数表**每组兄弟各建一份**（在 `assignIds` 内部新建）：跨父节的同名标题不是"同名节"，
-   * 真实语料里每道题都挂着 `（1）思路 / （2）我的答案` 这种模板化子标题，串组计数会全给它们编号。
+   * 同一父节下同一标题原文行的出现次序（每组兄弟独立计数，不跨父节串组）。
+   * 按标题原文行判等，避免剥掉行内标记后不同标题折成相同空键。
    */
   const assignIds = (nodes: HeadingDraft[], parentPath: string | null, parentId?: string): void => {
     const ordinals = new Map<string, number>();
@@ -217,7 +194,6 @@ export function indexSections(parse: ParseResult): IndexResult {
       const printed = h.rawText.trimEnd();
       const ordinal = (ordinals.get(printed) ?? 0) + 1;
       ordinals.set(printed, ordinal);
-      // 唯一性由 allocateId 试空位保证（不再"第 n 次出现就拼 -n"——那会与真标题 slug 撞键）
       return { draft: h, id: allocateId(`s-${fullPath}`, taken), titleOrdinal: ordinal };
     });
     const groupIds = group.map((g) => g.id);
@@ -244,8 +220,7 @@ export function indexSections(parse: ParseResult): IndexResult {
     const f = flatByDraft.get(draft)!;
     const node = makeNode(
       meta.id,
-      // D1：title 逐字取原文标题行（setext 取文本行，D2），闭合井号等瑕疵一并保留是有意行为；
-      // slug 仍用 mdast 纯文本，两者职责分离（设计 §6）
+      // title 逐字保留源标题行（setext 取文本行），slug 另用 mdast 纯文本
       sliceLines(parse.sourceText, lineStarts, draft.startLine, draft.startLine),
       draft.level,
       draft.startLine,
@@ -262,7 +237,7 @@ export function indexSections(parse: ParseResult): IndexResult {
       },
     );
     node.children = draft.children.map(build);
-    // 子树规模 = 直接内容 + 各子树 + 每个子树前的拼接换行，与 sectionReader 的 texts.join("\n") 同口径。
+    // 子树规模 = 直接内容 + 各子树 + 每个子树前的拼接换行，与 sectionReader 的 texts.join("\n") 同口径
     node.sizeBytes += node.children.reduce((sum, c) => sum + c.sizeBytes + 1, 0);
     index.set(meta.id, node);
     return node;
@@ -315,11 +290,8 @@ function indexAsChunks(parse: ParseResult, lineStarts: number[]): IndexResult {
 }
 
 /**
- * 按文档序累加根级块封组（设计 §5.2-2/3）：累计成本达预算即封组，**绝不在块内部切**（反模式 4）。
- * 单块自身超预算 ⇒ 独占一组，读它走既有 content_offset 续读闭环，无需额外机制。
- * 2026-11-17 双闸：字节与码元任一先撞即封组；两口径的判定收进局部谓词，保持封组主循环低复杂度。
- * 成本用启发式估算（设计 §3.2：解析路径不引入 BPE）；组预算取读预算的一半，吸收启发式的失准方向
- * 与响应包装开销，使正常组一跳读完（取值理由见 IMPL M2.5 C 组）。
+ * 按文档序累加根级块封组：字节或码元任一先撞预算即封组，绝不在块内部切分。
+ * 单块自身超预算时独占一组，读取时走常规 content_offset 续读闭环。
  */
 function groupBlocks(parse: ParseResult, lineStarts: number[]): Span[] {
   const groups: Span[] = [];
@@ -341,7 +313,7 @@ function groupBlocks(parse: ParseResult, lineStarts: number[]): Span[] {
   /** 单块自身是否已超任一闸（超则独占一组） */
   const oversized = (blockCost: number, blockCp: number): boolean => blockCost >= byteCap || blockCp >= cpCap;
   const absorbBreak = (block: ParseResult["blocks"][number]): void => {
-    // 分隔线不作为分组边界：有进行中的组则吸收；刚封组则并入上一组尾部（免得独占出一组只有 `---` 的空洞）
+    // 分隔线不作为分组边界：有进行中的组则吸收；刚封组则并入上一组尾部，避免产生空洞组
     if (start === -1 && groups.length > 0) groups[groups.length - 1].endLine = block.endLine;
     else {
       if (start === -1) start = block.startLine;

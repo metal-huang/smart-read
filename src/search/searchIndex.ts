@@ -1,23 +1,14 @@
 /**
- * 搜索索引与查询管线（DESIGN M4 search §5，裁定 2/3；2026-11-18 检索增强 §二-§四）。
+ * 搜索索引与查询管线。
  *
- * 建档单元是**节**：每节拥有的源文件行 = 自己的行区间减去各子节区间
- * （一行的属主是包含它的最深的节——与裁定 20/24"行号落区间取最深一节"同一语义，
- * 父节末尾、子节之间的 trailing 行因此归父节）。首个根标题之前的散行（frontmatter、
- * 导语）没有属主，归入 PREAMBLE 桶：能被搜到，格式化时没有锚点可印。
+ * 建档单元是节：每节拥有的源文件行 = 自身区间减去各子节区间（每行归属包含它的最深节）。
+ * 首个根标题之前的散行（frontmatter、导语）归入 PREAMBLE 桶（可搜索，无章节锚点）。
  *
- * 查询管线（裁定 3 的三层策略）：BM25 打分取正分节、节内找命中行 →
- * 全文档零命中时 fuzzy 兜底（编辑距离扩展词项，整层标 `fuzzy`，不混合打分；
- * 2026-09-27 裁定②起仅 ASCII 词参与扩展，CJK 查询零命中即空）。
- *
- * 2026-11-18 检索增强在不改默认行为的前提下加了两条支路：
- * - **查询语法（term 模式）**：不带语法符号的 query（usedSyntax=false）走 `runPlainSearch`，
- *   代码路径与今天逐字节一致；带 `-`/`+`/`field:`/转义/引号的 query 走 `runTermSearch`——
- *   节级 BM25 打分不变，只在候选行上按 required/excluded/field 过滤。
- * - **正则模式**：`/pattern/flags` 逐行 test，不走词集、不走 fuzzy。
- *
- * `rank="structure"` 为 opt-in：term 模式在 BM25 上加结构奖励（见 structureBonus），
- * 正则模式按节深度浅→深再行号。默认 `rank="bm25"` 不改任何排序。
+ * 查询管线：
+ * - 普通词查询（无语法符号）：BM25 召回正分节并在行级匹配；全文档零命中时用 ASCII 编辑距离 fuzzy 兜底（两层不混合）。
+ * - 语法词查询（含 `-`/`+`/`field:`/转义/引号）：沿用节级 BM25 打分，在候选行上按 required/excluded/field 过滤（不走 fuzzy）。
+ * - 正则模式（`/pattern/flags`）：逐行 test，不走词集与 fuzzy。
+ * `rank="structure"` 为可选排序：term 模式在 BM25 上加结构奖励，正则模式按节深度浅→深再行号。
  */
 import { CONFIG } from "../config.js";
 import { tokenize, tokenizeForIndex, tokenizePreservingCase } from "./tokenizer.js";
@@ -27,18 +18,16 @@ import { createIcuTokenizer, type WordTokenizer } from "../util/text/wordTokeniz
 import { parseQuerySyntax, type QueryField, type TermClause, type TermQuerySpec } from "./querySyntax.js";
 import type { CodeSpan, IndexedNode, SearchIndex, SearchRank, SearchSectionDoc } from "../types.js";
 
-/** 首标题之前那些行的建档桶 id（无对应 section，格式化时没有锚点） */
+/** 首标题之前散行的建档桶 id（无对应 section，格式化时无锚点） */
 export const PREAMBLE_DOC_ID = "";
 
 /**
- * 索引侧分词 = 分词器输出 + CJK run 的组成单字（每字恰好一次，见 tokenizer.tokenizeForIndex）。
- * tokenizer 对长 CJK run 只出双字滑窗，单字查询（"装"）若按原样将永远查无；
- * 补了 unigram 之后单字有真实 tf/df 可打分，且 df 天然高于 bigram、idf 天然更低——
- * "单字查询不如双字精确"由公式本身表达，不用人为调权。
+ * 索引侧分词 = 分词器输出 + CJK run 组成单字（见 tokenizer.tokenizeForIndex），
+ * 使单字查询有真实 tf/df 可打分，且 df 天然高于 bigram、idf 更低。
  */
 const indexTokens = tokenizeForIndex;
 
-/** 一节拥有的行：自己的区间减去各子节区间（子节区间互不重叠、按文档序排列） */
+/** 一节拥有的行：自身区间减去各子节区间（子节区间互不重叠、按文档序排列） */
 function ownedLines(node: IndexedNode): number[] {
   const [start, end] = node.lineRange;
   const lines: number[] = [];
@@ -52,13 +41,13 @@ function ownedLines(node: IndexedNode): number[] {
 }
 
 export interface SearchIndexOptions {
-  /** 词级切词策略（大纲 tags 用，裁定 T2）。缺省 = 内置 ICU；入口按配置解析后传实例 */
+  /** 词级切词策略（大纲 tags 用）；缺省使用内置 ICU */
   tokenizer?: WordTokenizer;
-  /** 全文代码区间（tags 的代码块词判据，2026-11-22 DESIGN §四）；缺省 = 无代码区间 */
+  /** 全文代码区间（供大纲 tags 判断代码词）；缺省为空 */
   codeSpans?: readonly CodeSpan[];
-  /** 全文短强调区间（tags 的短强调加权，2026-12-13）；缺省 = 无短强调区间 */
+  /** 全文短强调区间（供大纲 tags 短强调加权）；缺省为空 */
   strongSpans?: readonly CodeSpan[];
-  /** 全文链接/图片目标 URL 区间（tags 扣除链接目标噪声，2026-12-13）；缺省 = 无链接目标区间 */
+  /** 全文链接/图片目标 URL 区间（供大纲 tags 扣除链接目标噪声）；缺省为空 */
   urlSpans?: readonly CodeSpan[];
 }
 
@@ -91,7 +80,7 @@ export function buildSearchIndex(
     docs.push({ id, lines, tf, wordTf });
   };
 
-  // 首标题前的散行（无标题文档 = 全文都在这）：可搜索，无锚点
+  // 首标题前的散行（无标题文档 = 全文都在此）：可搜索，无锚点
   const firstStart = roots[0]?.lineRange[0] ?? lineStarts.length + 1;
   const preamble: number[] = [];
   for (let n = 1; n < firstStart && n <= lineStarts.length; n++) preamble.push(n);
@@ -145,19 +134,16 @@ export function buildSearchIndex(
 export interface SearchHit {
   line: number;
   docId: string;
-  /** 属主节的排序分（同节命中同分——结构模式下逐行加不同奖励；不进呈现） */
+  /** 排序分（bm25 模式为属主节 BM25 分，structure 模式逐行加结构奖励；不进呈现） */
   score: number;
   /**
-   * 命中档位（DESIGN search命中标注分层，裁定 S1/S2）：exact=该行含**全部**查询词；
-   * partial=该行只含部分查询词（多词查询才有）；fuzzy=拼写容错兜底层（整层恒标，裁定 3）；
-   * regex=正则模式下该行匹配 pattern（DESIGN 20261118 §三，不做词集分层）。
-   * 主层每条命中都要求该行切词后确含查询词之一——exact/partial 只表达"命中词齐不齐"，
-   * 单词查询的主层命中恒为 exact，即确定性存在性核对的依据。
+   * 命中档位：exact = 该行含全部查询词；partial = 仅含部分查询词；
+   * fuzzy = 拼写容错兜底层命中；regex = 正则模式命中。
    */
   method: "exact" | "partial" | "fuzzy" | "regex";
 }
 
-/** 命中档位：兜底层整层恒标 fuzzy；主层按行级命中词数分 exact/partial（抽成函数压 collectHits 复杂度） */
+/** 命中档位：兜底层恒标 fuzzy；主层按行级命中词数分 exact/partial */
 function hitMethod(layer: "bm25" | "fuzzy", matched: number, total: number): SearchHit["method"] {
   if (layer === "fuzzy") return "fuzzy";
   return matched === total ? "exact" : "partial";
@@ -167,8 +153,8 @@ function hitMethod(layer: "bm25" | "fuzzy", matched: number, total: number): Sea
 const byScoreThenLine = (a: SearchHit, b: SearchHit): number => b.score - a.score || a.line - b.line;
 
 /**
- * 结构奖励（DESIGN 20261118 §四）：title 行命中加 `titleBonus/节深度`（越浅越高），
- * tag（frontmatter）行加 `tagBonus`，body 行不加。仅 `rank="structure"` 调用。
+ * 结构奖励：title 行加 `titleBonus / 节深度`（越浅越高），frontmatter 行加 `tagBonus`，body 行不加。
+ * 仅在 `rank="structure"` 时调用。
  */
 function structureBonus(index: SearchIndex, line: number): number {
   const depth = index.titleLineDepth.get(line);
@@ -178,7 +164,7 @@ function structureBonus(index: SearchIndex, line: number): number {
   return 0;
 }
 
-/** 一行按位置归属于哪一类：frontmatter 块内=tag，真标题行=title，其余=body（DESIGN §二-2） */
+/** 一行按位置归属：frontmatter 块内为 tag，真标题行为 title，其余为 body */
 function lineFieldOf(index: SearchIndex, line: number): QueryField {
   const fm = index.frontmatterRange;
   if (fm !== undefined && line >= fm.startLine && line <= fm.endLine) return "tag";
@@ -192,15 +178,14 @@ interface CollectOpts {
   rank: SearchRank;
 }
 
-/** 用打分词集扫正分节的属主行，产出行级命中；按（分降序, 行号升序）排序。
- *  layer 只区分主层/兜底：兜底整层恒标 fuzzy（裁定 3 不混合）；主层按行级命中词数分 exact/partial。
- *  caseSensitive（2026-11-16）：为 true 时行级判定改用保留大小写的切词与词集，要求大小写完全一致。
- *  rank（2026-11-18）：structure 时逐行加结构奖励，bm25 时 score 恒为节级 BM25（行为不变）。 */
+/**
+ * 用打分词集扫描正分节的属主行，产出行级命中并按（分降序, 行号升序）排序。
+ * caseSensitive 为 true 时行级判定改用保留大小写的切词；rank 为 structure 时逐行加结构奖励。
+ */
 function collectHits(index: SearchIndex, opts: CollectOpts): SearchHit[] {
   const { terms, layer, caseSensitive, rank } = opts;
   const termSet = new Set(terms);
-  // 候选打分恒走小写 tf（DESIGN 20261115 §2：小写是大写的超集，不会漏候选）。case_sensitive
-  // 时 terms 是原样大小写，打分前折叠成小写才对得上索引词表；行级判定则用原样 terms 与原样行词表比。
+  // 候选打分恒走小写 tf（小写是大写的超集，不会漏候选）；行级判定按 caseSensitive 决定是否保留大小写
   const scoreTerms = caseSensitive ? terms.map((t) => t.toLowerCase()) : terms;
   const lineTokensOf: (text: string) => string[] = caseSensitive
     ? (text) => tokenizePreservingCase(text, true)
@@ -223,17 +208,9 @@ function collectHits(index: SearchIndex, opts: CollectOpts): SearchHit[] {
 }
 
 /**
- * 对一份已解析文档跑一次搜索（**默认/无语法路径**，与 2026-11-18 之前逐字节一致）。
- * BM25 层有命中即返回；全文档零命中才走 fuzzy 兜底——两层绝不混合（裁定 3），`method` 让 Agent
- * 自己判断信不信。query 切不出任何词（纯标点/空白）或 fuzzy 也扩展不出词时返回空数组，由调用方
- * 走"空命中 + 建议"路径。回带 `terms` = 本层实际使用的词集（主层=切词去重，兜底层=扩展后词表）：
- * 命中行聚焦取窗的定位词源（2026-10-10）——兜底层命中的行含的是扩展词而非原始查询词，
- * 聚焦必须拿扩展词去行内 indexOf 才找得到命中点。
- *
- * `caseSensitive`（2026-11-16，可选，默认 false）：为 true 时查询词按原样大小写切词，
- * 行级命中要求大小写完全一致；且**关闭 fuzzy 兜底层**（零命中即空 + 建议）。缺省 false 时
- * 代码路径与今天逐字节一致。CJK 无大小写，两种模式结果应一致。
- * `rank`（2026-11-18，可选，默认 "bm25"）：structure 时在 BM25 上加结构奖励；bm25 时行为不变。
+ * 普通词搜索（无语法符号）：BM25 层有命中即返回，全文档零命中时才走 fuzzy 兜底（两层不混合）。
+ * `caseSensitive` 为 true 时要求精确大小写并关闭 fuzzy 兜底层。
+ * 返回的 `terms` 为小写聚焦词集（主层切词或兜底层扩展词），供 hitFormat 行内定位使用。
  */
 function runPlainSearch(
   index: SearchIndex,
@@ -241,17 +218,14 @@ function runPlainSearch(
   caseSensitive = false,
   rank: SearchRank = "bm25",
 ): { hits: SearchHit[]; terms: string[] } {
-  // 缺省（caseSensitive=false）走 tokenize，逐字节保留原有「一律不分大小写」行为。
   const queryTerms = [...new Set(caseSensitive ? tokenizePreservingCase(query) : tokenize(query))];
   if (queryTerms.length === 0) return { hits: [], terms: [] };
   const hits = collectHits(index, { terms: queryTerms, layer: "bm25", caseSensitive, rank });
   if (hits.length > 0) {
-    // 命中行聚焦在行的小写形上定位（hitFormat），terms 需折叠成小写才找得到出现位置；
-    // case_sensitive 命中已保证精确大小写存在，折叠只改字符不改下标，聚焦结果不变。
+    // 命中行聚焦在行的小写形上定位，terms 折叠成小写以对齐索引下标
     return { hits, terms: caseSensitive ? queryTerms.map((t) => t.toLowerCase()) : queryTerms };
   }
-  // case_sensitive 关闭英文拼写容错兜底层（DESIGN 20261115 §3.2）：零命中即返回空，
-  // 不返回大小写折叠词表上的拼写变体（那与「必须同大小写」自相矛盾）。
+  // case_sensitive 关闭英文拼写容错兜底层：零命中即返回空
   if (caseSensitive) return { hits: [], terms: [] };
   const expanded = [...new Set(queryTerms.flatMap((t) => fuzzyExpand(t, index.vocab)))];
   if (expanded.length === 0) return { hits: [], terms: [] };
@@ -302,9 +276,7 @@ function addCompiledTerm(clause: TermClause, term: string, acc: ClauseAccumulato
 }
 
 /**
- * 把语法子句按 case 敏感度切成一串基础词（一个 raw 子句可能切出多个词，如引号内的 `"a b"`）。
- * 查询侧用 `tokenize`（不补 CJK 单字，与 runPlainSearch 的查询侧同口径）；去重键含字段，
- * 同一文本在不同字段下视为不同约束。required 词同时进 positives（参与 matched/total）。
+ * 将语法子句按大小写敏感度切分为基础词列表（去重键含字段，required 词同时进入 positives）。
  */
 function compileClauses(clauses: readonly TermClause[], caseSensitive: boolean): CompiledClauses {
   const queryTokens = caseSensitive ? (t: string) => tokenizePreservingCase(t) : tokenize;
@@ -324,7 +296,7 @@ function compileClauses(clauses: readonly TermClause[], caseSensitive: boolean):
   return { positives: acc.positives, required: acc.required, excluded: acc.excluded, scoreTerms };
 }
 
-/** 词在当前行（已按大小写敏感度切词）是否出现，字段限定要求行的归属类别匹配 */
+/** 词在当前行是否出现，带字段限定时要求行归属类别匹配 */
 function termPresent(term: CompiledTerm, field: QueryField, tokens: ReadonlySet<string>): boolean {
   if (term.field !== undefined && term.field !== field) return false;
   return tokens.has(term.text);
@@ -341,9 +313,7 @@ function matchLineTerms(compiled: CompiledClauses, field: QueryField, tokens: Re
 }
 
 /**
- * 语法 term 模式的行级命中（DESIGN §二）：节级 BM25 打分与 runPlainSearch 同口径，只在候选行上
- * 追加 required/excluded/field 过滤。命中要求：含 ≥1 个正词、含全部必需词、不含任何排除词。
- * matched 计正词命中数，方法仍按 matched/total 分 exact/partial（`+` 只让行必须含该词，档位定义不变）。
+ * 语法 term 模式的行级命中：沿用节级 BM25 打分，在候选行上追加 required/excluded/field 过滤。
  */
 // eslint-disable-next-line sonarjs/cognitive-complexity -- 与既有的 collectHits 同构（双层扫描 + 早退），复杂度来自必要的逐行过滤
 function collectHitsTerm(
@@ -370,7 +340,7 @@ function collectHitsTerm(
   return hits.sort(byScoreThenLine);
 }
 
-/** 语法 term 模式入口：先编译子句，无正词即空（纯标点/空白），再交给 collectHitsTerm */
+/** 语法 term 模式入口：编译子句后交 collectHitsTerm 扫描 */
 function runTermSearch(
   index: SearchIndex,
   spec: TermQuerySpec,
@@ -385,8 +355,7 @@ function runTermSearch(
 }
 
 /**
- * 正则模式（DESIGN §三）：对每行原文单独 test，不拼全文、不跨行。
- * 默认按行号升序（文档序）；`rank="structure"` 时按节深度浅→深、再行号。
+ * 正则模式：逐行 test，不跨行。默认按行号升序，`rank="structure"` 时按节深度浅→深再行号。
  * g/y 已在解析期忽略，regex 恒非全局，逐行 test 无 lastIndex 残留。
  */
 function runRegexSearch(index: SearchIndex, regex: RegExp, rank: SearchRank): SearchHit[] {
@@ -406,11 +375,8 @@ function runRegexSearch(index: SearchIndex, regex: RegExp, rank: SearchRank): Se
 }
 
 /**
- * 统一入口：解析 query 后按模式分派。
- * - 正则模式 → runRegexSearch；
- * - term 模式且不含语法符号（usedSyntax=false）→ runPlainSearch（逐字节等同现状）；
- * - term 模式含语法 → runTermSearch（required/excluded/field 过滤，不走 fuzzy）。
- * 语法错误时返回空命中（router 会先用 parseQuerySyntax 校验并转 -32602；此处只做兜底不抛异常）。
+ * 统一搜索入口：解析 query 后分派到正则 / 普通词 / 语法词路径。
+ * 语法错误时兜底返回空命中（上游 router 已先校验并转 -32602）。
  */
 export function runSearch(
   index: SearchIndex,

@@ -1,30 +1,15 @@
 /**
- * 命中清单的 grep 式渲染编排与过闸（DESIGN M4 search §3，裁定 2 改判定形；取窗算法 2026-10-10 v2.0 终态）。
- * 聚焦取窗在 hitWindow.ts（组窗/采样/省略标记），切点三档吸附在 hitSnap.ts。
+ * 命中清单的 grep 式渲染编排与预算过闸。
+ * 聚焦取窗在 hitWindow.ts，切点三档吸附在 hitSnap.ts。
  *
  * 输出形态：
- * - 命中一行一条 `行号 方式: 原文`，原文超 `lineChars` 个码位时聚焦取窗：收齐本层命中词的全部
- *   出现位置（定位在行的小写形上做，与命中判定同敏感度），多组时**首尾必保、中间均匀采样**，
- *   被丢区间印 `…[+N matches]…`（N=被丢命中次数，按实际码位吃预算）；上下文行维持行首取；
- * - 所属节变化时印锚点行 `## 标题 {起-止}`（run-length 分组，grep 多文件同款惯例；
- *   尾注只留行号对——子节数/规模是大纲"要不要展开"的决策依据，search 场景无此决策）；
- * - 无章节归属的命中补一行区域标签（DESIGN 20261116）：落在 frontmatter 块内印 `[frontmatter]`，
- *   落在首个标题前、frontmatter 之外印 `[preamble]`；同区连续命中只印一次、区域切换再印。
- *   章节内命中沿用上面的锚点行，不印 `[section]`。标签是纯文本，不是定位凭据，不参与打分；
- * - 降级文档（chunk）的命中不印任何区域标签，只给命中行，不硬凑；
- * - `context=N` 时命中行前后各 N 行按 grep 惯例以 `行号-原文` 给出；
- *   本身就是命中的行与已印过的行不重复当上下文印。
+ * - 命中行：`行号 方式: 原文`，超 `lineChars` 码位时围绕命中词聚焦取窗；上下文行保持行首截断；
+ * - 所属节变化时印锚点行 `## 标题 {起-止}`；无章节归属时按区切换印 `[frontmatter]` / `[preamble]`；
+ *   降级 chunk 桶不印区域标签；
+ * - `context=N` 时前后各 N 行按 `行号-原文` 输出，已印行与命中行不重复作为上下文输出。
  *
- * 双闸先到先停：条数（调用方已把 limit 与固定上限取过 min）+ 结果文本字节数
- * （`Buffer.byteLength` 精确算；响应包装其余开销由调用方预扣后传入）。按"一条命中及其
- * 上下文"为一个交付单元过闸，保证游标单调、锚点不孤悬。**首单元同样过闸**（2026-10-04
- * P4 修复：旧口径"首单元无条件交付"会被 `context=50` + 宽行顶穿 40 KB——最坏 101 行
- * ×200 码位×3 字节 ≈ 60 KB）：单元内**命中行与锚点必须完整保住**，前/后上下文行在剩余
- * 预算内按离命中行从近到远装（等价于从外向内对称裁，同距先前后后）；防死锁退化为
- * "首单元至少保命中行+锚点"——命中行恒 ≤ lineChars+2×EXPAND_SLACK 码位（v2.1 单组外扩上限；
- * v2.0 取窗下命中跨度本身占预算，
- * 候选按真预算实装、怎么缩都装不下退行首截），远小于闸，不会死锁。
- * 文本不印 section_id 与字符偏移（裁定 2 定案）。
+ * 双闸先到先停：条数闸 + 字节闸（以一条命中及其上下文为交付单元）。
+ * 首单元同样过闸：命中行与锚点必须完整保住，上下文在剩余预算内按离命中行从近到远对称装入。
  */
 import { sliceLines } from "../util/text/sliceLines.js";
 import { truncateHeading } from "../util/text/truncateHeading.js";
@@ -46,22 +31,16 @@ export interface HitFormatOptions {
   /** 每行原文的码位上限，超出加 `…` */
   lineChars: number;
   /**
-   * 本层实际命中的词集（runSearch 回带：主层=切词去重，兜底层=fuzzy 扩展词，恒为小写）：
-   * 命中行超长时收齐全部词的全部出现位置做片段取窗（定位大小写不敏感，与命中判定同敏感度）。
-   * 词在行内（小写形）无出现时退回行首截；上下文行不聚焦。
+   * 本层实际命中的词集（恒为小写）：命中行超长时用于定位并聚焦取窗；
+   * 找不到出现位置时退回行首截断；上下文行不聚焦。
    */
   terms: readonly string[];
   /**
-   * 词边界函数（返回行的 UTF-16 词起点集合，wordTokenizer.wordStarts 提供）：
-   * 切点三档吸附的第③档——①句子边界 ②子句标点由内置规则承担，此函数供词首兜底，
-   * 可插拔分词器定界（默认 ICU，可配 jieba）——用户裁定：中文两字词不许切半，不凭感觉按字切。
-   * 缺省时第③档无候选（前两档照常生效）。
+   * 词边界函数（返回行的 UTF-16 词起点集合）：供切点三档吸附的词首兜底使用，避免切半中文词。
    */
   wordStarts?: (text: string) => Set<number>;
   /**
-   * frontmatter 块行区间（1-based，含围栏）——ParsedDoc 的内部字段透传：
-   * 命中行无章节归属且行号落在该区间内 ⇒ 印 `[frontmatter]`；否则印 `[preamble]`。
-   * 无 frontmatter 文档不传（undefined）⇒ 无归属命中恒 `[preamble]`。
+   * frontmatter 块行区间（1-based，含围栏）：无章节归属的命中落在此区间印 `[frontmatter]`，否则 `[preamble]`。
    */
   frontmatterRange?: { startLine: number; endLine: number };
 }
@@ -70,20 +49,18 @@ export interface FormattedHits {
   text: string;
   /** 实际印出的命中条数 */
   shownHits: number;
-  /** 命中的总条数（未受闸影响的真实值，响应包装的 total_hits） */
+  /** 命中的总条数（未受闸影响的真实值） */
   totalHits: number;
-  /** shownHits < totalHits 即真（条数闸或字节闸先到） */
+  /** shownHits < totalHits 时为 true */
   truncated: boolean;
   /**
-   * context 交付统计（2026-10-06 台账 P2-9）：`requested` 是钳制后的请求值（每条前后各 N 行），
-   * `lines` 是实际印出的上下文行数，`trimmed` = 有候选上下文行因字节预算没装下而被裁。
-   * 注意 trimmed 只在「该行曾被考虑但预算装不下」时为真——因整单元被截断而压根没渲染到的
-   * 命中不进入本统计（那由 truncated 表达）。
+   * context 交付统计：`requested` 为钳制后的请求值，`lines` 为实际印出上下文行数，
+   * `trimmed` 表示有候选上下文行因字节预算未装下而被裁。
    */
   context: { requested: number; lines: number; trimmed: boolean };
 }
 
-/** 一次渲染的共享状态（跨命中去重与锚点 run-length 都靠它） */
+/** 一次渲染的共享状态（跨命中去重与锚点 run-length） */
 interface FormatState {
   index: SearchIndex;
   opts: HitFormatOptions;
@@ -91,18 +68,10 @@ interface FormatState {
   printed: Set<number>;
 }
 
-/**
- * 命中的区域归属（DESIGN 20261116）：`frontmatter` / `preamble` 两类无章节归属的区域会印标签行；
- * `null` 表示命中属于某章节（由锚点行表达，或属于降级 chunk 桶，不印区域标签）。
- */
+/** 命中的区域归属：`frontmatter` / `preamble` 印标签行；`null` 表示归属章节或降级 chunk */
 type Region = "frontmatter" | "preamble" | null;
 
-/**
- * 命中行的区域归属。判据（DESIGN §五）：`lineOwner` 无该行 ⇒ 无章节归属。
- * PREAMBLE 桶（id = 空串）正是"无章节归属"的桶——frontmatter 与首标题前散行都在里面；
- * 降级 chunk 桶另行有 id，故 chunk 命中恒返回 null（本轮不做代码块/降级区域标签）。
- * 再看行号是否落在 frontmatter 区间，是则 frontmatter，否则 preamble。
- */
+/** 判定命中行的无章节区域归属（仅 PREAMBLE 桶参与，降级 chunk 恒返回 null） */
 function regionOf(s: FormatState, hit: SearchHit): Region {
   if (hit.docId !== PREAMBLE_DOC_ID) return null;
   const fm = s.opts.frontmatterRange;
@@ -115,7 +84,7 @@ function lineText(s: FormatState, n: number): string {
   return cpLength(raw) > s.opts.lineChars ? `${clipped}…` : clipped;
 }
 
-/** 在行的小写形上收齐全部词的全部出现（码位区间，升序）；定位与命中判定同敏感度（对抗审查 P1） */
+/** 在行的小写形上收齐全部词的全部出现（码位区间，升序） */
 function collectSpans(lower: string, terms: readonly string[], text: CpText): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   for (const t of terms) {
@@ -130,24 +99,15 @@ function collectSpans(lower: string, terms: readonly string[], text: CpText): Ar
 }
 
 /**
- * 命中行取窗（2026-10-10 v2.0 终态；2026-10-11 v2.1 切口规则统一改判）。定位在行的小写形上找（同日对抗审查 P1）：命中判定
- * 大小写不敏感（tokenizer 对索引与查询两侧都 lowercase），定位必须同敏感度——否则行内
- * Install/INSTALL 这类真实出现形式会让聚焦失效，恰是本特性要消灭的场景。terms 恒为小写。
- * 算法：收齐所有查询词的所有出现位置 → 间隔 ≤ FOCUS_GAP 合并成组（组带命中次数）→
- * 单组以组中点居中取窗；多组首尾必保、中间均匀采样（配额定 K + 等分采样），被丢区间印
- * `…[+N matches]…`（N=被丢命中次数、按实长吃预算；被丢跨度 ≤16 直连不标）；片段两缘一律
- * 走统一切口流程（v2.1 改判：不再豁免多组）——三档吸附先向外（半径 ≤EXPAND_SLACK/侧）
- * 后向内（不设半径），三档全落空且切点落拉丁词内部时词完整性外扩/内缩保词（左右对称）。
- * 词在小写形里也找不到、或首组命中跨度连省略号都放不下（超巨词）⇒ 退回旧行为（行首截）。
- * 命中行恒 ≤ lineChars+2×EXPAND_SLACK 码位（v2.1 软起点：外扩可越过 lineChars，
- * 多组扩后总账 ≤330 直接交付、超 330 才进让位链）。
+ * 命中行聚焦取窗：在行的小写形上收集命中词区间 → 合并近邻组 → 单组居中或双/多组采样取窗，
+ * 切点经三档吸附与词完整性保护；词未找到或首组跨度超预算时退回行首截断。
  */
 function hitLineText(s: FormatState, n: number): string {
   const raw = sliceLines(s.index.source, s.index.lineStarts, n, n);
   const text = buildCpText(raw);
   if (text.len <= s.opts.lineChars) return raw;
   const groups = mergeGroups(collectSpans(raw.toLowerCase(), s.opts.terms, text));
-  // 超巨词：首组跨度连省略号都放不下（capGroups 语义保留：span + 2 > lineChars）⇒ 行首截
+  // 超长词首组连省略号都放不下时退回行首截断
   if (groups.length === 0 || groups[0].b - groups[0].a + 2 > s.opts.lineChars) {
     return headTruncated(text, s.opts.lineChars);
   }
@@ -164,7 +124,7 @@ function contextRow(s: FormatState, n: number): string | null {
   return `${n}-${lineText(s, n)}`;
 }
 
-/** 一条命中的交付单元拆解：锚点/区域标签（变化时）+ 前文行 + 命中行 + 后文行（上下文行带行号供裁剪后回填） */
+/** 一条命中的交付单元拆解：锚点/区域标签（变化时）+ 前文行 + 命中行 + 后文行 */
 interface UnitParts {
   anchor: string | null;
   /** 本命中要印的区域标签行（仅无章节归属且区域切换时非 null） */
@@ -212,9 +172,7 @@ function unitParts(s: FormatState, hit: SearchHit, lastAnchorDoc: string | null,
 }
 
 export function formatHits(hits: SearchHit[], index: SearchIndex, opts: HitFormatOptions): FormattedHits {
-  // hitLines 只收条数闸后的交付候选集（2026-09-26 审查返修）：此前用全量 hits，
-  // 闸外命中会把自己的行从上下文里吞掉——limit=1 时相邻命中既不交付也不当 context 印。
-  // 字节闸切掉的残余仍 suppression：交付集要等渲染才知道，属可接受的已知边界。
+  // hitLines 只收条数闸内的候选集，避免闸外命中把相邻行从上下文中吞掉
   const s: FormatState = {
     index,
     opts,
@@ -226,7 +184,7 @@ export function formatHits(hits: SearchHit[], index: SearchIndex, opts: HitForma
   let bytes = 0;
   let shown = 0;
   let lastAnchorDoc: string | null = null;
-  // 区域 run-length 状态：跟上一条已交付命中的区域（章节命中为 null，会把状态重置，使随后的散行命中重印标签）
+  // 区域 run-length 状态：章节命中时重置为 null，使后续散行命中重新印区域标签
   let lastRegion: Region = null;
   let contextLines = 0;
   let contextTrimmed = false;
@@ -237,9 +195,9 @@ export function formatHits(hits: SearchHit[], index: SearchIndex, opts: HitForma
       (parts.anchor !== null ? rowBytes(parts.anchor) : 0) +
       (parts.regionLabel !== null ? rowBytes(parts.regionLabel) : 0) +
       rowBytes(parts.hitRow);
-    // 命中行 + 锚点必须完整保住，装不下就到此为止（首单元除外——它们合计远小于闸，必然装得下）
+    // 命中行与锚点必须完整保住，装不下即停止（首单元除外）
     if (shown > 0 && bytes + mandatory > opts.maxBytes) break;
-    // 上下文在剩余预算内按离命中行从近到远装（同距先前后后），等价于从外向内对称裁
+    // 上下文在剩余预算内按离命中行从近到远对称装入（同距先前后后）
     let budgetLeft = opts.maxBytes - bytes - mandatory;
     const candidates = [
       ...parts.before.map((r) => ({ ...r, side: 0, dist: hit.line - r.n })),
@@ -249,7 +207,6 @@ export function formatHits(hits: SearchHit[], index: SearchIndex, opts: HitForma
     for (const c of candidates) {
       const b = rowBytes(c.row);
       if (b > budgetLeft) {
-        // 预算装不下而跳过（2026-10-06 台账 P2-9）：裁减信号由此上抛，不静默
         contextTrimmed = true;
         continue;
       }
@@ -264,7 +221,7 @@ export function formatHits(hits: SearchHit[], index: SearchIndex, opts: HitForma
     for (const r of parts.after) if (keep.has(r.n)) out.push(r.row);
     bytes = opts.maxBytes - budgetLeft;
     shown++;
-    // printed 只记真实印出的行（含命中行）：被预算裁掉的上下文不算印过，后面的命中还能拿它当上下文
+    // printed 只记实际印出的行；被预算裁掉的上下文不算印过，可供后续命中继续使用
     s.printed.add(hit.line);
     for (const n of keep) s.printed.add(n);
     lastAnchorDoc = hit.docId;

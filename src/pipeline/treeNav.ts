@@ -1,9 +1,8 @@
 /**
- * 纯树导航（src 分层批 5a，2026-11-28）：IndexedNode 树上的深度、按行定位与文档序后继。
- * 从 router.ts 纯机械搬出，函数体逐字未改；只依赖 types。
+ * IndexedNode 树导航辅助函数：最大深度、按行定位、文档序后继与最近节点。
  */
 import type { IndexedNode } from "../types.js";
-/** 嵌套深度（根为 1），wire 的 structure.max_depth。与条目的 `level`（标题井号级）不同源 */
+/** 嵌套深度（根为 1），供 structure.max_depth（与标题井号级 `level` 不同源） */
 export function maxTreeDepth(nodes: IndexedNode[]): number {
   let max = 0;
   const walk = (list: IndexedNode[], depth: number): void => {
@@ -16,7 +15,7 @@ export function maxTreeDepth(nodes: IndexedNode[]): number {
   return max;
 }
 
-/** 行号 → 章节：落在哪一节就取哪一节，多层嵌套时取最深的那一节（裁定 20 的"锚点"语义） */
+/** 行号 → 章节：落在哪一节就取哪一节，多层嵌套时取最深的一节 */
 export function sectionAtLine(roots: IndexedNode[], line: number): IndexedNode | undefined {
   let best: IndexedNode | undefined;
   const walk = (nodes: IndexedNode[]): void => {
@@ -33,9 +32,7 @@ export function sectionAtLine(roots: IndexedNode[], line: number): IndexedNode |
 }
 
 /**
- * 文档顺序（前序扁平序列）里的下一节（裁定 25：读完叶子节时 hint 指它，不再指 status）。
- * 索引进程的 collectFlat 就是这个序列，但它不进缓存——这里在 roots 上前序走一遍现找，
- * O(节数) 指针跳转，与 locateSection 的标题比对同量级。已是全文最后一节时返回 undefined。
+ * 文档前序序列中的下一节（已是最后一节时返回 undefined）。
  */
 export function nextInDocOrder(roots: IndexedNode[], node: IndexedNode): IndexedNode | undefined {
   let prev: IndexedNode | undefined;
@@ -56,12 +53,8 @@ export function nextInDocOrder(roots: IndexedNode[], node: IndexedNode): Indexed
 }
 
 /**
- * 跳过 node 整棵子树后的下一个标题（先根序里 node 子树之后访问的第一个节点）。
- * 与 nextInDocOrder 的分工：后者是严格先根后继——对容器节返回第一个子节（「往下展开」）；
- * 本函数是兄弟后继——对容器节返回子树之后的首个标题（「顺序读完往后翻」），对叶子节两者恒等。
- * 三态回传（2026-10-10 对抗审查红项修复：初版把「本层无右兄弟」的 undefined 当已找到上抛，
- * 嵌套末容器——如 甲一乙——会丢掉祖先层的 甲二）：NOT_FOUND=node 不在本子树；EXHAUSTED=node
- * 在本子树且子树后本层再无兄弟——上层收到 EXHAUSTED 在**自己这层**的余下兄弟里接着找，逐层接力。
+ * 跳过 node 整棵子树后的下一个标题（对容器节跳过所有子节，对叶子节与 nextInDocOrder 等价）。
+ * 三态回传：NOT_FOUND 表示不在此子树；EXHAUSTED 表示在本子树但无右兄弟，交由上层继续在祖先兄弟中查找。
  */
 export function nextAfterSubtree(roots: IndexedNode[], node: IndexedNode): IndexedNode | undefined {
   const NOT_FOUND = Symbol("not-found");

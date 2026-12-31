@@ -1,17 +1,7 @@
 /**
  * 行内码位坐标架（取窗管线用）：`CpText` / `buildCpText`。
- * 标题/正文可能含 emoji 代理对（Astral 字符占 2 个 UTF-16 码元），一律按码位处理，不切半个字符。
- * 说明：码位级截取/计数的 `takeChars` / `cpLength` 已下沉到 util/text（跨层共享），本文件不再提供。
- */
-
-/**
- * 行内码位坐标架（取窗管线用）：按码位下标切片、取字符、lower 形下标回映，不物化码位数组。
- *
- * 快路（行内无代理对——现实语料绝大多数）：码位下标==UTF-16 下标，slice 即 substring
- * （V8 sliced string 视图，O(1) 不复制内容），零额外内存。
- * 慢路（含 Astral 字符）：偏移量数组——emoji 稀疏（k≪行长），只记代理对起点，双向换算
- * 二分 O(log k)；较全量 Map 轻一个量级且缓存友好（2026-10-12 外部评审建议，替代双 Map 初版）。
- * 旧行为（Array.from 全行物化）在慢路等价替代，语义一致（低位半区 unit → undefined 同旧口径）。
+ * 按码位下标切片、取字符与回映 lower 形 UTF-16 下标，不切半 Astral 代理对字符。
+ * 无代理对时走 O(1) 原串视图快路；含代理对时只记录代理对起点数组并二分换算（O(log k)）。
  */
 export interface CpText {
   readonly raw: string;
@@ -21,8 +11,7 @@ export interface CpText {
   slice(l: number, r: number): string;
   /** 码位下标的完整字符（代理对取整码位；越界返回空串） */
   charAt(i: number): string;
-  /** lower 形的 UTF-16 下标 → 行的码位下标（collectSpans 定位用；越界 undefined。
-   *  大小写变换改变码元长度的奇异字符下近似成立，窗口仍落命中邻域——与旧 buildCpMap 同口径） */
+  /** lower 形的 UTF-16 下标 → 行的码位下标（collectSpans 定位用；低位半区或越界返回 undefined） */
   cpAt(unit: number): number | undefined;
 }
 

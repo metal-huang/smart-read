@@ -1,15 +1,8 @@
 /**
- * 平铺超长节的段落线索菜单（2026-11-18 DESIGN 方案乙）。
- *
- * 触发前提由调用方（router.buildSectionCandidate）判定：本节响应 truncated=true、**无真子节**、且非降级段落组。
- * ParsedDoc 不保留 mdast 树，故段落边界直接复用**文档解析期已得到的根级段落区间**（ParsedDoc.paragraphSpans，
- * 来自 remark-parse 的 `paragraph` 节点）；只对被采样到的少数段落各解析一次小切片取行内信号（strong/link），
- * 首句/词频用原文。这样菜单构造成本与节规模无关，巨型平铺节不会因整节重解析拖慢首跳。绝不正则解析结构。
- *
- * `clue` 是该段原文里**真实存在的逐字片段**（不是语义摘要）：四信号源按优先级取第一个命中，全部 mdast 现成
- * 节点、零 NLP/零新依赖：
- *   ① 段内加粗短语（strong）② 链接锚文本（link）③ 首句 ④ 该段词频 top 词（复用 outlineTags 词级过滤链）。
- * 超 clue 码位上限时按词边界截断（复用 wordTokenizer 的 wordStarts）并可见省略「…（省 N 字）」。
+ * 平铺超长节的段落线索菜单。
+ * 触发前提：section 响应 truncated=true、无真子节、且非降级段落组。
+ * 复用首次解析产出的根级段落区间（ParsedDoc.paragraphSpans），仅对采样出的少数段落局部解析行内信号，
+ * 避免重解析整节 mdast。`clue` 为该段原文里的逐字片段，按加粗短语 → 链接锚文本 → 首句 → 高频词优先级择一。
  */
 import { unified } from "unified";
 import remarkParse from "remark-parse";

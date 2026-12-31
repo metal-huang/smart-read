@@ -1,14 +1,13 @@
 /**
- * 文本解码（DESIGN 20261116 非UTF8编码处理 §五/§六/§七）：读入字节 → 文本，零依赖。
+ * 文本解码（字节 → 文本，零强制依赖）。
  *
- * 固定顺序（契约，不得扩大）：
- *   1. BOM 嗅探（永远启用）：EF BB BF → UTF-8 剥 BOM；FF FE → UTF-16LE 剥 BOM；FE FF → UTF-16BE 剥 BOM。
- *   2. 无 BOM：`TextDecoder("utf-8", { fatal: true })` 严格解，成功即 UTF-8（与今天逐字节一致，不加 notice）。
- *   3. 严格 UTF-8 失败：探针可用且配置为 chardet/auto ⇒ `detect(bytes)`；编码在可信白名单且
- *      confidence ≥ 0.6 则按该编码解码；否则回退默认 GB18030。GB18030 也解不了 ⇒ 业务失败，绝不返回乱码。
+ * 固定顺序：
+ *   1. BOM 嗅探：EF BB BF → UTF-8、FF FE → UTF-16LE、FE FF → UTF-16BE（均剥 BOM）；UTF-32 明确拒读。
+ *   2. 无 BOM：`TextDecoder("utf-8", { fatal: true })` 严格解码（合法 UTF-8 不加 notice）。
+ *   3. 严格 UTF-8 失败：可选探测器启用且结果命中白名单、置信度 ≥ 0.6 时采用，否则回退 GB18030；
+ *      GB18030 也解不了则业务失败，绝不返回乱码。
  *
- * BOM 嗅探必须先于 `looksBinary`（UTF-16 含 NUL 会被 NUL 密度误判二进制）：本模块只负责"认 BOM"，
- * 是否跳过 `looksBinary` 由调用方（router）据 `sniffBom` 决定。非 UTF-8 解码结果带英文 notice，供三条响应回带。
+ * BOM 嗅探须先于 `looksBinary`（UTF-16 含 NUL 易被误判二进制）；非 UTF-8 解码附带英文 notice。
  */
 import type { EncodingDetectorChoice } from "../accessPolicy.js";
 import type { DetectResult, EncodingDetector } from "./encodingDetector.js";
@@ -26,14 +25,14 @@ export interface BomHit {
   encoding: BomEncoding;
   /** BOM 字节长度（剥掉它再解码） */
   offset: number;
-  /** UTF-32 能识别但 v1 不支持：仅用于把这类文件明确拒读，绝不按乱码解 */
+  /** UTF-32 能识别但不支持，用于明确拒读 */
   unsupported?: boolean;
 }
 
 export type DecodeResult =
   { ok: true; text: string; encoding: string; notice?: string } | { ok: false; reason: string };
 
-/** 可信白名单（初版，DESIGN §五-4，2026-11-16）：键是归一化编码名，值是可作 TextDecoder 标签的直印名 */
+/** 可信编码白名单：键为归一化编码名，值为 TextDecoder 标签 */
 const TRUSTED_ENCODINGS: Record<string, string> = {
   UTF_8: "UTF-8",
   UTF_16LE: "UTF-16LE",
@@ -48,7 +47,7 @@ const TRUSTED_ENCODINGS: Record<string, string> = {
   ISO_8859_1: "ISO-8859-1",
 };
 
-/** 采用探测编码的最低置信度（初值；真实语料标定后进 IMPL） */
+/** 采用探测编码的最低置信度 */
 const MIN_CONFIDENCE = 0.6;
 
 /** 编码名归一化：大写并把 - _ 空格折成单一 _，只服务白名单查表 */
@@ -66,9 +65,8 @@ function trustedEncoding(encoding: string | null): string | null {
 }
 
 /**
- * BOM 表（按前缀匹配，顺序即优先级）。**UTF-32 的 4 字节判定必须排在 UTF-16 之前**：
- * FF FE 00 00 以 FF FE 开头，先判 2 字节 UTF-16LE 会把 UTF-32LE 误当 UTF-16LE 解成含 NUL 的乱码；
- * UTF-32BE 的 00 00 FE FF 同理先于任何更短前缀。UTF-32 标 unsupported——明确拒读而非乱码。
+ * BOM 表（按前缀匹配，顺序即优先级）。UTF-32 的 4 字节判定必须排在 UTF-16 之前，
+ * 避免 FF FE 00 00 被 2 字节 UTF-16LE 误匹配。
  */
 const BOMS: ReadonlyArray<{ sig: readonly number[]; encoding: BomEncoding; offset: number; unsupported?: boolean }> = [
   { sig: [0xff, 0xfe, 0x00, 0x00], encoding: "UTF-32LE", offset: 4, unsupported: true },
@@ -100,15 +98,15 @@ function tryDecode(bytes: Buffer, label: string): string | null {
 }
 
 /**
- * 置信度直印：**向下取整**到两位（审查返修 P2-B）。四舍五入会把 0.599 印成 "0.6"，看起来像越过了 0.6 门槛；
- * 向下取整保证显示值绝不高于真实值（0.599 → 0.59）。非有限数字（NaN/Infinity）返回 null，由调用方整段省略。
+ * 置信度格式化：向下取整到两位（避免 0.599 四舍五入成 0.6 造成跨阈值误解）；
+ * 非有限数字（NaN/Infinity）返回 null，由调用方省略。
  */
 function formatConfidence(confidence: number): string | null {
   if (!Number.isFinite(confidence)) return null;
   return String(Math.floor(confidence * 100) / 100);
 }
 
-/** 置信度括注（审查返修 P2-C）：有限数字印 ` (confidence <floor2>)`，非有限返回空串——绝不印 "(confidence NaN)" */
+/** 置信度括注：有限数字印 ` (confidence <floor2>)`，非有限返回空串 */
 function confidenceClause(confidence: number): string {
   const shown = formatConfidence(confidence);
   return shown === null ? "" : ` (confidence ${shown})`;
@@ -128,7 +126,7 @@ function gb18030Notice(detected: DetectResult | null): string {
   return `${base}. To detect other legacy encodings such as Big5 or Shift-JIS, install the optional chardet package and set encodingDetector to auto`;
 }
 
-/** BOM 命中：UTF-32 明确拒读（不支持，绝不按乱码解）；UTF-8/UTF-16 剥 BOM 后严格解码。UTF-8 BOM 不加 notice，UTF-16 加 notice */
+/** BOM 命中：UTF-32 明确拒读；UTF-8/UTF-16 剥 BOM 后严格解码（UTF-8 不加 notice，UTF-16 加 notice） */
 function decodeWithBom(bytes: Buffer, bom: BomHit): DecodeResult {
   if (bom.unsupported) {
     return {
@@ -145,8 +143,7 @@ function decodeWithBom(bytes: Buffer, bom: BomHit): DecodeResult {
     };
   }
   if (bom.encoding === "UTF-8") return { ok: true, text, encoding: "UTF-8" };
-  // UTF-16 轻校验（审查返修 P2-A）：`FF FE` / `FE FF` 后可能接的并非 UTF-16 内容（如 GB18030 恰好偶数长度），
-  // 会被当 UTF-16 解成"成功但错"的文本。正常 UTF-16 文本不含 NUL——若解出 U+0000，判为疑似非 UTF-16，走业务失败。
+  // 正常 UTF-16 文本不含 U+0000；若解出 NUL，判为疑似非 UTF-16 拒读
   if (text.includes("\u0000")) {
     return {
       ok: false,

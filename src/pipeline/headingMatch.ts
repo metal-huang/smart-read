@@ -1,8 +1,5 @@
 /**
- * 纯标题解析/匹配（src 分层批 5a，2026-11-28）：标题形态归一、自印尾注/序号剥除与定位消歧。
- * 从 router.ts 纯机械搬出，函数体逐字未改。
- * 依赖面：types / config / util/text（truncateHeading）、同目录纯 helper（outlineRender 的印刷端剥除、
- * treeNav 的树导航），以及 util/path 的纯函数 displayPath（批 5b 从 envelope.ts 下沉）。
+ * 标题解析与匹配：标题形态归一、自印尾注/序号剥除与定位消歧。
  */
 import { CONFIG } from "../config.js";
 import { displayPath } from "../util/path/displayPath.js";
@@ -11,10 +8,10 @@ import { ordinalSuffix, stripPrintedOrdinal, stripTruncMark } from "./outlineRen
 import { nearestNode, sectionAtLine } from "./treeNav.js";
 import type { IndexedNode, ParsedDoc, SectionArgs } from "../types.js";
 
-/** 空白字符判定用集合而不是正则：§2.3 的门禁规则会拦"行首井号"式正则，这里也就不留歧义 */
+/** 空白字符判定集合（避免用正则匹配行首井号结构） */
 const SPACE_CHARS = new Set([" ", "\t", "\n", "\r", "\v", "\f"]);
 
-/** 只剥"`#` 串后紧跟空白"这一种行首标记；剥不动就原样返回（`#define 用法` 那种文字性井号属于此类） */
+/** 只剥"`#` 串后紧跟空白"的行首 ATX 标记；剥不动就原样返回（保留 `#define 用法` 等文本性井号） */
 function stripMarker(t: string): string {
   let i = 0;
   while (i < t.length && t[i] === "#") i++;
@@ -24,31 +21,18 @@ function stripMarker(t: string): string {
 }
 
 /**
- * 标题的两种形态（裁定 24）。调用方抄回来的可能是**整行**（带 ATX 井号），也可能只是标题文字，
- * 两者必须等价——但只认"`#` 串后面紧跟空白"这一种标记（CommonMark 规定闭合井号前也要有空格），
- * 否则标题本身以 `#` 开头的那些（`#define 用法`）会被削掉一层，反过来又与别的节撞名。
- * `text` 是原样那一行，`stripped` 是去掉标记后的标题文字；截断尾巴先摘掉（抄回来的就是被截的样子）。
+ * 标题的两种形态：`text` 为摘掉截断尾巴后的原样行，`stripped` 为去掉行首 ATX 标记后的纯标题文字。
+ * 只认 "`#` 串后紧跟空白" 以避免误削 `#define 用法` 等文本性井号。
  */
 function headingForms(raw: string): { text: string; stripped: string } {
-  // 同族截断标记先摘（任意闸值：大纲行 2000、section 元数据 200、section_path 整链 2000——
-  // 2026-10-09 台账 P1-11 起这三处都可能被抄回来）
   const t = stripTruncMark(raw.trim()).trim();
   return { text: t, stripped: stripMarker(t) };
 }
 
 /**
- * 标题的**剥自印层**候选（裁定 27 第四级 + 2026-11-22 DESIGN 高重复标题文档适配 §三）。
- * 从目录行最外层往里逐层剥我们自印的格式，每层产出一个可再比的形态：
- * ① 整行抄回来 ⇒ 先剥 ` [tags]` 与 `{起-止 子节数 规模}` 尾注（裁定 27）；
- * ② 再剥同名节显示序号 ` (n)`（第 2 个起才印），并把 n 带出去做出现次序消歧；
- * ③ 最后剥截断标记（超长标题被截后印的可见后缀）。
- *
- * **plain（剥尾注后的原题）排在带序号形态之前**（2026-11-22 审查返修）：真标题可以字面以
- * ` (n)` 结尾（`## 步骤 (2)`），同父又有重复组时，`步骤 (2)` 既可能是那节的**真名**、
- * 也可能是重复组第 2 个的**显示序号**。先试 plain：真标题节在那里逐字命中就落定；
- * plain 全落空才用带序号形态去认重复组。反过来的次序会让真标题被误剥到重复组第 n 节、静默无提示。
- *
- * 只产出**比原文短**的形态；调用方先原样对、全落空才用这一串（真标题恰好撞自印格式时原样优先）。
+ * 从目录行最外层往里逐层剥除自印格式（尾注/tags → 同名节显示序号 → 截断标记），产出备选匹配形态。
+ * `plain`（仅剥尾注后的原题）排在带序号形态之前：当真标题本身以 ` (n)` 结尾时优先逐字命中真标题，
+ * 避免被误剥到重复组第 n 节。调用方先原样匹配、全落空后才使用本函数。
  */
 function peeledHeadingForms(raw: string): Array<{ text: string; ordinal: number | null }> {
   const tail = stripPrintedTail(raw);
@@ -59,23 +43,22 @@ function peeledHeadingForms(raw: string): Array<{ text: string; ordinal: number 
     const { text, ordinal } = stripPrintedOrdinal(base);
     if (ordinal === null) continue;
     withOrdinal.push({ text, ordinal });
-    // 序号之后可能还压着截断标记（`标题...(over N code points; truncated) (2)`）——一并剥掉再比
+    // 序号之前可能压着截断标记（`标题...(over N code points; truncated) (2)`），一并剥掉再比
     const untruncated = stripTruncMark(text).trim();
     if (untruncated !== text.trim() && untruncated !== "") withOrdinal.push({ text: untruncated, ordinal });
   }
-  // plain 先试：抄回来的原题若能逐字命中某节，那它更可能是真标题而不是"序号显示"
+  // plain 先试：能逐字命中真标题时优先归属真标题
   for (const base of bases) plain.push({ text: base, ordinal: null });
   return [...plain, ...withOrdinal];
 }
 
 /**
- * 目录行尾注里印的起始行（裁定 27 的印刷格式：` {起-止 子节数 规模}`，其后可能还跟 ` [tags]`）。
- * 没带我们印的尾注即 undefined。**它是整行照抄时最权威的坐标**（裁定 24：尾注里的行号就是源文件
- * 真实印出的定位凭据），所以剥层重对时先拿它做一次精确对位，再谈"标题像不像"。
+ * 提取目录行尾注 `{起-止 子节数 规模}` 中的起始行（其后可能跟 ` [tags]`）；无自印尾注返回 undefined。
+ * 整行照抄时尾注行号是真实源坐标，剥层重对时优先按它做精确对位。
  */
 function printedTailStartLine(raw: string): number | undefined {
   let t = raw.trim();
-  // 印刷端按"标题 → 尾注 → tags"拼装（outlineRender.outlineLine），这里倒着先摘 tags 段
+  // 印刷端按 "标题 → 尾注 → tags" 拼装，倒序先摘 tags 段
   if (t.endsWith("]")) {
     const open = t.lastIndexOf("[");
     if (open > 0 && t[open - 1] === " " && !t.slice(open + 1, -1).includes("]")) t = t.slice(0, open - 1).trim();
@@ -88,7 +71,7 @@ function printedTailStartLine(raw: string): number | undefined {
   return Number(inner.slice(0, inner.indexOf("-")));
 }
 
-/** 节点侧的 `stripped` 按 `level` 剥它该带的那几个井号——井号数是 mdast 给的真值，不在字符串上重猜结构 */
+/** 节点侧的 `stripped` 按 `level` 剥对应个数的井号（mdast 提供的真值层级，不在字符串上重猜结构） */
 function nodeForms(node: IndexedNode): { text: string; stripped: string } {
   const text = stripTruncMark(node.title.trim()).trim();
   const marker = "#".repeat(node.level);
@@ -98,12 +81,7 @@ function nodeForms(node: IndexedNode): { text: string; stripped: string } {
 
 export const nodeHeading = (node: IndexedNode): string => nodeForms(node).stripped;
 
-/**
- * 失败/提示文案里回声节标题的统一限长（2026-10-09 台账 P1-11）：node.title 是标题行原文、
- * 长度只受文件上限约束，6000 码位标题进 miss/notice 文本就是 18 KB 一条。截断带同族可见标记。
- * 2026-11-22 起带上目录行印的显示序号——失败响应里给出的候选必须与目录上印的逐字一致，
- * 抄回来才定位得到（`Tool: read (2)`）；第 1 个与普通节不带后缀。
- */
+/** 失败/提示文案里回声节标题的统一限长，防止超长标题撑大错误与通知文本 */
 export const echoTitle = (text: string): string => truncateHeading(text, CONFIG.sectionMetaTitleChars);
 
 const nodeDisplayTitle = (node: IndexedNode): string =>
@@ -111,10 +89,7 @@ const nodeDisplayTitle = (node: IndexedNode): string =>
 
 const headingLabel = (node: IndexedNode): string => `"${nodeDisplayTitle(node)}" at line ${node.lineRange[0]}`;
 
-/**
- * 可抄坐标串（裁定 32 §6.2）：只印 `section_line`（= 入参名，照抄即成功）。
- * 结束行不再印成`upto=`——该入参已删，照抄会吃 zod strict -32602；它仍在目录行尾注 {起-止} 里可读。
- */
+/** 可抄坐标串：只印 `section_line=N`（结束行非入参，仅用于目录尾注展示） */
 const copyableRanges = (nodes: IndexedNode[], limit: number): string =>
   [...nodes]
     .sort((a, b) => a.lineRange[0] - b.lineRange[0])
@@ -122,25 +97,19 @@ const copyableRanges = (nodes: IndexedNode[], limit: number): string =>
     .map((n) => `section_line=${n.lineRange[0]}`)
     .join(" or ");
 
-/**
- * 尾注内芯的印刷格式（裁定 27）：`起-止 子节数 规模` 三段，规模直印 UTF-8 字节数（2026-10-09 起 k 缩写形废止）。
- * 判定对象是我们自己印在目录行尾的提示（非 Markdown 结构），不在 §2.3 红线内；正则里也没有门禁盯的结构片段。
- */
+/** 目录行自印尾注内芯格式：`起-止 子节数 UTF-8字节数` */
 const PRINTED_NOTE_INNER = /^\d+-\d+ \d+ \d+$/;
 
 /**
- * 剥掉目录行尾我们自印的两段提示（裁定 27 第四级的剥子）：` {起-止 子节数 规模}` 尾注与可选的 ` [tags]`。
- * 剥法以印刷源头为准——outlineRender.outlineLine 按"标题 → 尾注 → tags"拼装，这里倒过来从字符串末尾
- * 先剥 tags 再剥尾注；尾注内芯必须严格符合印刷格式（全数字三段），tags 段内不得再有方括号，对不上就一个
- * 字符都不动：真标题自带的 `{experimental}` 这类结尾不是我们的产品，剥了就是改写调用方的输入。
- * 返回 null = 没带我们印的尾巴（或剥完只剩空白），调用方据此跳过重对。
+ * 剥掉目录行尾自印的 ` {起-止 子节数 规模}` 尾注与可选 ` [tags]`。
+ * 倒序先剥 tags 再剥尾注；格式不严格匹配时不改动原串，返回 null 表示无需重对。
  */
 function stripPrintedTail(raw: string): string | null {
   let t = raw.trim();
   let stripped = false;
   if (t.endsWith("]")) {
     const open = t.lastIndexOf("[");
-    // tags 段印作 ` [词, 词]`（词表出自 tokenizer，不含方括号）；段内再出现 `]` 就不是我们的产品
+    // tags 段印作 ` [词, 词]`，段内再出现 `]` 就不是自印格式
     if (open > 0 && t[open - 1] === " " && !t.slice(open + 1, -1).includes("]")) {
       t = t.slice(0, open - 1);
       stripped = true;
@@ -157,7 +126,7 @@ function stripPrintedTail(raw: string): string | null {
   return stripped && bare !== "" ? bare : null;
 }
 
-/** 标题比对：三级判定（整行照抄 → 只要标题文字 → 前缀），加上"只当候选"的反向一级 */
+/** 标题三级比对：整行照抄 → 仅标题文字 → 前缀匹配（适配截断显示的超长标题） */
 function matchByHeading(nodes: IndexedNode[], want: { text: string; stripped: string }): IndexedNode[] {
   const forms = (n: IndexedNode): string[] => {
     const have = nodeForms(n);
@@ -174,7 +143,7 @@ function matchByHeading(nodes: IndexedNode[], want: { text: string; stripped: st
   return nodes.filter(forward);
 }
 
-/** 反向命中（抄回来的比目录上印的还长）只当候选，不直接读：它更可能是另一节的近似名，读了就是静默给错 */
+/** 反向命中（抄回来的比目录印出的更长）只进候选、不直接读，避免误读近似名章节 */
 function headingCandidates(nodes: IndexedNode[], want: { text: string; stripped: string }): IndexedNode[] {
   const limit = CONFIG.headingCandidateMax;
   const reverse = nodes.filter((n) => {
@@ -185,7 +154,7 @@ function headingCandidates(nodes: IndexedNode[], want: { text: string; stripped:
   return pool.slice(0, limit);
 }
 
-/** 多解时用行号就近消歧，**要求严格更近**；消不了返回原清单（调用方据此回候选） */
+/** 多解时用行号严格就近消歧；无法唯一消歧时返回原清单供回候选 */
 function disambiguate(picked: IndexedNode[], line: number | undefined): IndexedNode[] {
   if (picked.length < 2 || line === undefined) return picked;
   const byDistance = [...picked].sort((a, b) => Math.abs(a.lineRange[0] - line) - Math.abs(b.lineRange[0] - line));
@@ -194,11 +163,7 @@ function disambiguate(picked: IndexedNode[], line: number | undefined): IndexedN
   return Math.abs(nearest.lineRange[0] - line) < Math.abs(runnerUp.lineRange[0] - line) ? [nearest] : picked;
 }
 
-/**
- * 按自印序号消歧（2026-11-22 DESIGN 高重复标题文档适配 §三）：`Tool: read (2)` 只留**第 2 次出现**的那节。
- * 序号来自索引期的 `titleOrdinal`（与目录行印刷同一真源），所以"目录上印的"与"匹配时认的"不可能分叉。
- * 命中的节点里没有该次序时返回空数组——那是真查无，不退回"按标题给一堆候选"（调用方会走到 miss）。
- */
+/** 按自印序号消歧：仅保留 `titleOrdinal` 相等的节点；无该次序时返回空数组触发查无 */
 function byOrdinal(picked: IndexedNode[], ordinal: number): IndexedNode[] {
   return picked.filter((n) => (n.meta.titleOrdinal ?? 1) === ordinal);
 }
@@ -206,11 +171,8 @@ function byOrdinal(picked: IndexedNode[], ordinal: number): IndexedNode[] {
 const byLineAsc = (nodes: IndexedNode[]): IndexedNode[] => [...nodes].sort((a, b) => a.lineRange[0] - b.lineRange[0]);
 
 /**
- * 尾注坐标那节的标题是否与整行标题**在剥掉自印序号后逐字相等**（2026-11-22 审查返修）。
- *
- * 这里刻意比 `matchByHeading` 严：那一级含"前缀相等"，而 `步骤 (2)` 正是 `步骤` 的前缀延展，
- * 用前缀判会让"重复组第 2 个的整行"（标题 `步骤`、尾注指向它自己）被真标题 `步骤 (2)` 抢走。
- * 逐字相等则两个方向各归各位：真标题节标题就是 `步骤 (2)`、重复组那节标题是 `步骤`。
+ * 校验尾注行号命中的节点标题在剥除自印序号后是否与整行标题逐字相等。
+ * 刻意不用前缀匹配，防止重复组第 n 节被真标题 `标题 (n)` 抢走。
  */
 function printedTitleAgrees(node: IndexedNode, tail: string): boolean {
   const have = nodeForms(node);
@@ -220,24 +182,16 @@ function printedTitleAgrees(node: IndexedNode, tail: string): boolean {
 }
 
 /**
- * 剥自印层后重对（裁定 27 第四级 + 2026-11-22 序号）。
- *
- * 两条候选来源，按"证据强度"排序：
- * ① **整行自带的尾注 `{起-止}`**（`printedTailStartLine`）：行号是源文件真实印出的坐标，
- *    整行照抄时它最权威——只要有一节的起始行等于它，就是它（裁定 24「尾注里的行号是定位凭据」）。
- *    这一条同时解掉两个方向相反的病：
- *    - 真标题字面以 ` (n)` 结尾（`## 步骤 (2)`）：它的整行尾注指向它自己，不会被"剥序号"误剥到重复组第 n 节；
- *    - 重复组第 n 个（目录上印 `步骤 (2)`）：它的整行尾注指向它自己，不会被 plain 形态误判成真标题那节。
- * ② 逐层剥自印格式（尾注 / tags / 显示序号 / 截断标记）后按标题重对，**带序号的形态优先**
- *    （抄回来的 `Tool: read (2)` 最具体的解释就是"第 2 次出现"；退化成不带序号只会退回一堆候选）。
- * 每层都先按出现次序（若带 `(n)`）筛，再按行号就近——消不掉就返回多解清单（不猜）。
+ * 剥自印层后重对（第四级匹配）：
+ * 1. 若带自印尾注起始行且唯一命中、标题逐字一致，直接确定该节；
+ * 2. 否则逐层剥尾注 / 显示序号 / 截断标记后按标题重对，带序号时按次序过滤并按行号就近消歧。
  */
 function matchPeeled(
   nodes: IndexedNode[],
   raw: string,
   line: number | undefined,
 ): { picked: IndexedNode[]; effective: { text: string; stripped: string } } | null {
-  // ① 整行尾注坐标优先（整行照抄时最权威的凭据）
+  // 整行尾注坐标优先
   const tailStart = printedTailStartLine(raw);
   if (tailStart !== undefined) {
     const atTail = nodes.filter((n) => n.lineRange[0] === tailStart);
@@ -246,7 +200,7 @@ function matchPeeled(
       return { picked: atTail, effective: headingForms(tail) };
     }
   }
-  // ② 逐层剥自印格式后按标题重对
+  // 逐层剥自印格式后按标题重对
   for (const peeled of peeledHeadingForms(raw)) {
     const reWant = headingForms(peeled.text);
     if (reWant.stripped === "") continue;
@@ -259,10 +213,7 @@ function matchPeeled(
   return null;
 }
 
-/**
- * 按标题定位（裁定 24 的主路径；裁定 27 加第四级——三级全落空后剥自印尾注再完整跑一遍；
- * 2026-11-22 加同名节显示序号：` (n)` 属自印格式，剥尾时一并剥掉，再按剥后原题 + 出现次序消歧）。
- */
+/** 按标题定位：前三级原样匹配全落空后，才剥自印尾注/tags/显示序号重跑匹配 */
 export function resolveByHeading(
   p: ParsedDoc,
   nodes: IndexedNode[],
@@ -276,9 +227,7 @@ export function resolveByHeading(
   let effective = want;
   let picked = disambiguate(matchByHeading(nodes, effective), args.section_line);
   if (picked.length === 0) {
-    // 先原样对、全落空才剥了重对——真标题恰好撞尾注格式（如 `配置 {5-20 2 332}`）时
-    // 原样优先命中它自己，不会被误剥。剥尾只剥我们自印的格式（尾注 / tags / 显示序号 / 截断标记），
-    // 普通超长文字不受影响（"只进候选"底线不动）
+    // 先原样对、全落空才剥了重对，保证真标题恰好撞尾注格式时原样优先命中自己
     const peeled = matchPeeled(nodes, args.heading!, args.section_line);
     if (peeled !== null) {
       effective = peeled.effective;
@@ -294,7 +243,7 @@ export function resolveByHeading(
     };
   }
   if (picked.length > 1) {
-    // 候选按行号升序：`p.index` 是自底向上装配的，不排会输出"第 5 行、第 1 行"这种倒挂清单
+    // 候选按行号升序，避免自底向上装配的索引产生倒序清单
     const listed = byLineAsc(picked);
     return {
       miss: `Heading "${echoTitle(effective.stripped)}" matched ${listed.length} candidate sections in ${displayPath(p.absPath)}: ${listed
@@ -312,8 +261,7 @@ export function resolveByHeading(
 export function resolveByLine(p: ParsedDoc, nodes: IndexedNode[], line: number): { node?: IndexedNode; miss?: string } {
   const node = sectionAtLine(p.roots, line);
   if (node) return { node };
-  // 节与节之间没有缝，落空只可能是首标题前的空白、超出全文，或降级文档的段组缝隙。
-  // 三种都报"最近一节的完整区间"才叫可抄——只报起始行会指向一个并不存在的入口
+  // 落空仅可能为首标题前空白、超出全文或降级段组缝隙；回带最近一节的可抄坐标
   const near = nearestNode(nodes, line);
   return {
     miss: near
@@ -323,12 +271,8 @@ export function resolveByLine(p: ParsedDoc, nodes: IndexedNode[], line: number):
 }
 
 /**
- * 定位一节（裁定 24）。标题优先、行号当校验：文件改动后标题比行号稳，而漂移恰恰是要报的东西。
- * 三态里的"坐标对不上"不拒读——把新坐标写进 notices，要不要重取整份大纲由调用方判断。
- *
- * 2026-10-06 裁定 32 §7改判裁定 30 的三分叉：**戳不符不再软照读**，由调用方在上游拦掉并回失败响应包装。
- * 真实戳一致才走到这里，才有资格说"文件版本没变"。2026-11-13 的 unverified 哨兵也走到这里，但那是跳过比对，
- * 不是戳一致，不得再说那句话。
+ * 校验传入坐标与定位到的章节范围是否一致：
+ * 不一致时仍照读当前节，由 `coordinateDriftNotice` 在 notices 中声明当前范围。
  */
 export function mismatchedCoordinate(args: SectionArgs, start: number, end: number): string | undefined {
   const line = args.section_line;
@@ -338,7 +282,7 @@ export function mismatchedCoordinate(args: SectionArgs, start: number, end: numb
 }
 
 export function coordinateDriftNotice(node: IndexedNode, wrong: string, versionSkipped: boolean): string {
-  // 戳与当前一致才有资格说"文件版本没变"（裁定 32 §7.2）。哨兵路径没有比对，只报当前范围。
+  // 仅真实戳比对一致时才声明文件版本未变；跳过比对（unverified）时只报当前范围
   const versionClause = versionSkipped
     ? "doc_version was not compared"
     : "the file version is unchanged because doc_version matches the current version";

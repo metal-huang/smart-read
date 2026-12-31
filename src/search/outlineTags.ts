@@ -1,19 +1,12 @@
 /**
- * 大纲条目 tags（DESIGN 20261009 tags切词策略可插拔，裁定 T1/T5/T6）：每节 top 5 个词，
- * 每个最长 20 码位、按词频降序，渲染在大纲行尾注后（`[npm, install, 配置]`）。
- * 数据源是按词切的 wordTf（裁定 T1）——tags 以词形展示给读者，碎片与假词直接误导，
- * bigram 滑窗不辨词边界（「层解」「么睡」「走神」皆病例），search 的 bigram 检索不受影响。
+ * 大纲条目 tags：每节最多 top 5 个补充线索词（每个最长 20 码位），渲染在大纲行尾注后 `[a, b]`。
+ * 数据源为按词切的 `wordTf`（避免 bigram 滑窗拆出无意义碎片）。
  *
- * 候选先扣后滤（裁定 T6 次序：先扣标题回声，后跑过滤）：
- * ⓪本节标题词全额扣除（tags 只含正文里超出标题的信息；PREAMBLE/chunk 桶无标题跳过）；
- * ①英文停用词小表——不过滤的话英文文档的 tags 恒为 the/and/of，毫无信息量；
- * ②df 比率 > 0.5 的词（遍布各节的词没有区分度；读 wordTf 词表自己的 wordDocFreq），
- *   桶太少（<4）时比率失真，这道停用；
- * ③码位长度 < 2 的词——ICU 对词典未收录词拆出的单字（「铁律」→铁/律）信息量不足；
- * ④纯数字串——"10"/"11"这类编号词对小节没有表意能力；
- * ⑤CJK 双字虚词黑名单（整词级，裁定 T5）——词典整词含功能字是正当词（「会议」「可见」），
- *   不做按字过滤；只拦「为什么」「这些」这类整词即虚词的词。取值依据记 IMPL。
- * 同频决胜：先按 df 降序（在全文档更多节出现的词更有代表性），再按码元字典序（确定性）。
+ * 筛选流水线（先扣后滤）：
+ * 0. 扣除 URL 目标区间出现次数与本节标题词回声（PREAMBLE/chunk 桶跳过标题扣除）；
+ * 1. 五道词级过滤链（英文停用词、df 比率过滤、码位长度 ≥2、排除纯数字、CJK 整词虚词过滤）；
+ * 2. 代码块词按代码内出现占比过滤或降权；
+ * 3. 按 `tf × mildIdf × strongBoost` 排序并应用 min_p 与非超短节 tf=1 动态截断。
  */
 import type { CodeSpan, SearchIndex, SearchSectionDoc } from "../types.js";
 import { CJK_RUN, TOKEN_RE } from "../util/text/tokenizer.js";
@@ -24,29 +17,22 @@ import { isWordCandidate, type WordFilterContext } from "../util/text/wordFilter
 import { CONFIG } from "../config.js";
 
 export interface TagOptions {
-  /** 每节最多几个 tag（裁定 4：5） */
+  /** 每节最多输出的 tag 数 */
   maxTags: number;
-  /** 单个 tag 的码位上限（裁定 4：20），超出直接截断 */
+  /** 单个 tag 的码位上限，超出直接截断 */
   maxChars: number;
 }
 
 /**
- * 代码区间归属（2026-11-22 DESIGN 高重复标题文档适配 §四）：本节每一行**落在代码里的码元区间**。
- * 只给"某词在本节的出现是否落在代码里"这一个判据用，不参与渲染。
- *
- * 为什么按行给而不是按整节给：`SearchSectionDoc.lines` 是行号表，取词也是逐行取的
- * （`sliceLines`），按行带着区间就不必再猜偏移；行内区间用**该行在全文的起始偏移**换算，
- * 与 `ParsedDoc.codeSpans` 同一坐标系（UTF-16 码元，左闭右开）。
+ * 行内区间归属：每行落在特定语法区间（代码 / 短强调 / URL）的相对行首 UTF-16 码元区间 `[start, end)`。
  */
 export interface CodeRegions {
-  /** 行号 → 该行内属于代码的 [起, 止) 区间（相对行首，码元）；无代码的行不必出现 */
+  /** 行号 → 该行内区间的 [起, 止) 列表（相对行首，码元）；无区间的行可省略 */
   byLine: ReadonlyMap<number, ReadonlyArray<readonly [number, number]>>;
 }
 
 /**
- * 一行里每个词元的出现位置（码元下标，按出现顺序、允许重复）：与 `wordTokenizer` 的切词
- * 逐字同源——英文/数字按 `TOKEN_RE` 整 run 一个词，CJK run 交策略切词后按 `indexOf` 前移定位。
- * 抽成本地函数而不是复用 `wordStarts`：那个返回 Set，重复词只留一次，算不出"出现次数"。
+ * 提取一行里每个词元的出现位置（码元下标，按出现顺序、允许重复），与 `wordTokenizer` 切词同源。
  */
 function wordPositions(tokenizer: WordTokenizer, text: string): Array<{ word: string; start: number }> {
   const out: Array<{ word: string; start: number }> = [];
@@ -68,7 +54,7 @@ function wordPositions(tokenizer: WordTokenizer, text: string): Array<{ word: st
   return out;
 }
 
-/** 位置是否整段落在某个代码区间内（区间已合并、按起点升序） */
+/** 位置是否整段落在某个区间内（区间已按起点升序） */
 function inCode(regions: ReadonlyArray<readonly [number, number]>, at: number, len: number): boolean {
   for (const [start, end] of regions) {
     if (at >= start && at + len <= end) return true;
@@ -77,15 +63,8 @@ function inCode(regions: ReadonlyArray<readonly [number, number]>, at: number, l
 }
 
 /**
- * 代码块词判据（DESIGN 20261122 §四，2026-11-22）：**通用机制，不认任何具体词**。
- *
- * 对每个候选词统计它在**本节正文**的出现次数，以及其中落在**代码块（围栏 / 缩进）与行内代码**
- * 里的次数；「代码内占比 ≥ `CONFIG.searchTagCodeRatioThreshold`」即视为代码词。
- * `path` / `type` / `description` 这类 JSON 键名因此被自动识别——不需要认识它们；
- * 换成 Python 日志的 `args`/`kwargs`、SQL 的 `select`/`from` 同样生效。
- *
- * 这道**追加在五道过滤链之后**（裁定 T6「先扣后滤」的次序不变）：先扣标题回声、再跑五道，
- * 最后按代码占比处置。占比为 0（或本节无代码区间）的词一律不受影响——正常正文词不动。
+ * 代码块词判据：统计候选词落入代码块（围栏/缩进）与行内代码的占比，
+ * 达到 `CONFIG.searchTagCodeRatioThreshold` 即视为代码词（通用机制，不依赖语言关键字表）。
  */
 export function isCodeWord(counts: { total: number; inCode: number }): boolean {
   if (counts.total <= 0 || counts.inCode <= 0) return false;
@@ -93,9 +72,8 @@ export function isCodeWord(counts: { total: number; inCode: number }): boolean {
 }
 
 /**
- * 本节每个词的出现分布：总次数与落在代码里的次数（键与 `doc.wordTf` 同源同口径）。
- * 逐行单趟扫描（O(本节正文)，与词表大小无关），行内代码区间来自建索引期切好的 `CodeRegions`。
- * `regions` 缺省 = 整道跳过并返回空表：老调用点与单测因此不受影响。
+ * 统计本节每个词的总出现次数与落在代码区间内的次数（逐行单趟扫描）。
+ * `regions` 缺省时直接返回空表。
  */
 export function codeWordCounts(
   doc: SearchSectionDoc,
@@ -119,19 +97,19 @@ export function codeWordCounts(
   return out;
 }
 
-/** `sectionTags` 的代码词与短强调选项（合并成单一选项对象，保持签名简洁） */
+/** `sectionTags` 的代码词、短强调与 URL 扣除选项 */
 export interface CodeWordOptions {
-  /** 本节每个词的出现分布（`codeWordCounts` 的产物）；缺省 = 本道不过滤（老调用点两态不变） */
+  /** 本节每个词的代码区间分布（`codeWordCounts` 产物）；缺省则不做代码词过滤 */
   counts?: ReadonlyMap<string, { total: number; inCode: number }>;
-  /** 代码词取舍：true = 剔除（默认）；false = 降权（排在非代码词之后）。显式标 boolean：CONFIG 是 as const */
+  /** 代码词取舍：true = 剔除（默认）；false = 降权排在非代码词之后 */
   drop?: boolean;
-  /** 本节短 `strong` 区间内出现的词元集合（2026-12-13）；缺省 = 不加权 */
+  /** 本节短 `strong` 区间内出现的词元集合；缺省不加权 */
   strongWords?: ReadonlySet<string>;
-  /** 本节落在链接/图片目标 URL 区间内的词元出现次数（2026-12-13）；缺省 = 不扣除 */
+  /** 本节落在链接/图片目标 URL 区间内的词元出现次数；缺省不扣除 */
   urlCounts?: ReadonlyMap<string, number>;
 }
 
-/** 遍历本节指定行内区间中出现的全部词元（供 `strongSpans` 与 `urlSpans` 共用，免重复扫描逻辑） */
+/** 遍历本节指定行内区间中出现的全部词元（供 `strongSpans` 与 `urlSpans` 共用） */
 function forEachRegionWord(
   doc: SearchSectionDoc,
   regions: CodeRegions | undefined,
@@ -148,7 +126,7 @@ function forEachRegionWord(
   }
 }
 
-/** 收集本节短 `strong` 区间内的词元集合（与 `codeWordCounts` 同一词元定位口径） */
+/** 收集本节短 `strong` 区间内的词元集合 */
 function collectStrongWords(
   doc: SearchSectionDoc,
   regions: CodeRegions | undefined,
@@ -217,7 +195,7 @@ function scoreTagCandidates(
 
   for (const [term, rawTf] of doc.wordTf) {
     const tf = rawTf - (urlCounts?.get(term) ?? 0);
-    if (tf <= 0 || exclude?.has(term) || !isWordCandidate(term, ctx)) continue; // ⓪ 先扣 URL 与标题回声，后滤
+    if (tf <= 0 || exclude?.has(term) || !isWordCandidate(term, ctx)) continue; // 先扣 URL 与标题回声，后滤
     const counts = codeWords.counts?.get(term);
     const codeWord = counts !== undefined && isCodeWord(counts);
     if (codeWord && dropCodeWords) continue;
@@ -250,19 +228,17 @@ function selectDynamicTags(candidates: ScoredTag[], totalOcc: number, opts: TagO
 }
 
 /**
- * 本节 tags（DESIGN 20261009 裁定 T1/T6 + 20261122 §四 + 2026-12-13 温和 TF-IDF + 短强调加权 + min_p 截断）。
- * 候选先扣后滤：⓪ 标题回声 → 五道词级过滤链 → 代码块词降权/剔除 →
- * 得分 = `tf × (1 + idfWeight·ln((N+1)/(df+1))) × strongBoost`，
- * 再按 `min_p`（相对首名得分比例）与非超短节 `tf=1` 门槛动态截断（上限 `opts.maxTags`）。
+ * 计算单节 tags：先扣 URL 与标题回声、过五道词级过滤链与代码词过滤，
+ * 按 `tf × (1 + idfWeight·ln((N+1)/(df+1))) × strongBoost` 打分后做 min_p 与 tf=1 动态截断。
  */
 export function sectionTags(
   doc: SearchSectionDoc,
   wordDocFreq: ReadonlyMap<string, number>,
   docCount: number,
   opts: TagOptions,
-  /** 标题回声扣除（裁定 T6）：本节标题词元集合；缺省 = 不扣（PREAMBLE/chunk 桶） */
+  /** 本节标题词元集合，用于扣除标题回声；PREAMBLE/chunk 桶缺省 */
   exclude?: ReadonlySet<string>,
-  /** 代码块词与短强调选项；缺省 = 不做代码词过滤与强调加权 */
+  /** 代码块词、短强调与 URL 选项；缺省不做对应处理 */
   codeWords: CodeWordOptions = {},
 ): string[] {
   const { candidates, totalOcc } = scoreTagCandidates(doc, wordDocFreq, docCount, exclude, codeWords);
@@ -270,10 +246,8 @@ export function sectionTags(
 }
 
 /**
- * 全文各节的 tags（键 = section_id 或 PREAMBLE_DOC_ID；空候选给空数组，调用方渲染时不印）。
- * 标题回声扣除只对可锚定节（真标题节）生效——anchorable 不含 PREAMBLE 与 chunk 桶，天然跳过。
- * 标题经与正文同一策略切词（裁定 T6），井号等非词字符不产出词元。
- * 2026-11-22 / 2026-12-13：分别按 `index.codeSpans` 与 `index.strongSpans` 切出本节区间。
+ * 计算全文各节的 tags（键 = section_id 或 PREAMBLE_DOC_ID；空候选给空数组）。
+ * 标题回声扣除只对真标题节（anchorable）生效，并使用与正文相同的切词策略。
  */
 export function buildAllTags(
   index: SearchIndex,
@@ -306,8 +280,8 @@ export function buildAllTags(
 }
 
 /**
- * 本节范围内每一行的偏移区间（相对行首，码元）：把全文的 `spans` 按行起点换算到行内。
- * 供 `codeSpans` 与 `strongSpans` 共用，避免两份重复逻辑。
+ * 将全文偏移区间换算为本节各行相对行首的 UTF-16 码元区间。
+ * 供 `codeSpans`、`strongSpans` 与 `urlSpans` 共用。
  */
 function sectionSpanRegions(
   index: SearchIndex,

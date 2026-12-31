@@ -1,10 +1,8 @@
 /**
- * 切点三档吸附（v2.1 统一版）：①句子边界 ②子句标点 ③词首。
- * 每档一律先向外找（半径 ≤EXPAND_SLACK 码位/侧，窗口变宽、信息做加法），向外全落空
- * 再向内找（不设半径，只受不越过命中区间约束，窗口变窄、信息做减法）。
- * 三档全落空且切点落拉丁词内部 ⇒ 词完整性：≤64 外扩到词边界保词；>64 内缩越过整词
- * 落另一端词边界，整词进省略侧。左右切口对称（同一套距离判定）。
- * 一行一份吸附环境（SnapEnv），行内各缘共用；候选位置全部转成码位、升序。
+ * 切点三档吸附：①句子边界 ②子句标点 ③词首。
+ * 每档先向外搜索（半径 ≤ EXPAND_SLACK 码位/侧），全落空后再向内搜索（不越过命中区间）；
+ * 仍落空且切点落拉丁词内部时做词完整性处理（≤ EXPAND_SLACK 外扩保词，超出则内缩跳过整词）。
+ * 一行一份吸附环境（SnapEnv），候选位置均为升序码位下标。
  */
 import type { CpText } from "./text.js";
 
@@ -35,7 +33,7 @@ function sentenceBounds(text: string): { starts: number[]; ends: number[] } {
   return { starts, ends };
 }
 
-/** 子句标点（切在标点之后）：句子档不认逗号分号，启发式补位。纯字符分类，不属结构解析（DESIGN §3 澄清） */
+/** 子句标点（切在标点之后）：句子边界不认逗号分号，补充子句级停顿点 */
 const CLAUSE_PUNCT = /[，；、：,;:]/g;
 
 export function buildSnapEnv(text: CpText, wordStartsFn?: (text: string) => Set<number>): SnapEnv {
@@ -53,11 +51,7 @@ export function buildSnapEnv(text: CpText, wordStartsFn?: (text: string) => Set<
   };
 }
 
-/**
- * 吸附半径（码位，2026-10-13 拍板）：三档吸附向外搜索与词完整性外扩共用同一上限。
- * 与 330=202+2×64 推导及让位终止性论证同口径。向内不设半径。
- * 覆盖合法标识符与短路径；只对拉丁词生效（中文逐字可读，不扩）。
- */
+/** 向外吸附与拉丁词完整性外扩共用的最大半径（码位）；向内搜索不设半径 */
 export const EXPAND_SLACK = 64;
 
 /** 拉丁词字符（词完整性的判定面：切点两侧都在此集合内才算落词内部） */

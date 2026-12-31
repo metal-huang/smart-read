@@ -1,10 +1,6 @@
 /**
- * 词级候选过滤链（DESIGN 20261009 tags切词策略可插拔，裁定 T5/T6）：英文停用词、df 比率、
- * 形态（码位长度 / 纯数字串）与 CJK 整词虚词黑名单。
- *
- * 这是「什么词够格当 tag / 线索词」的纯判定，无业务语义（不认任何具体业务词表之外的东西，
- * 也不 import 业务层），被 search（大纲 tags）与 pipeline（段落词频线索）两层共用，
- * 故下沉到 util/text。标题回声扣除（⓪）由调用方先做，不在本链内。
+ * 词级候选过滤链：英文停用词、df 比率、形态（码位长度 / 纯数字 / 长十六进制哈希）与 CJK 整词虚词黑名单。
+ * 供大纲 tags 与 paragraph_map 词频线索共用；标题回声扣除由调用方先行处理。
  */
 
 /**
@@ -199,10 +195,9 @@ const STOPWORDS = new Set([
 const STOP_DF_RATIO = 0.5;
 
 /**
- * CJK 整词停用黑名单（裁定 T5 + 2026-12-13 基于真实文档高频漏网统计，按语法闭类与泛化轻动词扩充）：
- * 目标是过滤无主题指向的代词、泛量词、连词、介词、虚副词、助动词与泛化轻动词，让高频实体名词与
- * 具体技术动名词自然浮进大纲 tags；严禁收录具体实词与技术概念（如「结构」「系统」「缓存」「并发」
- * 「解析」「部署」「降级」「可见」「三层」一律保留）。
+ * CJK 整词停用黑名单（按语法闭类与泛化轻动词收录）：
+ * 过滤无主题指向的代词、泛量词、连词、介词、虚副词、助动词与泛化轻动词；
+ * 保留具体实词与技术概念（如「结构」「系统」「缓存」「并发」「解析」「部署」「降级」「可见」「三层」）。
  */
 const CJK_FUNCTION_WORDS = new Set([
   // 疑问 / 指示 / 人称代词
@@ -459,9 +454,9 @@ function failsDfFilter(term: string, ctx: WordFilterContext): boolean {
 }
 
 /**
- * 词级候选五道过滤链（裁定 T5/T6，title echo 扣除 ⓪ 由调用方先做）：
- * ①英文停用词 ②df 比率 >0.5（桶太少 <4 时失真，跳过）③码位长度 <2 ④纯数字串 ⑤CJK 整词虚词黑名单。
- * 抽成单一来源：大纲 tags 与 paragraph_map 的「词频 top 词」线索共用同一套口径，不各写一份。
+ * 词级候选过滤链（标题回声扣除由调用方先行处理）：
+ * ① 英文停用词 ② df 比率 >0.5（桶数 <4 时跳过）③ 码位长度 <2 ④ 纯数字串与长十六进制哈希 ⑤ CJK 整词虚词黑名单。
+ * 供大纲 tags 与 paragraph_map 词频线索共用。
  */
 export function isWordCandidate(term: string, ctx: WordFilterContext = {}): boolean {
   return !failsShapeFilter(term) && !failsLexicalFilter(term) && !failsDfFilter(term, ctx);
