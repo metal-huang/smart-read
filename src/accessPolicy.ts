@@ -1,13 +1,11 @@
 /**
- * 访问边界（设计 M2.5 §7.3 G2/G3，裁定 5）：目录白名单与单文件大小上限。
+ * 访问边界：目录白名单与单文件大小上限。
  *
- * 控制载体是**配置文件**（`~/.smartread/config.json`）而非环境变量——开发者明确排除环境变量，
- * 且遥测开关（裁定 13）与它同载体。无配置文件 = 全放行（个人使用零摩擦）。
+ * 控制载体是配置文件（`~/.smartread/config.json`）而非环境变量；无配置文件时全放行。
  *
- * 失效方向（2026-09-22 开发者裁定，2026-10-06 补记为 M2.5 DESIGN §10 裁定 5-补）：**安全项 fail-closed，便利项回退默认**。
- * 配置文件一旦存在却读不出来（JSON 语法错、类型错、编码坏），就无法判断白名单到底有没被设过，
- * 此时一律拒绝读取并说明原因——白名单是用户显式划下的安全边界，静默失效比报错危险；
- * 便利字段（telemetry 等）解读失败只回退默认，不牵连读取。
+ * 失效方向：**安全项 fail-closed，便利项回退默认**。配置文件存在却无法解析（JSON 语法错、
+ * 类型错、读取失败）时，无法判断白名单是否已设，一律拒绝读取并说明原因；
+ * 便利字段（telemetry 等）解读失败只回退默认并记入 warnings，不牵连读取。
  */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -17,17 +15,15 @@ import { CONFIG } from "./config.js";
 import { displayPath } from "./util/path/displayPath.js";
 import type { TagTokenizerChoice } from "./util/text/wordTokenizer.js";
 
-/** 配置文件默认位置（测试一律显式传 configPath，避免读到开发者本人的家目录配置） */
+/** 配置文件默认位置（测试一律显式传 configPath，避免读到本机家目录配置） */
 function defaultConfigPath(): string {
   return join(homedir(), ".smartread", "config.json");
 }
 
 /**
- * 展开配置值里的波浪号（2026-10-06 开发者拍板：只做展开，不做诊断面）：
- * `~` 本身、`~/`、`~\`（Windows 风格）换成本机主目录后再走规范化；
- * `~user`、`$HOME`、`%USERPROFILE%` 等其余写法原样保留——不做半个 shell，也不报错。
- * 先例：官方 MCP filesystem 服务器的 expandHome。home 可注入，测试不依赖执行机家目录；
- * 省略时只在命中波浪号分支才现取 homedir()——不含 `~` 的项不碰它（2026-10-06 复审收紧）。
+ * 展开配置值里的波浪号：`~`、`~/`、`~\`（Windows 风格）换成本机主目录后再走规范化；
+ * `~user`、`$HOME`、`%USERPROFILE%` 等其余写法原样保留，不报错。
+ * home 可注入以便测试；省略时仅在命中波浪号分支才调用 homedir()。
  */
 export function expandHome(input: string, home?: string): string {
   if (input === "~") return home ?? homedir();
@@ -35,16 +31,13 @@ export function expandHome(input: string, home?: string): string {
   return input;
 }
 
-/**
- * 目标路径的"真实身份"与大小写归一已挪到 ./pathIdentity.js（2026-10-02：文档身份与白名单共用同一把尺子），
- * 本文件的 checkPath 语义不变。
- */
+/** 目标路径的规范化与大小写归一由 ./pathIdentity.js 统一提供 */
 function isWithin(dir: string, target: string): boolean {
   const rel = relative(matchKey(dir), matchKey(target));
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
-/** 配置文件里 encodingDetector 的合法取值（DESIGN 20261116 非UTF8编码处理 §四）：off 默认 */
+/** 配置文件里 encodingDetector 的合法取值（off 默认） */
 export type EncodingDetectorChoice = "off" | "chardet" | "auto";
 
 export class AccessPolicy {
@@ -60,12 +53,12 @@ export class AccessPolicy {
     outlineFirstLineEnabled: boolean;
     outlineFirstLineChars: number;
     tagTokenizer: TagTokenizerChoice;
-    /** 非 UTF-8 编码探测器开关（DESIGN 20261116 §四）：off 默认从不加载；chardet 显式；auto 装了就用 */
+    /** 非 UTF-8 编码探测器开关：off 从不加载；chardet 显式启用；auto 装了就用 */
     encodingDetector: EncodingDetectorChoice;
-    /** 实验性结构质量评分（默认关，2026-10-16 裁定；指标口径重校准完成前不作行为依据） */
+    /** 实验性结构质量评分（默认关闭） */
     structureQualityEnabled: boolean;
   };
-  /** 便利字段形态提醒（2026-10-06 §三-7）：回退默认不再无声，服务入口启动时逐条 stderr 点名 */
+  /** 便利字段形态提醒：回退默认时记录，由服务或 CLI 入口在启动时输出到 stderr */
   readonly warnings: string[] = [];
 
   constructor(configPath: string = defaultConfigPath()) {
@@ -143,8 +136,7 @@ export class AccessPolicy {
   /**
    * 便利字段：解读失败只回退默认，不牵连读取（与安全项的 fail-closed 相对）。
    * 安全字段出错时跳过本步——配置不可信时不开任何便利开关。
-   * 2026-10-06 §三-7：回退不再全程无声——形态错的字段逐一记入 warnings，
-   * 由服务入口在启动时 stderr 点名（唯一现成输出通道；响应包装 notices 不接它，不碰读取契约）。
+   * 形态错的字段逐一记入 warnings，由服务或 CLI 入口在启动时输出到 stderr。
    */
   private applyConvenienceFields(obj: Record<string, unknown>): void {
     if ("telemetry" in obj) {
@@ -155,35 +147,45 @@ export class AccessPolicy {
           if (typeof rec.enabled === "boolean") this.convenience.telemetryEnabled = rec.enabled;
           else
             this.warnings.push(
-              `telemetry.enabled 必须是 true/false（收到 ${JSON.stringify(rec.enabled)}），已回退默认（关）`,
+              `telemetry.enabled must be true or false (received ${JSON.stringify(rec.enabled)}); falling back to default (off)`,
             );
         }
       } else {
-        this.warnings.push('telemetry 必须写成对象形态 { "enabled": true }（收到非对象值会被忽略），已回退默认（关）');
+        this.warnings.push(
+          `telemetry must be an object like { "enabled": true } (received ${JSON.stringify(t)}); falling back to default (off)`,
+        );
       }
     }
     if ("outlineFirstLineEnabled" in obj) {
       const v = obj.outlineFirstLineEnabled;
       if (typeof v === "boolean") this.convenience.outlineFirstLineEnabled = v;
-      else this.warnings.push(`outlineFirstLineEnabled 必须是 true/false（收到 ${JSON.stringify(v)}），已回退默认`);
+      else
+        this.warnings.push(
+          `outlineFirstLineEnabled must be true or false (received ${JSON.stringify(v)}); falling back to default`,
+        );
     }
     if ("outlineFirstLineChars" in obj) {
       const v = obj.outlineFirstLineChars;
       if (typeof v === "number" && Number.isInteger(v) && v >= 1) this.convenience.outlineFirstLineChars = v;
-      else this.warnings.push(`outlineFirstLineChars 必须是正整数（收到 ${JSON.stringify(v)}），已回退默认`);
+      else
+        this.warnings.push(
+          `outlineFirstLineChars must be a positive integer (received ${JSON.stringify(v)}); falling back to default`,
+        );
     }
     if ("tagTokenizer" in obj) {
       const v = obj.tagTokenizer;
       if (v === "icu" || v === "jieba" || v === "auto") this.convenience.tagTokenizer = v;
       else
-        this.warnings.push(`tagTokenizer 必须是 "icu"/"jieba"/"auto"（收到 ${JSON.stringify(v)}），已回退默认（icu）`);
+        this.warnings.push(
+          `tagTokenizer must be "icu", "jieba", or "auto" (received ${JSON.stringify(v)}); falling back to default (icu)`,
+        );
     }
     if ("encodingDetector" in obj) {
       const v = obj.encodingDetector;
       if (v === "off" || v === "chardet" || v === "auto") this.convenience.encodingDetector = v;
       else
         this.warnings.push(
-          `encodingDetector 必须是 "off"/"chardet"/"auto"（收到 ${JSON.stringify(v)}），已回退默认（off）`,
+          `encodingDetector must be "off", "chardet", or "auto" (received ${JSON.stringify(v)}); falling back to default (off)`,
         );
     }
     if ("structureQuality" in obj) {
@@ -194,12 +196,12 @@ export class AccessPolicy {
             this.convenience.structureQualityEnabled = (rec as Record<string, unknown>).enabled as boolean;
           else
             this.warnings.push(
-              `structureQuality.enabled 必须是 true/false（收到 ${JSON.stringify((rec as Record<string, unknown>).enabled)}），已回退默认（关）`,
+              `structureQuality.enabled must be true or false (received ${JSON.stringify((rec as Record<string, unknown>).enabled)}); falling back to default (off)`,
             );
         }
       } else {
         this.warnings.push(
-          'structureQuality 必须写成对象形态 { "enabled": true }（收到非对象值会被忽略），已回退默认（关）',
+          `structureQuality must be an object like { "enabled": true } (received ${JSON.stringify(rec)}); falling back to default (off)`,
         );
       }
     }

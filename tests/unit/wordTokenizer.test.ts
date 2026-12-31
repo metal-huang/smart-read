@@ -62,11 +62,12 @@ describe("resolveTagTokenizer 配置派发（裁定 T3）", () => {
     expect(tokenizer.name).toBe("jieba");
   });
 
-  it("显式 jieba 未装：回退 icu 并回传 warning（stderr 点名由入口负责）", async () => {
+  it("显式 jieba 未装：回退 icu 并回传英文 warning（stderr 点名由入口负责）", async () => {
     const { tokenizer, warning } = await resolveTagTokenizer("jieba", () => Promise.resolve(null));
     expect(tokenizer.name).toBe("icu");
-    expect(warning).toContain("jieba");
-    expect(warning).toContain("回退");
+    expect(warning).toBe(
+      'tagTokenizer="jieba" but @node-rs/jieba is unavailable (not installed or failed to load); falling back to built-in ICU segmentation',
+    );
   });
 
   it("auto 未装：静默回退 icu，不作异常点名", async () => {

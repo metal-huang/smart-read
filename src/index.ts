@@ -6,6 +6,6 @@
 import { startStdioServer } from "./stdio.js";
 
 startStdioServer().catch((error: unknown) => {
-  console.error("[smart-read] 启动失败:", error);
+  console.error("[smart-read] Startup failed:", error);
   process.exit(1);
 });

@@ -1,9 +1,8 @@
 /**
- * MCP Server 组装（设计 §4、PRD §3.1 权威 schema）。
+ * MCP Server 组装：三个语义化工具各持一份 JSON Schema 与一份 zod strict 校验。
  *
- * 三个语义化工具各一份手写 JSON Schema + 一份 zod strict 校验（未知参数 → -32602，设计 §2.2）；
- * 禁止单工具 + action 枚举路由（AGENTS.md §2.1）。用 low-level Server 而非 McpServer.registerTool：
- * 后者内部 z.object() 默认静默剥离未知参数，无法实现严格拒绝（设计 §5.6）。
+ * 未知参数一律返回 -32602；禁止单工具 + action 枚举路由。使用 low-level Server 而非
+ * McpServer.registerTool：后者内部 z.object() 默认静默剥离未知参数，无法严格拒绝。
  */
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { Protocol } from "@modelcontextprotocol/sdk/shared/protocol.js";
@@ -36,7 +35,7 @@ const TOOLS: Array<{
 }> = [
   {
     name: "smart_read_outline",
-    description: `For Markdown (.md/.markdown) files of >=200 lines or >=8 KB (or unknown size), use this BEFORE the built-in file reader. Returns a token-efficient outline: a tiny fraction of the full text for the first window, then drill into only the sections you need via smart_read_section (copy a line's heading or its start line). For locating content without reading, use smart_read_search directly. Skip this and read the file directly if you already know it is short (<200 lines AND <8 KB), non-Markdown, or the task requires verbatim full-text reading (full translation, proofreading, audit). path anchors the document (anchors carry no document identity); doc_version on continuation is the CAS stamp from the previous response (verbatim; mismatch = call fails — re-fetch the outline, never retry with stale coordinates). Responses carry structure_level (full/paragraphs/none — an informational grade, not a failure), continuation cursor when truncated, and doc_version for concurrency checks. Teaching call samples are omitted from next_actions_hint by default; pass include_hints=true to append copyable smart_read_section and smart_read_search examples. Large outlines fold below ${CONFIG.outlineFoldKeepLevels} levels, except that every direct child of a parent whose section child list would be capped remains present at any depth; descendants are decided per parent. Parameter details are in the schema; situational guidance arrives in response notices and hints. Full contract: project README §3.`,
+    description: `For Markdown (.md/.markdown) files of >=200 lines or >=8 KB (or unknown size), use this BEFORE the built-in file reader. Returns a token-efficient outline: a tiny fraction of the full text for the first window, then drill into only the sections you need via smart_read_section (copy a line's heading or its start line). For locating content without reading, use smart_read_search directly. Skip this and read the file directly if you already know it is short (<200 lines AND <8 KB), non-Markdown, or the task requires verbatim full-text reading (full translation, proofreading, audit). path anchors the document (anchors carry no document identity); doc_version on continuation is the CAS stamp from the previous response (verbatim; mismatch = call fails — re-fetch the outline, never retry with stale coordinates). Responses carry structure_level (full/paragraphs/none — an informational grade, not a failure), continuation cursor when truncated, and doc_version for concurrency checks. Teaching call samples are omitted from next_actions_hint by default; pass include_hints=true to append copyable smart_read_section and smart_read_search examples. Large outlines fold below ${CONFIG.outlineFoldKeepLevels} levels, except that every direct child of a parent whose section child list would be capped remains present at any depth; descendants are decided per parent. Parameter details are in the schema; situational guidance arrives in response notices and hints. Full contract: docs/reference.md §3.`,
     properties: {
       path: {
         type: "string",
@@ -45,6 +44,7 @@ const TOOLS: Array<{
       },
       outline_from_line: {
         type: "integer",
+        minimum: 1,
         description:
           "One-based source line that starts an outline continuation. When structure.truncated=true, pass structure.next_outline_from_line verbatim together with doc_version.",
       },
@@ -84,7 +84,7 @@ const TOOLS: Array<{
   },
   {
     name: "smart_read_section",
-    description: `When you have an anchor from smart_read_outline or smart_read_search (a heading text or a line number) — or already know the heading — use this to read just that section, not the whole file. Skip this and read the file directly if you already know it is short (<200 lines AND <8 KB), non-Markdown, or the task requires verbatim full-text reading (full translation, proofreading, audit). path anchors the document (anchors carry no document identity); doc_version is the CAS stamp from the previous response (verbatim; mismatch = call fails — re-fetch the outline). Locate by heading (verbatim from the outline line) and/or section_line (the trailer's start number); with both, heading locates and the line cross-checks. A pre-heading line returns the whole preamble verbatim (not a section: section_path is null). depth=0 reads direct content; higher values include subsections within budget. Truncation uses content_offset. Children are a document-order prefix capped at ${CONFIG.sectionChildrenMaxCount} entries, ${CONFIG.sectionChildrenMaxCodepoints} codepoints, or ${CONFIG.sectionChildrenMaxBytes} UTF-8 bytes; children_truncated and children_outline_from_line give outline recovery. Responses include breadcrumb anchors, direct_bytes/subtree_bytes, and hints. Details in schema/notices; full contract: README §3.`,
+    description: `When you have an anchor from smart_read_outline or smart_read_search (a heading text or a line number) — or already know the heading — use this to read just that section, not the whole file. Skip this and read the file directly if you already know it is short (<200 lines AND <8 KB), non-Markdown, or the task requires verbatim full-text reading (full translation, proofreading, audit). path anchors the document (anchors carry no document identity); doc_version is the CAS stamp from the previous response (verbatim; mismatch = call fails — re-fetch the outline). Locate by heading (verbatim from the outline line) and/or section_line (the trailer's start number); with both, heading locates and the line cross-checks. A pre-heading line returns the whole preamble verbatim (not a section: section_path is null). depth=0 reads direct content; higher values include subsections within budget. Truncation uses content_offset. Children are a document-order prefix capped at ${CONFIG.sectionChildrenMaxCount} entries, ${CONFIG.sectionChildrenMaxCodepoints} codepoints, or ${CONFIG.sectionChildrenMaxBytes} UTF-8 bytes; children_truncated and children_outline_from_line give outline recovery. Responses include breadcrumb anchors, direct_bytes/subtree_bytes, and hints. Details in schema/notices; full contract: docs/reference.md §3.`,
     properties: {
       heading: {
         type: "string",
@@ -93,6 +93,7 @@ const TOOLS: Array<{
       },
       section_line: {
         type: "integer",
+        minimum: 1,
         description:
           "One-based source line used to locate the section. For an outline anchor, use the start number in its {start-end ...} trailer. A search hit line is also valid. Provide heading and/or section_line; with both, section_line must be the section start and serves as a cross-check. Lines before the first heading select the preamble area.",
       },
@@ -102,16 +103,20 @@ const TOOLS: Array<{
       },
       depth: {
         type: "integer",
+        minimum: 0,
+        maximum: 6,
         default: 0,
         description: `Subsection expansion depth from 0 to 6; the default is 0. 0 returns only the section's direct content; 1 includes one subsection level; higher values recurse further. Body budget: depth=0 delivers at most ${CONFIG.sectionByteBudgetMaxCodepoints} codepoints / ${CONFIG.sectionByteBudget} bytes of direct content in one call; depth>=1 caps total expanded content at ${CONFIG.depthByteBudgetMaxCodepoints} codepoints / ${CONFIG.depthByteBudget} bytes; whichever cap is hit first truncates. Exceeding the budget truncates in document order and returns next_content_offset to resume. Omitted subsections are marked in children with omitted=true. The children navigation prefix has independent ${CONFIG.sectionChildrenMaxCount}-entry, ${CONFIG.sectionChildrenMaxCodepoints}-codepoint, and ${CONFIG.sectionChildrenMaxBytes}-byte caps; follow children_outline_from_line to smart_read_outline when children_truncated=true.`,
       },
       content_offset: {
         type: "integer",
+        minimum: 0,
         description:
           "Continuation offset within the section content. When truncated=true, pass next_content_offset verbatim to resume. If both content_offset and start_from_line are provided, content_offset wins.",
       },
       start_from_line: {
         type: "integer",
+        minimum: 1,
         description:
           "One-based source line for entering an oversized section midstream. Delivery starts at that line's paragraph; earlier direct content is omitted and reported in notices. A line inside a subsection returns that subsection's anchor in notices. A line outside the section fails. content_offset takes precedence when both are provided.",
       },
@@ -163,7 +168,7 @@ const TOOLS: Array<{
   {
     name: "smart_read_search",
     description:
-      "To locate content within a single Markdown document (>=200 lines or >=8 KB, or unknown size) without reading it whole, use this BEFORE reading sections or the full file. Skip this and read the file directly if you already know it is short (<200 lines AND <8 KB), non-Markdown, or the task requires verbatim full-text reading (full translation, proofreading, audit). Keyword or natural-language query; light syntax: -term excludes, +term requires, title:/body:/tag: limits a region, /pattern/flags switches to regex (see query). Returns `line method: text` hits ranked by relevance, grouped under section anchors (`## title {start-end}`). Overlong lines render as focused fragments (ellipsis-gapped, never mid-word cuts). A hit line is itself a valid anchor: pass it as section_line to smart_read_section (same path + this response's doc_version, verbatim; mismatch = that call fails — re-fetch the outline). Pre-heading hits drill into the preamble verbatim. Use context=N for ±N lines (max 50). Case-insensitive, fully offline, single-document scope (cross-document search not in v1). path anchors the document (re-anchors on every call). Responses carry doc_version and structure_level (full/paragraphs/none — informational, not a failure). Details in schema/notices; full contract: README §3.",
+      "To locate content within a single Markdown document (>=200 lines or >=8 KB, or unknown size) without reading it whole, use this BEFORE reading sections or the full file. Skip this and read the file directly if you already know it is short (<200 lines AND <8 KB), non-Markdown, or the task requires verbatim full-text reading (full translation, proofreading, audit). Keyword or natural-language query; light syntax: -term excludes, +term requires, title:/body:/tag: limits a region, /pattern/flags switches to regex (see query). Returns `line method: text` hits ranked by relevance, grouped under section anchors (`## title {start-end}`). Overlong lines render as focused fragments (ellipsis-gapped, never mid-word cuts). A hit line is itself a valid anchor: pass it as section_line to smart_read_section (same path + this response's doc_version, verbatim; mismatch = that call fails — re-fetch the outline). Pre-heading hits drill into the preamble verbatim. Use context=N for ±N lines (max 50). Case-insensitive, fully offline, single-document scope (cross-document search not in v1). path anchors the document (re-anchors on every call). Responses carry doc_version and structure_level (full/paragraphs/none — informational, not a failure). Details in schema/notices; full contract: docs/reference.md §3.",
     properties: {
       query: {
         type: "string",
@@ -177,11 +182,13 @@ const TOOLS: Array<{
       },
       limit: {
         type: "integer",
+        minimum: 1,
         description:
           "Maximum hits to return, from 1 to 100; the default is 20 and larger values are capped at 100. total_hits reports all hits in the document, while shown_hits reports those returned. The hit limit and the response byte budget can each truncate output.",
       },
       context: {
         type: "integer",
+        minimum: 0,
         description:
           "Number of lines to include before and after each hit, from 0 to 50; the default is 0 and larger values are capped at 50. Use smart_read_section when more surrounding content is needed.",
       },
@@ -204,8 +211,8 @@ const TOOLS: Array<{
         query: z
           .string()
           .min(1, "query must not be empty")
-          // 上限按码位计（2026-10-06 台账 P2-8，与 config「码位上限」口径一致）：zod .max 数的是
-          // UTF-16 码元，astral 字符会被腰斩拒收；JSON Schema 的 maxLength 本就按码位定义
+          // 上限按 Unicode 码位计：zod .max 数的是 UTF-16 码元，astral 字符会被误拒；
+          // JSON Schema 的 maxLength 本就按码位定义。
           .refine(
             (s) => {
               let count = 0;
@@ -219,7 +226,7 @@ const TOOLS: Array<{
               message: `query must contain at most ${CONFIG.searchQueryMaxChars} Unicode codepoints`,
             },
           )
-          // DESIGN 20261118：查询语法/正则护栏在协议层就转 -32602 教学（未读到文档前即拒）
+          // 查询语法与正则护栏在协议层即转 -32602 教学（未读到文档前即拒）
           .superRefine((s, ctx) => {
             const parsed = parseQuerySyntax(s);
             if (!parsed.ok) ctx.addIssue({ code: z.ZodIssueCode.custom, message: parsed.error });
@@ -227,9 +234,9 @@ const TOOLS: Array<{
         path: z.string().min(1, "path must not be empty"),
         limit: z.number().int().min(1, "limit must be at least 1").optional(),
         context: z.number().int().min(0, "context must not be negative").optional(),
-        // 严格布尔（2026-11-16）：非布尔（如 "true" 字符串、1）走 zod strict → -32602。
+        // 严格布尔：非布尔（如 "true" 字符串、1）走 zod strict → -32602
         case_sensitive: z.boolean().optional(),
-        // 严格枚举（2026-11-18）：非法 rank 值走 zod strict → -32602。
+        // 严格枚举：非法 rank 值走 zod strict → -32602
         rank: z.enum(["bm25", "structure"]).optional(),
       })
       .strict(),
@@ -238,11 +245,10 @@ const TOOLS: Array<{
 ];
 
 /**
- * SDK 的 `Server.setRequestHandler` 对 tools/call 会先拿严格的 `CallToolRequestSchema` parse 一遍请求：
- * `arguments` 整个不是对象（null/数组/字符串——LLM 高发形态）时裸 ZodError 冒到协议层被映射成 -32603
- * （假「内部错误」，本地工程台账『F 条』）。绕开它：直接调基类 Protocol 的 setRequestHandler 注册一把宽松 schema，
- * arguments 的形态校验收进我们自己的 handler，形态错误由我们抛 -32602 说人话。
- * 代价：SDK 顺带做的 CallToolResult 出站校验一并跳过——出参是我们自己构造的响应包装，本来就可信。
+ * SDK 的 `Server.setRequestHandler` 对 tools/call 会先用严格的 `CallToolRequestSchema` 校验：
+ * `arguments` 非对象（null/数组/基本类型）时裸 ZodError 会被映射为 -32603（内部错误）。
+ * 这里直接调用基类 Protocol.setRequestHandler 注册宽松 schema，把 arguments 形态校验收进 handler，
+ * 返回可读的 -32602。代价是跳过 SDK 对 CallToolResult 的出站校验（出参由本模块构造，可信）。
  */
 const LooseCallToolRequestSchema = z
   .object({
@@ -252,31 +258,28 @@ const LooseCallToolRequestSchema = z
   .passthrough();
 
 /**
- * 协议错误：带 `code` 属性的普通 Error，而不是 McpError——McpError 构造时会把「MCP error <code>: 」前缀
- * 烙进 message，客户端收到响应后再烙一次（本地工程台账『H 条』双前缀）；普通 Error + code 让前缀只在客户端出现一次。
- * 协议层取码逻辑只看 `error.code`（protocol.js 的 errorResponse 分支），不查 instanceof。
+ * 协议错误：使用带 `code` 属性的普通 Error 而非 McpError——McpError 构造时会把
+ * `MCP error <code>: ` 前缀写入 message，客户端再加一次会造成重复前缀；协议层取码只看 `error.code`。
  */
 function protocolError(code: number, message: string): Error {
   return Object.assign(new Error(message), { code });
 }
 
 export function createSmartReadServer(rt: Runtime = new Runtime()): Server {
-  // 裁定 13：遥测默认关、用户配置文件显式开启；sink 随 Runtime 构造按实例装好（开=落盘、关=空操作，
-  // 2026-10-06 缺陷 2b 起不再经过模块级单例），写失败静默，绝不影响读取
-  // §三-7（同日）：便利字段写错形态的回退提醒在启动时 stderr 点名——stderr 是 stdio 服务唯一合法输出通道
+  // 遥测默认关闭，由用户配置显式开启；sink 随 Runtime 实例初始化，写失败静默。
+  // 便利字段形态错误的回退提醒在启动时输出到 stderr（stdio 服务唯一合法诊断通道）。
   for (const w of rt.policy.warnings) {
-    console.error(`[smart-read] 配置提醒：${w}（${rt.policy.configPath}）`);
+    console.error(`[smart-read] Config warning: ${w} (${rt.policy.configPath})`);
   }
   const server = new Server(SERVER_INFO, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
 
-  // 反斜杠静默无响应条止血（2026-10-05）：SDK stdio 层 JSON.parse 失败时该行已从 buffer 消费、
-  // 请求 id 未知，物理上回不了 error 响应（shared/stdio.js deserializeMessage → Protocol._onerror 链）。
-  // 挂上 onerror 至少把错误打进 stderr 留证，消灭"静默"——只打日志，不改任何响应语义。
+  // SDK stdio 层 JSON.parse 失败时该行已消费且请求 id 未知，物理上无法返回 JSON-RPC 错误；
+  // 挂上 onerror 将异常记录到 stderr，避免静默丢请求，同时不改变响应语义。
   server.onerror = (error) => {
-    console.error("[smart-read] 协议层错误（该行无法回响应，多为非法 JSON 请求）:", error);
+    console.error("[smart-read] Protocol error (unable to reply; likely malformed JSON request):", error);
   };
 
-  // 裁定 29（2026-10-01）：相对路径锚定客户端 roots 项目根；懒加载，首次相对路径才发 roots/list
+  // 相对路径锚定客户端 roots 项目根；懒加载，首次收到相对路径时才发 roots/list
   const anchor = new RootsAnchor(server);
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
@@ -310,8 +313,7 @@ export function createSmartReadServer(rt: Runtime = new Runtime()): Server {
       if (!parsed.success) {
         const detail = parsed.error.issues
           .map((issue) => {
-            // 2026-11-17 用户拍板：search 拒收 doc_version 时补一句教学（无状态、无需版本戳、去掉重试）。
-            // 只改这一种组合的文案：仍 strict 拒收、仍 -32602；其它工具与其它未知键的报错照旧。
+            // search 拒收 doc_version 时补充明确教学文案，仍保持 strict 拒收与 -32602
             const message =
               name === "smart_read_search" && issue.code === "unrecognized_keys" && issue.keys.includes("doc_version")
                 ? "doc_version is not accepted by smart_read_search (it is stateless and needs no version stamp); remove doc_version and retry"

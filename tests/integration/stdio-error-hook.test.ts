@@ -102,7 +102,7 @@ describe("反斜杠静默无响应（本地工程台账 2026-10-05 条）", () =
       // 该请求物理上回不了响应（行已消费、id 未知）——但必须有 stderr 证据，不得静默
       expect(s.responseFor(2)).toBeUndefined();
       expect(s.exited()).toBe(false);
-      expect(s.stderr()).toContain("[smart-read]");
+      expect(s.stderr()).toContain("[smart-read] Protocol error");
 
       // 进程没死：后续合法请求照常响应
       s.send({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} });

@@ -163,17 +163,21 @@ describe("失效方向：安全项 fail-closed，便利项回退", () => {
     ["outlineFirstLineChars 是 string", '{"outlineFirstLineChars": "60"}'],
     ["tagTokenizer 是 boolean", '{"tagTokenizer": true}'],
     ["tagTokenizer 是未知取值", '{"tagTokenizer": "viterbi"}'],
+    ["encodingDetector 是 boolean", '{"encodingDetector": true}'],
+    ["encodingDetector 是未知取值", '{"encodingDetector": "utf8"}'],
     ["structureQuality 是 string", '{"structureQuality": "on"}'],
     ["structureQuality.enabled 是 string", '{"structureQuality": {"enabled": "true"}}'],
-  ])("便利字段类型错 ⇒ 回退默认且记提醒（不再全程无声，2026-10-06 §三-7）：%s", (_label, body) => {
+  ])("便利字段类型错 ⇒ 回退默认且记英文提醒：%s", (_label, body) => {
     const p = new AccessPolicy(CONF(`bad-conv-${Math.random().toString(36).slice(2, 8)}`, body));
     expect(p.convenience.telemetryEnabled).toBe(false);
     expect(p.convenience.outlineFirstLineEnabled).toBe(CONFIG.outlineFirstLineEnabled);
     expect(p.convenience.outlineFirstLineChars).toBe(CONFIG.outlineFirstLineChars);
     expect(p.convenience.tagTokenizer).toBe("icu");
-    // 回退默认 ≠ 无声：warnings 必须点名是哪个字段、收到什么
+    expect(p.convenience.encodingDetector).toBe("off");
+    // 回退默认 ≠ 无声：warnings 必须点名字段与收到的值，且统一英文
     expect(p.warnings.length).toBeGreaterThanOrEqual(1);
-    expect(p.warnings[0]).toContain("已回退默认");
+    expect(p.warnings[0]).toContain("falling back to default");
+    expect(p.warnings[0]).not.toMatch(/[\u4e00-\u9fff]/);
   });
 
   it("安全字段出错时便利字段不被解读（配置不可信 ⇒ 不开便利开关）", () => {
