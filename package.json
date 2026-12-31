@@ -1,7 +1,7 @@
 {
   "name": "smart-read",
   "mcpName": "io.github.metal-huang/smart-read",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "Structure-aware progressive document reading tool (CLI & MCP server)",
   "license": "MIT",
   "author": {
