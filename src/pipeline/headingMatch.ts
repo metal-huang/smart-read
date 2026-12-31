@@ -52,17 +52,24 @@ function peeledHeadingForms(raw: string): Array<{ text: string; ordinal: number 
   return [...plain, ...withOrdinal];
 }
 
+/** 摘除目录行末尾自印的 ` [tags]` 段（段内再出现 `]` 则不视为自印格式） */
+function stripTrailingTags(text: string): { text: string; stripped: boolean } {
+  if (text.endsWith("]")) {
+    const open = text.lastIndexOf("[");
+    if (open > 0 && text[open - 1] === " " && !text.slice(open + 1, -1).includes("]")) {
+      return { text: text.slice(0, open - 1), stripped: true };
+    }
+  }
+  return { text, stripped: false };
+}
+
 /**
  * 提取目录行尾注 `{起-止 子节数 规模}` 中的起始行（其后可能跟 ` [tags]`）；无自印尾注返回 undefined。
  * 整行照抄时尾注行号是真实源坐标，剥层重对时优先按它做精确对位。
  */
 function printedTailStartLine(raw: string): number | undefined {
-  let t = raw.trim();
   // 印刷端按 "标题 → 尾注 → tags" 拼装，倒序先摘 tags 段
-  if (t.endsWith("]")) {
-    const open = t.lastIndexOf("[");
-    if (open > 0 && t[open - 1] === " " && !t.slice(open + 1, -1).includes("]")) t = t.slice(0, open - 1).trim();
-  }
+  const t = stripTrailingTags(raw.trim()).text.trim();
   if (!t.endsWith("}")) return undefined;
   const open = t.lastIndexOf("{");
   if (open <= 0 || t[open - 1] !== " ") return undefined;
@@ -105,16 +112,9 @@ const PRINTED_NOTE_INNER = /^\d+-\d+ \d+ \d+$/;
  * 倒序先剥 tags 再剥尾注；格式不严格匹配时不改动原串，返回 null 表示无需重对。
  */
 function stripPrintedTail(raw: string): string | null {
-  let t = raw.trim();
-  let stripped = false;
-  if (t.endsWith("]")) {
-    const open = t.lastIndexOf("[");
-    // tags 段印作 ` [词, 词]`，段内再出现 `]` 就不是自印格式
-    if (open > 0 && t[open - 1] === " " && !t.slice(open + 1, -1).includes("]")) {
-      t = t.slice(0, open - 1);
-      stripped = true;
-    }
-  }
+  const afterTags = stripTrailingTags(raw.trim());
+  let t = afterTags.text;
+  let stripped = afterTags.stripped;
   if (t.endsWith("}")) {
     const open = t.lastIndexOf("{");
     if (open > 0 && t[open - 1] === " " && PRINTED_NOTE_INNER.test(t.slice(open + 1, -1))) {

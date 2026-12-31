@@ -3,8 +3,6 @@ import { recordMetric, type MetricsSink } from "./metrics.js";
 import { displayPath } from "./util/path/displayPath.js";
 import type { Envelope, StructureLevel, ToolName } from "./types.js";
 
-export { displayPath } from "./util/path/displayPath.js";
-
 interface EnvelopeBaseInput {
   tool: ToolName;
   /** 结构化提取程度：成功与失败响应均按实况填写 */

@@ -1,7 +1,4 @@
-/**
- * 三个阅读工具共用的文档加载、解析缓存与失败响应编排。
- * displayPath 直接依赖 util/path 底层，不经过 envelope 转发。
- */
+/** 三个阅读工具共用的文档加载、解析缓存与失败响应编排。 */
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
@@ -235,7 +232,6 @@ function buildParsedDoc(
     // 折叠后的呈现序列随文档版本缓存，翻页只付窗口成本；缓存按 Runtime 实例持有，不会跨配置串味
     outline: renderOutline(
       indexed.roots,
-      score,
       totalBytes,
       {
         degraded: structureLevel === "paragraphs",
@@ -256,37 +252,6 @@ function buildParsedDoc(
   return { doc, parseMs: Math.round((performance.now() - t0) * 100) / 100 };
 }
 
-/**
- * 入口路径锚定：相对路径优先锚到客户端 roots 声明的项目根（唯一命中直读，多根/零命中回业务失败）；
- * 客户端不支持 roots 时退回服务端 cwd 解析，并由调用方把 notice 追加进响应。绝对路径不查 roots。
- * roots 仅作便利锚点，白名单 checkPath 仍在 loadDocByPath 中作用于解析后的最终路径。
- */
-async function resolveInputPath(
-  anchor: PathAnchor,
-  rawPath: string,
-  tool: ToolName,
-  sink: MetricsSink,
-): Promise<{ absPath: string; notice?: string; envelope?: never } | { envelope: Envelope; absPath?: never }> {
-  const resolved = await anchor.resolvePath(rawPath);
-  if (!resolved.ok) {
-    return { envelope: businessFailure(tool, resolved.reason, [outlineHint("<absolute_path>")], sink) };
-  }
-  return { absPath: resolved.absPath, notice: resolved.notice };
-}
-
-/** 三 handler 共用的开场（经 withLoadedDoc 统一调度）：缓存清扫 → 路径锚定 */
-async function openTarget(
-  args: { path: string },
-  rt: Runtime,
-  anchor: PathAnchor,
-  tool: ToolName,
-): Promise<{ ok: true; absPath: string; notice?: string } | { ok: false; envelope: Envelope }> {
-  rt.sweep();
-  const target = await resolveInputPath(anchor, args.path, tool, rt.metricsSink);
-  if (target.envelope) return { ok: false, envelope: target.envelope };
-  return { ok: true, absPath: target.absPath, notice: target.notice };
-}
-
 export interface LoadedDocContext {
   docVersion: string;
   parsed: ParsedDoc;
@@ -303,23 +268,27 @@ export interface LoadDocRequest {
 }
 
 /**
- * 三工具共用的文档加载与单一出口管道：强制文档加载后的所有成功与失败出口一律附加 anchorNotice，
- * 杜绝早退分支漏传 cwd 回退声明。
+ * 三工具共用的文档加载与单一出口管道：先回收过期缓存、锚定输入路径（相对路径优先锚到
+ * 客户端 roots，未支持时退回服务端 cwd 并附加 notice），再经白名单与缓存加载文档。
+ * 强制所有加载后的成功与失败出口一律附加 anchorNotice，杜绝早退分支漏传。
  */
 export async function withLoadedDoc(req: LoadDocRequest, run: (ctx: LoadedDocContext) => Envelope): Promise<Envelope> {
-  const opened = await openTarget(req.args, req.rt, req.anchor, req.tool);
-  if (!opened.ok) return opened.envelope;
-  const loaded = await loadDocByPath(req.rt, opened.absPath, req.tool);
-  if (!loaded.ok) return withNotice(loaded.envelope, opened.notice);
+  req.rt.sweep();
+  const resolved = await req.anchor.resolvePath(req.args.path);
+  if (!resolved.ok) {
+    return businessFailure(req.tool, resolved.reason, [outlineHint("<absolute_path>")], req.rt.metricsSink);
+  }
+  const loaded = await loadDocByPath(req.rt, resolved.absPath, req.tool);
+  if (!loaded.ok) return withNotice(loaded.envelope, resolved.notice);
   return withNotice(
     run({
       docVersion: loaded.docVersion,
       parsed: loaded.parsed,
       cacheHit: loaded.cacheHit,
       parseMs: loaded.parseMs,
-      anchorNotice: opened.notice,
+      anchorNotice: resolved.notice,
     }),
-    opened.notice,
+    resolved.notice,
   );
 }
 

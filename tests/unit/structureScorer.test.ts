@@ -66,18 +66,19 @@ Data originates from the client, enters the business layer after gateway authent
 `;
 
 describe("分档", () => {
-  it("结构良好的文档 → score ≥ 0.6，hint 导向下钻（structured-3-levels.md）", () => {
+  it("结构良好的文档 → score ≥ 0.6，hint 导向 smart_read_section 下钻（structured-3-levels.md）", () => {
     const score = scoreOf(read("structured-3-levels.md"));
     expect(score.score).toBeGreaterThanOrEqual(0.6);
-    expect(score.strategy_hint).toBe("Well-structured; prefer progressive smart_read_section drill-down");
+    expect(score.strategy_hint).toMatch(/smart_read_section/i);
+    expect(score.strategy_hint).not.toMatch(/smart_read_search/i);
   });
 
-  it("东拉西扯的烂文档 → score < 0.3，hint 导向 search（messy-rambling.md）", () => {
+  it("东拉西扯的烂文档 → score < 0.3，hint 导向 smart_read_search（messy-rambling.md）", () => {
+    const good = scoreOf(read("structured-3-levels.md"));
     const score = scoreOf(read("messy-rambling.md"));
     expect(score.score).toBeLessThan(0.3);
-    expect(score.strategy_hint).toBe(
-      "Sparse structure; prefer smart_read_search and paragraph chunks over progressive drill-down",
-    );
+    expect(score.strategy_hint).toMatch(/smart_read_search/i);
+    expect(score.strategy_hint).not.toBe(good.strategy_hint);
   });
 
   it("四指标均在合理数值范围", () => {

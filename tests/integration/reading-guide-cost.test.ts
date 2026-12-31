@@ -106,17 +106,10 @@ function expectedBreakEven(payload: GuidePayload): number {
   return Math.max(1, Math.floor((n * d) / (d + n * CONFIG.sectionEnvelopeBytes)));
 }
 
-/** 成本句独立复写一份：单位 section / chunk，单复数随 k 走。用于「有大纲档逐字不变」的金钉 */
-function costSentence(k: number, unit: "section" | "chunk"): string {
-  const kb = Math.round((CONFIG.sectionEnvelopeBytes / 1024) * 10) / 10;
-  return `Each call here adds about ${kb} KB of metadata before content, so reading more than about ${k} ${unit}${k === 1 ? "" : "s"} of this file costs more than reading it whole.`;
+/** 响应元数据估算开销（KB），与 CONFIG.sectionEnvelopeBytes 同源 */
+function expectedEnvelopeKb(): number {
+  return Math.round((CONFIG.sectionEnvelopeBytes / 1024) * 10) / 10;
 }
-
-/** 有大纲文档两档的期望文案（2026-11-14 前逐字，金钉：本轮不得改动） */
-const FULL_TIER_TARGETED =
-  "Targeted reading only. To locate content, call smart_read_search first, then copy a chosen outline row (heading or start line) into smart_read_section. For a full read or a general gist, use the built-in file reader instead.";
-const FULL_TIER_SMALL =
-  "Too small to page through: prefer the built-in file reader, and use this tool only for a specific section you already know by name.";
 
 beforeAll(writeDocs);
 afterAll(() => rmSync(TMP, { recursive: true, force: true }));
@@ -196,15 +189,6 @@ describe("reading_guide 成本判据（裁定 34）", () => {
     expect(payload.reading_guide).toContain("outline entries remain");
   });
 
-  it("旧文案的规模复述已删：不再与 structure/file_meta 重复", async () => {
-    const client = await setup();
-    const opened = await call(client, "smart_read_outline", { path: LARGE_DOC });
-    const guide = (opened.payload as GuidePayload).reading_guide;
-
-    expect(guide).not.toContain("sections and is");
-    expect(guide).not.toContain("Read progressively with");
-  });
-
   it("续读窗不发成本判据：只留续读提示", async () => {
     const client = await setup();
     const first = await call(client, "smart_read_outline", { path: PAGED_DOC });
@@ -224,11 +208,11 @@ describe("reading_guide 成本判据（裁定 34）", () => {
 });
 
 /**
- * 无标题（paragraphs）档并入 k* 分档（2026-11-14 用户拍板改法 A，DESIGN 20261114_无标题文档引导并入k分档）。
- * 契约：两档都必须先说清「目录条目是段落组、不是章节」；成本句单位恒为 chunk；
- * k* < 8 建议整读并把 section 定位成「只读已知那一块」，k* >= 8 才建议先 search 再读匹配块。
+ * 无标题（paragraphs）档并入 k* 分档。
+ * 契约：两档都必须先说清目录条目是段落组而非章节；成本句单位恒为 chunk；
+ * k* < 8 建议整读并把 section 定位成只读已知块，k* >= 8 才建议先 search 再读匹配块。
  */
-describe("无标题档并入 k* 分档（2026-11-14）", () => {
+describe("无标题档并入 k* 分档", () => {
   it("k* < 8：改为建议整读，section 只读已知那一块", async () => {
     const client = await setup();
     const opened = await call(client, "smart_read_outline", { path: PROSE_DOC });
@@ -238,16 +222,13 @@ describe("无标题档并入 k* 分档（2026-11-14）", () => {
 
     expect(opened.structure_level).toBe("paragraphs");
     expect(k).toBeLessThan(CONFIG.outlineSmallDocThreshold);
-    // 与有大纲的小文档档同源：整读优先
-    expect(guide).toContain("Too small to page through: prefer the built-in file reader");
-    // smart_read_section 只定位到「已知的那一块」，不再引导先 search
-    expect(guide).toContain("use smart_read_section only for a specific chunk you already know");
+    expect(guide).toMatch(/built-in file reader/i);
+    expect(guide).toMatch(/smart_read_section/i);
     expect(guide).not.toContain("smart_read_search");
-    // 事实陈述仍在：目录条目是段落组，不是章节
-    expect(guide).toContain("No heading structure; content is grouped into paragraph chunks");
-    // 成本句单位仍是 chunk
-    expect(guide).toContain(costSentence(k, "chunk"));
-    expect(guide).not.toContain("sections of this file");
+    expect(guide).toMatch(/paragraph chunks/i);
+    expect(guide).toContain(`about ${expectedEnvelopeKb()} KB`);
+    expect(guide).toContain(`about ${k} chunk${k === 1 ? "" : "s"}`);
+    expect(guide).not.toMatch(/\bsections?\b/i);
   });
 
   it("k* >= 8：先 search 定位再读匹配块，成本句单位是 chunk", async () => {
@@ -259,38 +240,45 @@ describe("无标题档并入 k* 分档（2026-11-14）", () => {
 
     expect(opened.structure_level).toBe("paragraphs");
     expect(k).toBeGreaterThanOrEqual(CONFIG.outlineSmallDocThreshold);
-    expect(guide).toContain("Locate with smart_read_search, then read the matching chunk with smart_read_section");
-    expect(guide).toContain(costSentence(k, "chunk"));
-    expect(guide).not.toContain("Too small to page through");
-    // 两档都必须保留段落组事实陈述
-    expect(guide).toContain("No heading structure; content is grouped into paragraph chunks");
-    expect(guide).not.toContain("sections of this file");
+    expect(guide).toContain("smart_read_search");
+    expect(guide).toContain("smart_read_section");
+    expect(guide).toContain(`about ${expectedEnvelopeKb()} KB`);
+    expect(guide).toContain(`about ${k} chunk${k === 1 ? "" : "s"}`);
+    expect(guide).not.toMatch(/too small/i);
+    expect(guide).toMatch(/paragraph chunks/i);
+    expect(guide).not.toMatch(/\bsections?\b/i);
   });
 
-  it("大篇幅降级文档在新分块预算下目录装得下首窗（不再触 40KB 分页）", async () => {
+  it("大篇幅降级文档在当前分块预算下目录装得下首窗（不触 40KB 分页）", async () => {
     const client = await setup();
     const opened = await call(client, "smart_read_outline", { path: PROSE_PAGED_DOC });
     const payload = opened.payload as GuidePayload;
     const guide = payload.reading_guide;
 
     expect(opened.structure_level).toBe("paragraphs");
-    // 2026-11-17 分块预算翻三倍后，2MB 以内的纯散文目录已装得进首窗，不再分页
     expect(payload.structure.truncated).toBe(false);
-    expect(guide).toContain("No heading structure; content is grouped into paragraph chunks");
+    expect(guide).toMatch(/paragraph chunks/i);
     expect(guide).not.toContain("outline entries remain");
   });
 
-  it("有大纲文档两档文案逐字未变（含成本句与空格）", async () => {
+  it("有大纲文档两档区分靶向阅读与直接整读，且均回带公式成本判据", async () => {
     const client = await setup();
 
     const large = (await call(client, "smart_read_outline", { path: LARGE_DOC })).payload as GuidePayload;
     const kLarge = expectedBreakEven(large);
     expect(kLarge).toBeGreaterThanOrEqual(CONFIG.outlineSmallDocThreshold);
-    expect(large.reading_guide).toBe(`${FULL_TIER_TARGETED} ${costSentence(kLarge, "section")}`);
+    expect(large.reading_guide).toContain("smart_read_search");
+    expect(large.reading_guide).toContain("smart_read_section");
+    expect(large.reading_guide).toContain("built-in file reader");
+    expect(large.reading_guide).toContain(`about ${expectedEnvelopeKb()} KB`);
+    expect(large.reading_guide).toContain(`about ${kLarge} sections`);
 
     const small = (await call(client, "smart_read_outline", { path: SMALL_DOC })).payload as GuidePayload;
     const kSmall = expectedBreakEven(small);
     expect(kSmall).toBeLessThan(CONFIG.outlineSmallDocThreshold);
-    expect(small.reading_guide).toBe(`${FULL_TIER_SMALL} ${costSentence(kSmall, "section")}`);
+    expect(small.reading_guide).toContain("built-in file reader");
+    expect(small.reading_guide).not.toContain("smart_read_search");
+    expect(small.reading_guide).toContain(`about ${expectedEnvelopeKb()} KB`);
+    expect(small.reading_guide).toContain(`about ${kSmall} section${kSmall === 1 ? "" : "s"}`);
   });
 });

@@ -20,22 +20,12 @@ function cjkTokens(run: string, withUnigrams: boolean): string[] {
 }
 
 export function tokenize(text: string): string[] {
-  const tokens: string[] = [];
-  for (const match of text.toLowerCase().matchAll(TOKEN_RE)) {
-    const run = match[0];
-    tokens.push(...(CJK_RUN.test(run) ? cjkTokens(run, false) : [run]));
-  }
-  return tokens;
+  return tokenizePreservingCase(text.toLowerCase(), false);
 }
 
 /** 索引侧分词：除 bigram 外按字位补 CJK 单字，使单字查询具备真实 tf/df 并借高 df 自然降权 */
 export function tokenizeForIndex(text: string): string[] {
-  const tokens: string[] = [];
-  for (const match of text.toLowerCase().matchAll(TOKEN_RE)) {
-    const run = match[0];
-    tokens.push(...(CJK_RUN.test(run) ? cjkTokens(run, true) : [run]));
-  }
-  return tokens;
+  return tokenizePreservingCase(text.toLowerCase(), true);
 }
 
 /**

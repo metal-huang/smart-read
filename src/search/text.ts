@@ -72,7 +72,7 @@ export function buildCpText(raw: string): CpText {
     cpAt: (unit) => {
       if (unit < 0 || unit >= raw.length) return undefined;
       const c = pairsBeforeUnit(pairs, unit);
-      // 低位半区（前一对的第二个码元）：无码位起点，undefined（与旧 buildCpMap 同口径）
+      // 低位半区（前一对的第二个码元）：无码位起点，返回 undefined
       if (c > 0 && pairs[c - 1] === unit - 1) return undefined;
       return unit - c;
     },

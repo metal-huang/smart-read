@@ -10,14 +10,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import {
-  buildEnvelope,
-  displayPath,
-  outlineFromLineHint,
-  sectionHint,
-  unfoldHint,
-  type EnvelopeInput,
-} from "../../src/envelope.js";
+import { buildEnvelope, outlineFromLineHint, sectionHint, unfoldHint, type EnvelopeInput } from "../../src/envelope.js";
+import { displayPath } from "../../src/util/path/displayPath.js";
 import { handleOutline } from "../../src/router.js";
 import type { PathAnchor } from "../../src/roots.js";
 import { Runtime } from "../../src/runtime.js";

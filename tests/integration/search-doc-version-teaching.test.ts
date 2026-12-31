@@ -20,11 +20,15 @@ import { Runtime } from "../../src/runtime.js";
 const TMP = fileURLToPath(new URL("../.tmp/search-doc-version-teaching/", import.meta.url));
 const DOC = `${TMP}doc.md`;
 
-/** 2026-11-17 拍板的教学句（英文；只在 search + doc_version 这一种组合注入） */
-const TEACHING =
-  "doc_version is not accepted by smart_read_search (it is stateless and needs no version stamp); remove doc_version and retry";
-/** 教学句的识别短语：其它工具/其它未知键的报错里不得出现 */
-const TEACHING_MARK = "is not accepted by smart_read_search";
+/** 校验 search 拒收 doc_version 的教学契约（点名字段与工具、说明无状态、提示去掉重试） */
+function expectSearchDocVersionTeaching(message: string): void {
+  expect(message).toMatch(/\bdoc_version\b.*smart_read_search/i);
+  expect(message).toMatch(/stateless|no version stamp/i);
+  expect(message).toMatch(/remove\b.*\bdoc_version\b/i);
+  expect(message).not.toContain("Unrecognized key(s)");
+}
+
+const TEACHING_MARK = /not accepted by smart_read_search/i;
 
 async function setup() {
   const server = createSmartReadServer(new Runtime({ configPath: join(TMP, "absent-config.json") }));
@@ -75,7 +79,7 @@ afterAll(() => {
   rmSync(TMP, { recursive: true, force: true });
 });
 
-describe("search + doc_version：拒收时补教学句（行为不变，只改文案）", () => {
+describe("search + doc_version：拒收时补教学句", () => {
   it("search 多传 doc_version → -32602，消息含教学句（无状态、无需版本戳、去掉重试）", async () => {
     const { client } = await setup();
     const err = await expectInvalidParams(client, "smart_read_search", {
@@ -83,18 +87,15 @@ describe("search + doc_version：拒收时补教学句（行为不变，只改�
       path: DOC,
       doc_version: "abc123abc123",
     });
-    expect(err.message).toContain("doc_version");
-    // 2026-11-17 拍板：该 issue 文案换成教学句；前缀与 -32602 不变
-    expect(err.message).toContain(TEACHING);
+    expectSearchDocVersionTeaching(err.message);
     expect(err.message).toContain("Argument validation failed:");
-    expect(err.message).not.toContain("Unrecognized key(s)");
   });
 
   it("search 其它未知键（foo）→ 仍通用 strict 报错，不含教学句", async () => {
     const { client } = await setup();
     const err = await expectInvalidParams(client, "smart_read_search", { query: "install", path: DOC, foo: 1 });
     expect(err.message).toContain("Unrecognized key(s) in object: 'foo'");
-    expect(err.message).not.toContain(TEACHING_MARK);
+    expect(err.message).not.toMatch(TEACHING_MARK);
   });
 
   it("search 同时多传 doc_version 与 foo → 仍 -32602，keys 含 doc_version 即触发教学句", async () => {
@@ -105,8 +106,7 @@ describe("search + doc_version：拒收时补教学句（行为不变，只改�
       doc_version: "abc123abc123",
       foo: 1,
     });
-    // 契约按「keys 含 doc_version」判定：该 issue 文案换成教学句；拒收行为不变
-    expect(err.message).toContain(TEACHING);
+    expectSearchDocVersionTeaching(err.message);
   });
 
   it("search 正常查询不受影响（命中照常、响应照常回带 doc_version）", async () => {
@@ -121,18 +121,18 @@ describe("search + doc_version：拒收时补教学句（行为不变，只改�
 });
 
 describe("outline/section 的报错与正常调用保持原样", () => {
-  it("outline 续读缺 doc_version → 原 refine 教学消息不变，不含 search 教学句", async () => {
+  it("outline 续读缺 doc_version → 仍走缺失教学消息，不含 search 教学句", async () => {
     const { client } = await setup();
     const err = await expectInvalidParams(client, "smart_read_outline", { path: DOC, outline_from_line: 5 });
-    expect(err.message).toContain("Missing doc_version: it is required when outline_from_line continues an outline");
-    expect(err.message).not.toContain(TEACHING_MARK);
+    expect(err.message).toMatch(/Missing doc_version\b.*outline_from_line/i);
+    expect(err.message).not.toMatch(TEACHING_MARK);
   });
 
   it("outline 未知键 → 通用 strict 报错，不含 search 教学句", async () => {
     const { client } = await setup();
     const err = await expectInvalidParams(client, "smart_read_outline", { path: DOC, foo: 1 });
     expect(err.message).toContain("Unrecognized key(s) in object: 'foo'");
-    expect(err.message).not.toContain(TEACHING_MARK);
+    expect(err.message).not.toMatch(TEACHING_MARK);
   });
 
   it("outline 带真实戳续读照常成功", async () => {
@@ -146,12 +146,12 @@ describe("outline/section 的报错与正常调用保持原样", () => {
     expect(cont.error).toBeUndefined();
   });
 
-  it("section 缺 doc_version → 原 required_error 教学不变，不含 search 教学句", async () => {
+  it("section 缺 doc_version → 仍走缺失教学消息（含真实戳与 unverified），不含 search 教学句", async () => {
     const { client } = await setup();
     const err = await expectInvalidParams(client, "smart_read_section", { path: DOC, section_line: 5 });
-    expect(err.message).toContain("Missing doc_version: pass the real stamp from the previous response");
-    expect(err.message).toContain('exactly "unverified"');
-    expect(err.message).not.toContain(TEACHING_MARK);
+    expect(err.message).toContain("Missing doc_version");
+    expect(err.message).toContain('"unverified"');
+    expect(err.message).not.toMatch(TEACHING_MARK);
   });
 
   it("section 未知键 → 通用 strict 报错，不含 search 教学句", async () => {

@@ -1,15 +1,13 @@
 /**
  * 大纲呈现与翻页：先折叠后截窗。
- * 管线为两段：`render(评分, 标题树) → 呈现序列` → `paginate(序列, 双闸, 起始行)`。
+ * 管线为两段：`render(标题树, 规模) → 呈现序列` → `paginate(序列, 双闸, 起始行)`。
  * 呈现序列为文档序前序遍历的扁平条目列表，层级由 `level` 显式表达，使各翻页窗口拼接即完整呈现序列。
  * 对外载体为 Markdown 目录行（`outlineLine`）；截窗按字节与物理行数双闸先到先停，
  * 游标 `outline_from_line` 为 1-based 源文件行号。折叠只改默认呈现、不移除访问路径。
  */
 import { CONFIG } from "../config.js";
 import { truncateHeading, truncMark } from "../util/text/truncateHeading.js";
-import type { IndexedNode, OutlineEntry, Presentation, RenderedOutline, StructureScore } from "../types.js";
-
-export type { OutlineEntry, RenderedOutline } from "../types.js";
+import type { IndexedNode, OutlineEntry, Presentation, RenderedOutline } from "../types.js";
 
 /** 本窗交付内容 */
 export interface OutlineWindow {
@@ -101,7 +99,7 @@ function toEntry(node: IndexedNode, tags: readonly string[]): OutlineEntry {
  * 折叠线：目录条目数超过阈值时先给浅层骨架；降级段落组不折叠。
  * @returns 保留层数（嵌套深度，根为 1）；null = 不折叠
  */
-function foldLine(_score: StructureScore | undefined, totalEntries: number, degraded: boolean): number | null {
+function foldLine(totalEntries: number, degraded: boolean): number | null {
   if (degraded) return null; // 降级模式本就是平铺段落组，折无可折
   const huge = totalEntries > CONFIG.outlineSkeletonEntryThreshold;
   return huge ? CONFIG.outlineFoldKeepLevels : null;
@@ -145,14 +143,13 @@ function flatten(roots: IndexedNode[], keepLevels: number | null, tags: Readonly
  */
 export function renderOutline(
   roots: IndexedNode[],
-  score: StructureScore | undefined,
   totalBytes: number,
   present: { degraded: boolean; firstLineInToc: boolean; firstLineChars: number },
   tagsBySection?: ReadonlyMap<string, string[]>,
 ): RenderedOutline {
   const { degraded, firstLineInToc: firstLineOn, firstLineChars } = present;
   const totalEntries = countNodes(roots);
-  const keepLevels = foldLine(score, totalEntries, degraded);
+  const keepLevels = foldLine(totalEntries, degraded);
   const full = flatten(roots, keepLevels, tagsBySection ?? new Map());
   const folded = keepLevels !== null && full.length < totalEntries;
   // compact 档由满配导航成本触发（仅当首行开关开启时可达），避免降档后成本变低自我豁免

@@ -11,8 +11,6 @@ import { sliceLines } from "../util/text/sliceLines.js";
 import type { ParseResult, HeadingDraft } from "./structureParser.js";
 import type { StructureScore } from "../types.js";
 
-export type { StructureScore };
-
 /** 归一化线性映射端点（字节口径） */
 const HEADING_DENSITY_CAP = 7.4; // ≥7.4 标题/2KB 视为满分
 const PARAGRAPH_IDEAL_BYTES = 430; // ≤ 此值段落长度分量满分

@@ -9,7 +9,7 @@
  *   反斜杠原形不得裸印。
  */
 import { expect } from "vitest";
-import { displayPath } from "../../src/envelope.js";
+import { displayPath } from "../../src/util/path/displayPath.js";
 
 export const forwardSlash = (p: string): string => p.replace(/\\/g, "/");
 
