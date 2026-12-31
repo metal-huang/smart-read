@@ -118,6 +118,35 @@ describe("ParseCache：字节预算闸（与 TTL 并用）", () => {
     expect(cache.weightBytes).toBe(0);
     expect(cache.snapshot().evictions).toBe(2);
   });
+
+  it("同 key 覆写 put 不重复累计 weightBytes，且能正确增减字节账", () => {
+    const cache = new ParseCache();
+    cache.put("k1", fakeParsed("/1.md", 1, 2000), 100);
+    expect(cache.weightBytes).toBe(2000);
+    cache.put("k1", fakeParsed("/1.md", 1, 3500), 200);
+    expect(cache.size).toBe(1);
+    expect(cache.weightBytes).toBe(3500);
+    expect(cache.snapshot().evictions).toBe(0);
+    cache.put("k1", fakeParsed("/1.md", 1, 500), 300);
+    expect(cache.size).toBe(1);
+    expect(cache.weightBytes).toBe(500);
+  });
+
+  it("同 key 覆写 put 将条目刷新到 LRU 队尾（超预算时先淘汰更久未访问的条目）", () => {
+    const cache = new ParseCache();
+    const chunk = Math.floor(CONFIG.parseCacheByteBudget * 0.4);
+    cache.put("k1", fakeParsed("/1.md", 1, chunk), 100);
+    cache.put("k2", fakeParsed("/2.md", 1, chunk), 200);
+    // 覆写 k1 应将其刷新到队尾，此时 k2 成为最久未访问条目
+    cache.put("k1", fakeParsed("/1.md", 1, chunk), 300);
+    expect(cache.weightBytes).toBe(chunk * 2);
+    // 再放入 k3 触发超预算淘汰：应淘汰 k2 而保留 k1 与 k3
+    cache.put("k3", fakeParsed("/3.md", 1, chunk), 400);
+    expect(cache.get("k2", 400)).toBeUndefined();
+    expect(cache.get("k1", 400)).toBeDefined();
+    expect(cache.get("k3", 400)).toBeDefined();
+    expect(cache.weightBytes).toBe(chunk * 2);
+  });
 });
 
 describe("ParseCache：版本更替与记账", () => {

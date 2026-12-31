@@ -9,9 +9,10 @@ import { statSync } from "node:fs";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { CONFIG } from "../../src/config.js";
 import type { RequestMetric } from "../../src/metrics.js";
 import { Runtime } from "../../src/runtime.js";
 import { createSmartReadServer } from "../../src/server.js";
@@ -20,19 +21,26 @@ import { outlineEntries } from "../../tools/csv.js";
 
 const TMP = fileURLToPath(new URL("../.tmp/payload-bytes/", import.meta.url));
 const DOC = join(TMP, "doc.md");
+const DIR_MD = join(TMP, "dir.md");
+const PREAMBLE_DOC = join(TMP, "preamble.md");
 const BODY = ["# 标题甲", "", "甲节正文。中文 UTF-8 不是一字一字节。", "", "## 子节乙", "", "子节正文。", ""].join(
   "\n",
 );
+const gates = CONFIG as unknown as { outlineWindowMaxBytes: number };
+const ORIGINAL_WINDOW_MAX_BYTES = gates.outlineWindowMaxBytes;
 
 interface OutlinePayload {
   file_meta: { path: string; size_bytes: number };
   structure: { outline: string; presentation: { encoding: string } };
 }
 interface SectionPayload {
+  content: string;
   content_bytes: number;
   direct_bytes: number;
   subtree_bytes: number;
   remaining_bytes: number;
+  truncated: boolean;
+  next_content_offset: number | null;
   children: Array<{ size_bytes: number; title: string }>;
 }
 
@@ -67,6 +75,15 @@ beforeAll(() => {
   rmSync(TMP, { recursive: true, force: true });
   mkdirSync(TMP, { recursive: true });
   writeFileSync(DOC, BODY, "utf8");
+  mkdirSync(DIR_MD, { recursive: true });
+  const preambleParagraphs = Array.from(
+    { length: 40 },
+    (_, i) => `前言段落 ${i}：` + `\\"转义字符与中文内容\\"${"文".repeat(120)}`,
+  );
+  writeFileSync(PREAMBLE_DOC, [...preambleParagraphs, "", "# 正文首节", "", "正文内容。"].join("\n\n"), "utf8");
+});
+afterEach(() => {
+  gates.outlineWindowMaxBytes = ORIGINAL_WINDOW_MAX_BYTES;
 });
 afterAll(() => rmSync(TMP, { recursive: true, force: true }));
 
@@ -149,5 +166,60 @@ describe("响应信封顶层 payload_bytes", () => {
     expect(searchRows[0].response_bytes).toBe((search as Envelope & { payload_bytes: number }).payload_bytes);
     expect(searchRows[0].size_bytes).toBe(statSync(widePath).size);
     expect(searchRows[0].response_bytes).not.toBe(searchRows[0].size_bytes);
+  });
+});
+
+describe("非普通文件拦截与文头直读整响应字节闸", () => {
+  it("以 .md 结尾的目录在 readFile 之前被拒绝为非普通文件", async () => {
+    const client = await setup();
+    const res = await call(client, "smart_read_outline", { path: DIR_MD });
+    expect(res.error).toContain("not a regular file");
+    expect(res.error).not.toContain("Retry unchanged later");
+    expect(res.structure_level).toBe("none");
+    expect(res.payload).toBeNull();
+    assertPayloadBytes(res);
+  });
+
+  it("文头零散行直读遵守整响应字节闸：超限时回校截断且只记一次遥测，固定开销耗尽时回业务失败", async () => {
+    const records: RequestMetric[] = [];
+    const client = await setup(records);
+    const outline = await call(client, "smart_read_outline", { path: PREAMBLE_DOC });
+    expect(outline.error).toBeUndefined();
+
+    // 默认 40 KB 闸下长文头直读受整响应字节上限约束且可续读
+    const normal = await call(client, "smart_read_section", {
+      path: PREAMBLE_DOC,
+      section_line: 1,
+      doc_version: outline.doc_version,
+    });
+    expect(normal.error).toBeUndefined();
+    expect(Buffer.byteLength(JSON.stringify(normal), "utf8")).toBeLessThanOrEqual(CONFIG.outlineWindowMaxBytes);
+    assertPayloadBytes(normal);
+
+    // 收紧整响应上限触发回校循环：返回截断文头，整响应不越闸，且候选回校只记一次遥测
+    gates.outlineWindowMaxBytes = 4_096;
+    const before = records.length;
+    const tight = await call(client, "smart_read_section", {
+      path: PREAMBLE_DOC,
+      section_line: 1,
+      doc_version: outline.doc_version,
+    });
+    expect(tight.error).toBeUndefined();
+    expect(Buffer.byteLength(JSON.stringify(tight), "utf8")).toBeLessThanOrEqual(4_096);
+    const tightPayload = tight.payload as SectionPayload;
+    expect(tightPayload.truncated).toBe(true);
+    expect(tightPayload.next_content_offset).toBeGreaterThan(0);
+    expect(records.slice(before).filter((row) => row.tool === "smart_read_section")).toHaveLength(1);
+
+    // 固定开销已超整响应上限时回业务失败，不交付部分正文
+    gates.outlineWindowMaxBytes = 600;
+    const exhausted = await call(client, "smart_read_section", {
+      path: PREAMBLE_DOC,
+      section_line: 1,
+      doc_version: outline.doc_version,
+    });
+    expect(exhausted.error).toContain("Fixed response overhead exhausted");
+    expect(exhausted.payload).toBeNull();
+    assertPayloadBytes(exhausted);
   });
 });

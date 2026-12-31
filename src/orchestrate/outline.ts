@@ -1,4 +1,4 @@
-/** smart_read_outline 编排与响应组装；从 router.ts 机械抽取（src 分层批 5c）。 */
+/** smart_read_outline 编排与响应组装。 */
 
 import { CONFIG } from "../config.js";
 import {
@@ -27,26 +27,22 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
   return withLoadedDoc({ args, rt, anchor, tool: "smart_read_outline" }, (ctx) => {
     const { docVersion, parsed: p, cacheHit, parseMs } = ctx;
 
-    // 裁定 30 目录分页带戳：带 outline_from_line 续读时 doc_version 必填（zod 层已挡缺失），
-    // 戳不符 ⇒ 跨页游标建立在旧版本上（目录跨页撕裂与正文同族）⇒ in-band 响应包装让它从第一页重取
+    // 带 outline_from_line 续读时校验 doc_version：戳不符时拒绝跨版本拼页，提示从首窗重取
     if (args.outline_from_line !== undefined && args.doc_version !== docVersion) {
       return businessFailure(
         "smart_read_outline",
         `The outline continuation cursor is invalid because doc_version does not match the current version (the file may have changed after you obtained the stamp, or the stamp may belong to another document). Combining windows from different versions would tear the outline. This window was rejected — restart from the first window without outline_from_line`,
         [outlineHint(p.absPath)],
         rt.metricsSink,
-        // 裁定 32 §3.1 第 3 项：文档已解析在手，档位是已知事实，照实填
         { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
       );
     }
 
-    // 管线顺序钉死：先按评分折叠出呈现序列（已随文档缓存），再在序列上截窗（裁定 11）
+    // 管线顺序：先按已缓存的折叠呈现序列截窗，再按整次响应字节上限回校
     const limits: OutlineLimits = { maxBytes: CONFIG.outlineWindowMaxBytes, maxLines: CONFIG.outlineWindowMaxLines };
     const firstLineChars = rt.policy.convenience.outlineFirstLineChars;
     const isFirstWindow = args.outline_from_line === undefined;
-    // DESIGN 20261116：frontmatter 原文按需返回，参数缺省 false（省下每次 outline 的固定成本）
     const includeFrontmatterRaw = args.frontmatter_raw === true;
-    // DESIGN 20261117：教学样例按需开关，参数缺省 false（默认不附，省固定教学成本）
     const includeHints = args.include_hints === true;
     const build = (window: OutlineWindow, fromLine: number | undefined, envelopeOnly = false) =>
       outlineEnvelope({
@@ -62,7 +58,7 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
         frontmatterRaw: includeFrontmatterRaw,
         includeHints,
       });
-    // 主闸量的是**整次响应**的字节（裁定 22），撞闸时迭代回校实算 reserve；遥测只记最终交付响应。
+    // 主闸量的是整次响应的 JSON UTF-8 字节，撞闸时迭代回校实算 reserve；遥测只记最终交付响应
     let window = paginateOutline(p.outline.entries, args.outline_from_line, limits, firstLineChars);
     let built = build(window, args.outline_from_line);
     for (let round = 0; round < 2; round++) {
@@ -92,8 +88,7 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
 /** 盈亏节数：读 k 节走本服务更省，超过就整读更省。空文档/无节文档钳到 1 */
 function breakEvenSections(p: ParsedDoc): number {
   const totalSections = p.outline.totalEntries;
-  // D 取 sizeBytes（stat 的真实文件字节），与同一响应里 file_meta.size_bytes 同源——模型拿这个数做比较，
-  // 判据也必须用同一个分母。不用 totalBytes：那是剥 BOM、UTF-8 解码后的字节，BOM 与非 UTF-8 文件上会分叉。
+  // D 取磁盘原始字节 sizeBytes（与 file_meta.size_bytes 同源），与调用方看到的文件体积一致
   const docBytes = p.sizeBytes;
   if (docBytes <= 0 || totalSections <= 0) return 1;
   const envelope = CONFIG.sectionEnvelopeBytes;
@@ -107,27 +102,20 @@ function costSentence(k: number, unit: string): string {
 }
 
 /**
- * 阅读成本判据（裁定 34）：把盈亏节数算成模型能直接比较的一个数，不让模型套公式。
- * k* = N×D / (D + N×E)。走本服务读 k 节的成本是 k×(D/N) + k×E，整读是 D，两者相等时解出 k*。
- * k* 越小，这份文档越不适合渐进式读取；模型只需数它打算读几节，与印出的数字比一次。
- * 成本判据是一次性决策辅助，续读窗重复发只是每窗多付 270~370B，故只在首窗发。
- * envelopeOnly 供 40KB 兜底分支使用：那次响应连目录文本都装不下，判据同样省掉。
+ * 阅读成本判据：k* = N×D / (D + N×E)（按节读与整读的盈亏平衡点）。
+ * 仅在首窗且非 40KB 兜底分支输出，避免续读窗重复付固定字节成本。
  */
 function readingGuide(p: ParsedDoc, isFirstWindow: boolean, pagingNote: string, envelopeOnly: boolean): string {
   if (!isFirstWindow || envelopeOnly) return pagingNote.trimStart();
   if (p.structureLevel === "none")
     return `No sections were extracted from this file; reading it directly is the only option.${pagingNote}`;
   const k = breakEvenSections(p);
-  // 无标题档（2026-11-14 并入 k* 分档，DESIGN 20261114_无标题文档引导并入k分档）：与有大纲文档同一套
-  // 判断，只是单位换成 chunk。两档都必须先说清「目录条目是段落组、不是章节」——调用方靠这句才知道
-  // 目录里那些 `(Paragraph group n)` 行没有章节语义。
+  // 无标题档沿用同一套 k* 分档（单位换成 chunk），先说明目录条目是段落组而非章节
   if (p.structureLevel === "paragraphs") {
     const fact = "No heading structure; content is grouped into paragraph chunks.";
     if (k >= CONFIG.outlineSmallDocThreshold) {
       return `${fact} Locate with smart_read_search, then read the matching chunk with smart_read_section. ${costSentence(k, "chunk")}${pagingNote}`;
     }
-    // 与有大纲的小文档档同源：整读优先，section 退成「只读你已经知道的那一块」。目录已分页时同样不能说
-    // 「别翻页」——那与紧接着的续读游标自相矛盾（该组合在默认 2MB 上限下不可达，保留为对称分支）
     const lead = pagingNote
       ? "Chunks here are individually small. For bulk reading use the built-in file reader; use smart_read_section only for a specific chunk you already know by line."
       : "Too small to page through: prefer the built-in file reader; use smart_read_section only for a specific chunk you already know by line.";
@@ -136,14 +124,14 @@ function readingGuide(p: ParsedDoc, isFirstWindow: boolean, pagingNote: string, 
   if (k >= CONFIG.outlineSmallDocThreshold) {
     return `Targeted reading only. To locate content, call smart_read_search first, then copy a chosen outline row (heading or start line) into smart_read_section. For a full read or a general gist, use the built-in file reader instead. ${costSentence(k, "section")}${pagingNote}`;
   }
-  // 目录已分页时不能说「别翻页」——那与紧接着的续读游标自相矛盾，只保留「正文小、整读更省」
+  // 目录已分页时不建议“别翻页”，避免与紧随其后的续读游标矛盾
   const lead = pagingNote
     ? "Sections here are individually small. For bulk reading use the built-in file reader; use this tool only for a specific section you already know by name."
     : "Too small to page through: prefer the built-in file reader, and use this tool only for a specific section you already know by name.";
   return `${lead} ${costSentence(k, "section")}${pagingNote}`;
 }
 
-/** 大纲响应的组装。撞过字节闸的响应会走多轮（handleOutline 的迭代回校），所以它必须是无副作用的纯构造 */
+/** 大纲响应的无副作用纯构造入参（撞闸回校时会多次调用） */
 interface OutlineResponseInput {
   docVersion: string;
   p: ParsedDoc;
@@ -155,9 +143,9 @@ interface OutlineResponseInput {
   parseMs?: number;
   /** 40KB 兜底分支：连目录都装不下时，成本判据同样省掉 */
   envelopeOnly?: boolean;
-  /** DESIGN 20261116：true 时交付 frontmatter 原文（受 4000 字符上限截断），false 只给 fields */
+  /** true 时交付 frontmatter 原文（受 4000 字符上限截断），false 只给 fields */
   frontmatterRaw?: boolean;
-  /** DESIGN 20261117：true 时附两条固定教学样例（section + search）；false（默认）不附 */
+  /** true 时附两条固定教学样例（section + search）；false（默认）不附 */
   includeHints?: boolean;
 }
 
@@ -178,44 +166,37 @@ function outlineEnvelope({
   const degraded = p.structureLevel === "paragraphs";
   const totalSections = rendered.totalEntries;
   const pagingNote = window.truncated
-    ? // truncated ⇒ next_outline_from_line 必非 null（paginateOutline 的不变量），原 `?? 1` 是死分支
+    ? // truncated ⇒ next_outline_from_line 必非 null（paginateOutline 的不变量）
       ` ${window.remaining_entries} outline entries remain after this window (${rendered.entries.length} in the presentation sequence; ${totalSections} sections in the document). Continue with ${outlineFromLineHint(
         p.absPath,
         window.next_outline_from_line!,
         docVersion,
       )}.`
     : "";
+  const fm = frontmatterField(p, frontmatterRaw);
 
   const payload = {
     file_meta: {
       path: p.absPath,
       format: "markdown",
-      // DESIGN 20261118：解码实际采用的编码，小写规范化，恒定出现（UTF-8 也为 "utf-8"）。只作用于 outline
       encoding: p.encoding,
-      // E1 2026-10-08：原 total_tokens_estimate 删除——字节口径下它就是 size_bytes（同一把尺），
-      // 保留即重复字段。全文规模看 size_bytes（stat 的真实字节数）。
-      // DESIGN 20261121 语义澄清：size_bytes 是**磁盘原始字节（I/O 参考）**——随源文件编码变、衡量读盘成本；
-      // 内容量看 char_count（Unicode 码点数，不随编码变）。两者分工：一个衡 I/O、一个衡内容量。
+      // size_bytes 为磁盘原始字节（I/O 参考）；char_count 为编码无关的 Unicode 码点数；line_count 为总行数
       size_bytes: p.sizeBytes,
-      // DESIGN 20261121：编码无关的内容量（Unicode 码点数：同一内容 UTF-8/GBK/UTF-16 恒定）
       char_count: p.charCount,
-      // DESIGN 20261121：全文总行数，与行号坐标一致（最大合法行号 = line_count）
       line_count: p.lineCount,
     },
-    // 裁定 19：frontmatter 信息区与文件物理事实分家——它不是"文件的属性"，是"文档在讲什么"的免费线索
-    frontmatter: frontmatterField(p, frontmatterRaw),
+    frontmatter: fm,
     structure: {
       total_sections: totalSections,
       max_depth: maxTreeDepth(p.roots),
       truncated: window.truncated,
-      // 裁定 22⑤：游标与下钻入口同一个坐标系——都是源文件行号，从 1 数
+      // 游标与下钻入口共用 1-based 源文件行号坐标系
       next_outline_from_line: window.next_outline_from_line,
       remaining_entries: window.remaining_entries,
       presentation: rendered.presentation,
-      // 裁定 20：大纲的对外载体是 Markdown 目录行（一行一条，井号来自原文，尾注 {起-止 子节数 规模}）
       outline: renderOutlineLines(window.entries, firstLineChars),
     },
-    // 降级模式必带：伪目录不能把"这是在讲什么"弄丢（裁定 4）
+    // 降级或无结构模式保留文档标题线索
     doc_meta: degraded || p.structureLevel === "none" ? { title: p.title } : undefined,
     structure_quality: p.score
       ? { score: p.score.score, strategy_hint: p.score.strategy_hint, metrics: p.score.metrics }
@@ -227,13 +208,10 @@ function outlineEnvelope({
   if (window.truncated && window.next_outline_from_line !== null) {
     hints.push(outlineFromLineHint(p.absPath, window.next_outline_from_line, docVersion));
   }
-  // DESIGN 20261116 §三-3：原文有未交付部分（默认没给，或给了但超 4000 上限被切）时，给一条可照抄的补取调用
-  pushFrontmatterHint(hints, p.absPath, frontmatterField(p, frontmatterRaw), docVersion);
-  // 折叠场景下展开提示排最前（2026-10-09 盲测：排在后面时 Agent 无感，把它当"自己知道的套路"）——
-  // 这是该场景里最反直觉、最需要心理占有率的一条
+  pushFrontmatterHint(hints, p.absPath, fm, docVersion);
+  // 折叠场景下展开提示优先排列，确保调用方一眼看到展开路径
   if (rendered.presentation.folded_below_level !== null) hints.push(unfoldHint(p.absPath, docVersion));
-  // DESIGN 20261117：教学样例按需开关。功能型 hint（续读游标、frontmatter 补取、折叠展开）无条件保留；
-  // 只有 include_hints=true 才附两条固定教学样例（section + search）。entries 为空时的 searchHint 同属教学样例。
+  // 仅当 include_hints=true 时附教学样例，功能型 hint（续读、frontmatter 补取、折叠展开）无条件保留
   if (includeHints) {
     hints.push(
       ...(window.entries.length > 0
@@ -243,7 +221,6 @@ function outlineEnvelope({
   }
 
   const notices: string[] = [];
-  // 非 UTF-8 解码公告（DESIGN 20261116 §七）：同一文档所有窗口一致，随文档缓存；UTF-8 无此条
   if (p.encodingNotice) notices.push(p.encodingNotice);
   if (isFirstWindow) {
     notices.push(
@@ -274,7 +251,7 @@ function outlineEnvelope({
     structureLevel: p.structureLevel,
     structureLevelReason: p.structureLevelReason,
     payload,
-    // DESIGN 20261117：关了教学样例且无功能 hint 时，next_actions_hint 整体省略（省到底），不回流空数组
+    // 无功能 hint 且关闭教学样例时省略 next_actions_hint，不返回空数组
     nextActionsHint: hints.length > 0 ? hints : undefined,
     notices: notices.length > 0 ? notices : undefined,
     truncated: window.truncated,

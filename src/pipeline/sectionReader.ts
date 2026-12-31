@@ -1,5 +1,5 @@
 /**
- * SectionReader（设计 §5.2 / PRD §3.4）：depth 组装、预算截断、content_offset 续读。
+ * SectionReader：depth 组装、预算截断、content_offset 续读。
  * content_offset = 节完整原文 content 字符串上的 UTF-16 code unit 偏移（String.slice 语义）。
  */
 import { CONFIG } from "../config.js";
@@ -12,12 +12,7 @@ import type { IndexedNode, ParagraphMap, SectionHandle } from "../types.js";
 
 /**
  * section 响应 payload 的出网形态。
- *
- * 2026-11-27（DESIGN 去掉wire上的section_id）：内容寻址的 `section_id` 已从 wire 移除——顶层与
- * `children[]` 都不再回带。内部索引仍按它键控（`ParsedDoc.index`、tags 键、`paragraphMapCache`、
- * `SearchSectionDoc.id`），但**它从来不是入参**（入口只有 `heading` / `section_line`），回带它只增体积；
- * 且它内嵌同名去重后缀与截断规则，调用方自行拼反而拼不出同样的串，是个误导源。故不新增替代字段——
- * 真要一个标识，拿目录里的标题链自拼即可。
+ * 内容寻址的 `section_id` 仅用于内部索引，不在 wire 回带（入口只有 `heading` / `section_line`）。
  */
 export interface ReadSectionPayload {
   /** 该节的行号范围（1-based inclusive），与大纲行的尾注同源 */
@@ -26,44 +21,39 @@ export interface ReadSectionPayload {
   section_path: string | null;
   depth_applied: number;
   content: string;
-  /** 交付内容的 UTF-8 字节数（E1：原 content_tokens 折算退役） */
+  /** 交付内容的 UTF-8 字节数 */
   content_bytes: number;
   /**
-   * 双重量（2026-10-06 台账 P1-1，产品主人拍板）：让调用方看清本节的大小分布——
-   * `direct_bytes` = 本节自身直接内容（标题行至 directEndLine，depth=0 一跳的交付对象）的 UTF-8 字节数；
-   * `subtree_bytes` = 整棵子树（含全部后代）的字节数。纯容器章节：direct≈标题行、subtree 巨大。
-   * 两值都是解析期的全量计量（与截断无关），与 children[].size_bytes 同尺同源。
+   * 本节自身直接内容（标题行至 directEndLine，depth=0 一跳的交付对象）的 UTF-8 字节数；
+   * 与 `subtree_bytes`（含全部后代的整棵子树字节数）同为解析期全量计量，与截断无关，与 children[].size_bytes 同尺同源。
    */
   direct_bytes: number;
   subtree_bytes: number;
   truncated: boolean;
-  /** 截断后剩余内容的字节数 = 整窗 − 交付（E1：原 remaining_tokens） */
+  /** 截断后剩余内容的字节数 = 整窗 − 交付 */
   remaining_bytes: number;
   next_content_offset: number | null;
   children: SectionChildWire[];
   /** 直接子节总数与本次清单窗口；文头零散行恒为零值 */
   children_total: number;
   children_truncated: boolean;
-  /** 清单截短时 = 目标节起始行，供现有 outline 恢复；否则 null */
+  /** 清单截短时 = 目标节起始行，供 outline 恢复；否则 null */
   children_outline_from_line: number | null;
   /**
-   * 平铺超长节段落线索菜单（2026-11-18 DESIGN 方案乙）：仅当本节响应 truncated=true 且无真子节时出现，
-   * 由 orchestrate/section.ts 在读后按需重解析本节直接内容区间构造后挂上；有子节的节与文头零散行不带此字段。
+   * 平铺超长节段落线索菜单：仅当本节响应 truncated=true 且无真子节时出现，
+   * 由 orchestrate/section.ts 按需构造后挂上；有子节的节与文头零散行不带此字段。
    */
   paragraph_map?: ParagraphMap;
   /**
-   * 同级只给邻位与总数（设计 §7.1 E 裁定）：字段数恒定，不随兄弟节数增长。
-   * 裁定 25（2026-09-27）：parent/prev/next 从 section_id 换成可抄定位凭据——拿着 id 调不了 section，
-   * "还能去哪"必须连"怎么去"一起给。无此方向时键缺席（不给 null）。
+   * 同级只给邻位可抄定位凭据与总数：字段数恒定，不随兄弟节数增长。
+   * 无对应方向时键缺席（不给 null）。
    */
   breadcrumb: { parent?: SectionHandle; prev?: SectionHandle; next?: SectionHandle; siblings_total: number };
 }
 
 /**
- * 标题类元数据的出网形态（2026-10-09 台账 P1-11）：截到 sectionMetaTitleChars 码位并带同族可见标记。
- * 根因是 node.title = 标题行原文、长度只受文件上限约束——6000 码位标题的 children/breadcrumb/section_path
- * 曾把 section 响应撑到 40 KB 闸的 9 倍。截断后回传定位不破：抄回 heading 时入口先剥同族标记
- * （stripTruncMark）、再走既有的前缀匹配一级；同前缀撞名由同响应里的 line 消歧。
+ * 标题类元数据的出网形态：截到 sectionMetaTitleChars 码位并带可见标记，防止超长标题撑破响应预算。
+ * 截断后回传定位不破：抄回 heading 时入口先剥截断标记、再走前缀匹配；同前缀撞名由同响应里的 line 消歧。
  */
 function metaTitle(text: string): string {
   return truncateHeading(text, CONFIG.sectionMetaTitleChars);
@@ -75,9 +65,8 @@ function plainTitle(node: IndexedNode): string {
 }
 
 /**
- * 一节的可抄定位凭据（裁定 25）：breadcrumb 三向共用这一份——行号区间与目录尾注同源。
- * 2026-10-06 裁定 32 §6.2：`upto` **不再是入参**（照抄进 section 会吃 zod strict -32602），
- * 印刷面保留纯为导航——「这节到哪行结束」是有用信息。`line` 侧对应入参名是 `section_line`。
+ * 一节的可抄定位凭据：breadcrumb 三向共用，行号区间与目录尾注同源。
+ * `line` 对应 section 入参 `section_line`；`upto` 仅供导航展示，不是入参。
  */
 function sectionHandle(node: IndexedNode): SectionHandle {
   return { line: node.lineRange[0], upto: node.lineRange[1], title: metaTitle(plainTitle(node)) };
@@ -95,7 +84,7 @@ function sectionChain(node: IndexedNode, index: Map<string, IndexedNode>): Index
   return chain;
 }
 
-/** section_path：祖先标题链 "A > B > C"（经 parentId 上溯，与 id 同源稳定）。组件与整链双闸（台账 P1-11） */
+/** section_path：祖先标题链 "A > B > C"（经 parentId 上溯，与 id 同源稳定），组件与整链双闸截断 */
 function sectionPath(node: IndexedNode, index: Map<string, IndexedNode>): string {
   const chain = sectionChain(node, index).map((n) => metaTitle(plainTitle(n)));
   return truncateHeading(chain.join(" > "), CONFIG.sectionPathMaxChars);
@@ -146,8 +135,8 @@ function assemblePieces(
 }
 
 /**
- * 内容预算双闸（2026-11-17）：字节 + 码元。装得下 = 字节 ≤ maxBytes 且 码元 ≤ maxCodepoints，任一超即超预算。
- * 字节与码元是两把独立的尺：中文 3 字节/码元、西文 1 字节/码元，单字节闸会让中文可读量只有西文三分之一。
+ * 内容预算双闸：字节 + 码元。装得下 = 字节 ≤ maxBytes 且 码元 ≤ maxCodepoints，任一超即超预算。
+ * 中文 3 字节/码元、西文 1 字节/码元，单字节闸会让中文可读量只有西文三分之一。
  */
 export interface ContentBudget {
   maxBytes: number;
@@ -173,9 +162,8 @@ interface WindowFit {
 }
 
 /**
- * 预算 → 切点（2026-11-17 双闸）：从头按 Unicode 码点正向累加，字节或码元任一将越上限即停，
- * 返回码点对齐的 code unit 切点。正向累加的迭代次数受"预算量级"约束（最多约 maxCodepoints 个码点），
- * 与文档大小无关——超大 window 也只扫到触顶处即停；窗内总量一次精确算出（O(窗长)，C 层计量）。
+ * 预算 → 切点：从头按 Unicode 码点正向累加，字节或码元任一将越上限即停，返回码点对齐的 code unit 切点。
+ * 迭代次数受预算量级约束（最多约 maxCodepoints 个码点），与文档大小无关。
  */
 function fitWindow(window: string, budget: ContentBudget): WindowFit {
   const windowBytes = Buffer.byteLength(window, "utf8");
@@ -198,8 +186,7 @@ function fitWindow(window: string, budget: ContentBudget): WindowFit {
     return { cutChars, truncated: false, windowBytes, cutBytes: windowBytes };
   }
   if (cutChars === 0) {
-    // 首个码点就超任一闸：仍交付这一个完整码点。预算过冲至多 1 码点，但续读游标必须前进（否则死循环），
-    // 且切点落在码点边界、不劈开代理对（取代旧实现事后修补孤立代理项的做法）。
+    // 首个码点就超任一闸：仍交付这一个完整码点，保证续读游标前进且不劈开代理对
     const cp = window.codePointAt(0)!;
     cutChars = cp > 0xffff ? 2 : 1;
     cutBytes = utf8BytesOfCodePoint(cp);
@@ -215,12 +202,12 @@ export interface TruncationResult {
   truncated: boolean;
   deliveredEnd: number; // 窗口内实际交付的字符数
   contentBytes: number; // 交付部分的精确字节
-  remainingBytes: number; // 剩余字节 = 整窗 − 交付（设计 §3.2-5，全局字节一次算出）
+  remainingBytes: number; // 剩余字节 = 整窗 − 交付
 }
 
 /**
- * §5.2 截断流程：字节与码元双闸内向前找最近段间隔（段落边界，LF 为 "\n\n"、CRLF 为 "\r\n\r\n"）；
- * 找不到则硬切（切点已由 fitWindow 落在码点边界，回头再码点对齐一次以防段落边界落在代理对中间）。
+ * 预算截断：在字节与码元双闸内向前找最近段间隔（LF 为 "\n\n"、CRLF 为 "\r\n\r\n"）；
+ * 找不到则硬切并做代理对码点对齐。
  */
 export function truncateAtBudget(full: string, offset: number, budget: ContentBudget): TruncationResult {
   const window = full.slice(offset);
@@ -240,8 +227,7 @@ export function truncateAtBudget(full: string, offset: number, budget: ContentBu
   }
 
   let cut = fit.cutChars;
-  // 段间隔兼容 CRLF（2026-10-06 P0-3 修复，与 orchestrate/section.ts 的 paragraphStartOffset 同源同改）：
-  // CRLF 文档只找 "\n\n" 永不命中会一路退到硬切
+  // 段间隔同时兼容 LF 与 CRLF，避免 CRLF 文档一路退回硬切
   const lfBoundary = window.lastIndexOf("\n\n", cut - 1);
   const crlfBoundary = window.lastIndexOf("\r\n\r\n", cut - 1);
   if (crlfBoundary > lfBoundary) {
@@ -336,7 +322,7 @@ export function readSection(
   }
 
   // children 标注：depth 未覆盖 → omitted；被截断切掉（含部分交付）→ omitted；
-  // 头侧截断（start_from_line 中点入场，2026-10-04 P4）→ 起点在片段之后的子节同样 omitted（它的头部未交付）
+  // 头侧截断（start_from_line 中点入场）→ 起点在片段之前的子节同样 omitted（头部未交付）
   const startGlobal = contentOffset ?? 0;
   const pieceByNode = new Map(pieces.map((p) => [p.node, p]));
   const allChildrenWire = node.children.map((child) => {
@@ -348,7 +334,7 @@ export function readSection(
         ((truncated && piece.endOffset > deliveredGlobalEnd) || (!atEnd && piece.startOffset < startGlobal)));
     return {
       line: child.lineRange[0],
-      // 台账 P1-11：标题原文直出曾是响应无预算的根因之一；children[].title 带 ATX 井号（与目录行同形）
+      // children[].title 带 ATX 井号（与目录行同形），截断以防止超长标题撑破预算
       title: metaTitle(child.title),
       size_bytes: child.sizeBytes,
       omitted,
@@ -363,7 +349,7 @@ export function readSection(
     );
   }
 
-  // 裁定 25：邻位 id → 可抄定位凭据。无此方向（或索引缺失，属不可能但别炸）时键缺席，与 wire 现风格一致
+  // 邻位 id → 可抄定位凭据；无此方向时键缺席
   const handleOf = (id: string | undefined): SectionHandle | undefined => {
     const target = id === undefined ? undefined : index.get(id);
     return target === undefined ? undefined : sectionHandle(target);
@@ -417,16 +403,15 @@ export function readSection(
 }
 
 /**
- * 文头零散行读取（2026-09-27 裁定①：frontmatter 可搜的配套协议）：首标题前的行不属于任何章节，
- * 但 search 印出的行号必须是有效定位凭据——直接返回该区域原文，不冒充节（section_path
- * 为 null、无面包屑无子节），截断续读复用同一预算机制。
- * 2026-11-27：`section_id: null` 随该字段整体从 wire 移除，这里的"不是章节"语义由 section_path 为 null 承担。
+ * 文头零散行读取：首标题前的行不属于任何章节，但 search 印出的行号仍是有效定位凭据。
+ * 直接返回该区域原文（section_path 为 null、无面包屑无子节），截断续读复用同一预算机制。
  */
 export function readPreamble(
   source: string,
   lineStarts: number[],
   endLine: number,
   contentOffset: number | undefined,
+  contentBudget?: ContentBudget,
 ): { payload: ReadSectionPayload; notices: string[] } {
   const full = sliceLines(source, lineStarts, 1, endLine);
   const notices: string[] = [];
@@ -438,10 +423,7 @@ export function readPreamble(
   if (contentOffset !== undefined && contentOffset >= full.length) {
     notices.push("Already at the end; no content remains");
   } else {
-    const r = truncateAtBudget(full, contentOffset ?? 0, {
-      maxBytes: CONFIG.sectionByteBudget,
-      maxCodepoints: CONFIG.sectionByteBudgetMaxCodepoints,
-    });
+    const r = truncateAtBudget(full, contentOffset ?? 0, resolveContentBudget(0, contentBudget));
     content = r.content;
     truncated = r.truncated;
     contentBytes = r.contentBytes;
@@ -456,9 +438,7 @@ export function readPreamble(
       depth_applied: 0,
       content,
       content_bytes: contentBytes,
-      // 文头零散行无子节：双重量同值，恒等于该区域整体字节数——与截断/续读窗口无关（2026-10-07
-      // 复审 P2-1：曾取 content+remaining 的和，那是"从 offset 起剩余窗口"的值，
-      // 续读页会随窗口缩水，与字段语义"全量计量"矛盾）。文头零散行已读入内存，一次计量成本可忽略
+      // 文头零散行无子节：direct_bytes 与 subtree_bytes 同值，恒为该区域全量字节数（与截断/续读窗口无关）
       direct_bytes: fullBytes,
       subtree_bytes: fullBytes,
       truncated,
