@@ -384,84 +384,22 @@ describe("--case-sensitive 布尔开关", () => {
   });
 });
 
-/** 布尔开关 --frontmatter-raw（2026-11-16，对应 MCP 的 frontmatter_raw） */
-describe("--frontmatter-raw 布尔开关", () => {
-  it("裸 --frontmatter-raw ⇒ outline 且 frontmatterRaw=true", () => {
-    expect(ok(["a.md", "--frontmatter-raw"])).toEqual({
-      action: "outline",
-      path: "a.md",
-      frontmatterRaw: true,
-    });
+/** 已移除的空操作旗标（CLI 只印纯文本目录，不输出 JSON frontmatter/hints） */
+describe("已移除的 MCP 专属参数：--frontmatter-raw 与 --include-hints 均按未知旗标拒", () => {
+  it("--frontmatter-raw 裸形态与等号形态均按未知旗标拒绝", () => {
+    expect(rejected(["a.md", "--frontmatter-raw"])).toContain("unknown option: --frontmatter-raw");
+    expect(rejected(["a.md", "--frontmatter-raw=true"])).toContain("unknown option: --frontmatter-raw");
+    expect(rejected(["a.md", "--frontmatter-raw=false"])).toContain("unknown option: --frontmatter-raw");
+    expect(rejected(["a.md", "--line", "3", "--frontmatter-raw"])).toContain("unknown option: --frontmatter-raw");
+    expect(rejected(["a.md", "--search", "q", "--frontmatter-raw"])).toContain("unknown option: --frontmatter-raw");
   });
 
-  it("--frontmatter-raw=false 显式关闭 ⇒ frontmatterRaw=false", () => {
-    expect(ok(["a.md", "--frontmatter-raw=false"])).toMatchObject({ frontmatterRaw: false });
-  });
-
-  it("布尔开关不消费下一个 token：与 --outline-from-line/--doc-version 各自生效", () => {
-    expect(ok(["a.md", "--frontmatter-raw", "--outline-from-line", "50", "--doc-version", "abc123"])).toMatchObject({
-      outlineFromLine: 50,
-      docVersion: "abc123",
-      frontmatterRaw: true,
-    });
-  });
-
-  it("取值非 true/false ⇒ 拒绝并点名 boolean", () => {
-    expect(rejected(["a.md", "--frontmatter-raw=maybe"])).toContain("boolean flag");
-  });
-
-  it("重复旗标 ⇒ 拒绝", () => {
-    expect(rejected(["a.md", "--frontmatter-raw", "--frontmatter-raw"])).toContain(
-      "duplicate option: --frontmatter-raw",
-    );
-  });
-
-  it("不属于 section / search 动作 ⇒ 拒绝", () => {
-    expect(rejected(["a.md", "--line", "3", "--frontmatter-raw"])).toContain(
-      "--frontmatter-raw does not apply to the section action",
-    );
-    expect(rejected(["a.md", "--search", "q", "--frontmatter-raw"])).toContain(
-      "--frontmatter-raw does not apply to the search action",
-    );
-  });
-});
-
-/** 布尔开关 --include-hints（2026-11-18，对齐 MCP 的 outline include_hints） */
-describe("--include-hints 布尔开关", () => {
-  it("裸 --include-hints ⇒ outline 且 includeHints=true", () => {
-    expect(ok(["a.md", "--include-hints"])).toEqual({
-      action: "outline",
-      path: "a.md",
-      includeHints: true,
-    });
-  });
-
-  it("--include-hints=false 显式关闭 ⇒ includeHints=false", () => {
-    expect(ok(["a.md", "--include-hints=false"])).toMatchObject({ includeHints: false });
-  });
-
-  it("布尔开关不消费下一个 token：与 --frontmatter-raw 各自生效", () => {
-    expect(ok(["a.md", "--include-hints", "--frontmatter-raw"])).toMatchObject({
-      includeHints: true,
-      frontmatterRaw: true,
-    });
-  });
-
-  it("取值非 true/false ⇒ 拒绝并点名 boolean", () => {
-    expect(rejected(["a.md", "--include-hints=maybe"])).toContain("boolean flag");
-  });
-
-  it("重复旗标 ⇒ 拒绝", () => {
-    expect(rejected(["a.md", "--include-hints", "--include-hints"])).toContain("duplicate option: --include-hints");
-  });
-
-  it("不属于 section / search 动作 ⇒ 拒绝", () => {
-    expect(rejected(["a.md", "--line", "3", "--include-hints"])).toContain(
-      "--include-hints does not apply to the section action",
-    );
-    expect(rejected(["a.md", "--search", "q", "--include-hints"])).toContain(
-      "--include-hints does not apply to the search action",
-    );
+  it("--include-hints 裸形态与等号形态均按未知旗标拒绝", () => {
+    expect(rejected(["a.md", "--include-hints"])).toContain("unknown option: --include-hints");
+    expect(rejected(["a.md", "--include-hints=true"])).toContain("unknown option: --include-hints");
+    expect(rejected(["a.md", "--include-hints=false"])).toContain("unknown option: --include-hints");
+    expect(rejected(["a.md", "--line", "3", "--include-hints"])).toContain("unknown option: --include-hints");
+    expect(rejected(["a.md", "--search", "q", "--include-hints"])).toContain("unknown option: --include-hints");
   });
 });
 

@@ -1,38 +1,28 @@
 /**
- * CLI 参数解析（DESIGN 20261114_配套CLI与MCP能力对齐 §5.5：手写，不引 commander / yargs 等运行时依赖）。
+ * CLI 参数解析（手写实现，不引入外部运行时依赖）。
  *
  * 动作三选一，由参数形态决定：
  * - 无动作参数 ⇒ 文档地图（对齐 `smart_read_outline`）
  * - 位置参数标题 或 `--line` ⇒ 读该节（对齐 `smart_read_section`）
  * - `--search` ⇒ 搜索（对齐 `smart_read_search`）
  *
- * 参数名与 MCP 入参对齐：`--line` 是 `section_line` 的 CLI 形态、`--search` 是 `query` 的 CLI 形态，
+ * 参数名与 MCP 入参对齐：`--line` 对应 `section_line`，`--search` 对应 `query`，
  * `--depth` / `--content-offset` / `--start-from-line` / `--context` / `--limit` /
- * `--outline-from-line` / `--doc-version` 与入参同名同义；`--case-sensitive` 是布尔开关，
- * 对应 MCP 的 `case_sensitive`（出现即为 true，缺省 false＝原行为）。
- * `--frontmatter-raw` 同样是布尔开关，对应 MCP 的 `frontmatter_raw`（出现即 true，缺省 false＝只给 fields）。
- * `--include-hints` 是布尔开关，对应 MCP 的 `include_hints`（出现即 true，缺省 false＝不附教学样例）。
- * `--rank <bm25|structure>` 是取值旗标，对应 MCP 的 `rank`（只认枚举两值，缺省 bm25）。
+ * `--outline-from-line` / `--doc-version` 与入参同名同义；`--case-sensitive` 为布尔开关
+ * （出现即 true，缺省 false）；`--rank <bm25|structure>` 只认两枚举值（缺省 bm25）。
  *
- * 校验口径与 MCP 的 zod strict 一致（DESIGN §5.2：两边参数语义不漂移）：
- * - 未知旗标、重复旗标、不属于当前动作的旗标一律拒——静默忽略或取最后一个是最典型的手滑来源；
- * - 数值范围照 server.ts 的 zod：`depth` 0–6、`section_line`/`start_from_line`/`outline_from_line` ≥1、
+ * 校验口径与 MCP 的 zod strict 一致，确保两边参数语义不漂移：
+ * - 未知旗标、重复旗标、不属于当前动作的旗标一律拒绝，避免静默忽略掩盖误输入；
+ * - 数值范围与 server.ts 的 zod 一致：`depth` 0–6、`section_line`/`start_from_line`/`outline_from_line` ≥1、
  *   `content_offset`/`context` ≥0、`limit` ≥1；
- * - `context` 与 `limit` 的**上界不在这里判**：MCP 对它们是钳制（searchMaxContext / searchMaxHits），
- *   不是报错。在这里设上限就等于把服务端的"只能往下调"语义抄成第二份阈值。
- * - `heading` / `query` 的码位上限照 CONFIG（与 zod 同源常量），超限按用法错误拒——CLI 直接调 handler，
- *   绕过 zod，不补这一层就会让 MCP 会拒的输入在 CLI 上静默走进业务逻辑。
+ * - `context` 与 `limit` 的上界不在此处拒绝：MCP 对它们执行钳制（searchMaxContext / searchMaxHits），
+ *   而非报错，避免在此复制第二份上界阈值；
+ * - `heading` / `query` 的码位上限复用 CONFIG 同源常量，因为 CLI 直接调用 handler 绕过了 zod。
  *
- * ## 取值形态与边界（2026-11-14 审查返修）
+ * 取值形态支持 `--flag value` 与 `--flag=value`。后者是值以 `-` 开头时的逃生门
+ * （如 `--search=-foo`）；`--flag value` 形态下若下一个 token 是已知旗标则按缺值拒绝。
  *
- * 支持两种写法：`--flag value` 与 `--flag=value`。后者是**逃生门**：值本身以 `-` 开头时
- * （如 `--search=-foo`）只有它能把值和旗标区分开。`--flag value` 形态下若下一个 token
- * 是已知旗标，按"缺值"拒绝——`--search --depth 1` 否则会把字面量 `--depth` 当成查询词。
- *
- * ## 无 `-o`（2026-11-16 用户拍板）
- *
- * CLI 只往 stdout 输出，不写任何文件。要存文件由调用方的 shell 重定向完成
- * （`smart-read doc.md "Setup" > out.md`）。原 `-o` 已整体删除，现在传 `-o` 走未知旗标 ⇒ 退出 2。
+ * CLI 只读，只往 stdout 输出，不写任何文件（存文件由调用方 shell 重定向完成）。
  */
 import { CONFIG } from "../config.js";
 
@@ -41,7 +31,7 @@ export const USAGE = [
   "usage: smart-read <file.md> [heading] [--line N] [--search QUERY]",
   "                  [--depth N] [--content-offset N] [--start-from-line N]",
   "                  [--context N] [--limit N] [--case-sensitive] [--rank bm25|structure]",
-  "                  [--outline-from-line N --doc-version STAMP] [--frontmatter-raw] [--include-hints]",
+  "                  [--outline-from-line N --doc-version STAMP]",
   "       smart-read serve    # start MCP server over stdio",
   "       smart-read --version | --help",
 ].join("\n");
@@ -50,8 +40,7 @@ export const USAGE = [
 type Action = "outline" | "section" | "search";
 
 /**
- * 解析后的选项。判别联合让下游按 action 收窄，不必到处写 `?? 默认值`——
- * 那种写法会把"解析层漏填"与"用户真给了空值"混成一件事。
+ * 解析后的选项。判别联合让下游按 action 收窄，避免将"解析层漏填"与"显式空值"混淆。
  */
 export type CliOptions =
   | {
@@ -59,8 +48,6 @@ export type CliOptions =
       path: string;
       outlineFromLine?: number;
       docVersion?: string;
-      frontmatterRaw?: boolean;
-      includeHints?: boolean;
     }
   | {
       action: "section";
@@ -83,7 +70,7 @@ export type CliOptions =
 
 export type ParseResult = { ok: true; options: CliOptions } | { ok: false; message: string };
 
-/** 旗标 → 内部键。全部是长形态（`-o` 短旗标已于 2026-11-16 随写文件能力一并移除） */
+/** 旗标 → 内部键（全部采用长形态） */
 type FlagKey =
   | "line"
   | "search"
@@ -95,13 +82,10 @@ type FlagKey =
   | "caseSensitive"
   | "outlineFromLine"
   | "docVersion"
-  | "frontmatterRaw"
-  | "includeHints"
   | "rank";
 
 /**
- * 用 Map 而不是对象字面量：对象字面量会沿原型链命中 `--__proto__`、`--constructor`、`--toString`
- * 这类键，把非法旗标当成真旗标放过去（2026-11-14 审查返修）。Map 只认自己有的键。
+ * 用 Map 而不是对象字面量：防止 `--__proto__`、`--constructor`、`--toString` 等原型属性被误判为合法旗标。
  */
 const FLAG_TO_KEY = new Map<string, FlagKey>([
   ["--line", "line"],
@@ -115,8 +99,6 @@ const FLAG_TO_KEY = new Map<string, FlagKey>([
   ["--rank", "rank"],
   ["--outline-from-line", "outlineFromLine"],
   ["--doc-version", "docVersion"],
-  ["--frontmatter-raw", "frontmatterRaw"],
-  ["--include-hints", "includeHints"],
 ]);
 
 /** 反向表只服务报错文案：错误里必须印用户真打出来的那个旗标，不是内部键 */
@@ -132,18 +114,16 @@ const KEY_TO_FLAG: Record<FlagKey, string> = {
   rank: "--rank",
   outlineFromLine: "--outline-from-line",
   docVersion: "--doc-version",
-  frontmatterRaw: "--frontmatter-raw",
-  includeHints: "--include-hints",
 };
 
 /** 取值是字符串的旗标（其余都是数值旗标）——用于决定"下一个 token 以 - 开头"时的处置 */
 const STRING_FLAGS: ReadonlySet<FlagKey> = new Set<FlagKey>(["search", "docVersion", "rank"]);
 
 /**
- * 布尔开关（2026-11-16 `--case-sensitive`）：**出现即 true，不消费后面的 token**。
+ * 布尔开关：出现即 true，不消费后面的 token。
  * 支持 `--flag` 与 `--flag=true/false` 两种写法；裸 `--flag` 等价 true。
  */
-const BOOLEAN_FLAGS: ReadonlySet<FlagKey> = new Set<FlagKey>(["caseSensitive", "frontmatterRaw", "includeHints"]);
+const BOOLEAN_FLAGS: ReadonlySet<FlagKey> = new Set<FlagKey>(["caseSensitive"]);
 
 type RawFlags = Partial<Record<FlagKey, string>>;
 
@@ -225,27 +205,33 @@ function takeValue(
   return { ok: true, value, next: index + 1 };
 }
 
-/** `--flag=value` 形态的登记；旗标未知或重复时返回错误 */
-function recordEqualsFlag(flag: string, value: string, flags: RawFlags): { ok: true } | { ok: false; error: string } {
+/** 查找已知旗标并检查是否重复；合法时返回内部键，否则返回错误 */
+function lookupUnusedFlag(flag: string, flags: RawFlags): { ok: true; key: FlagKey } | { ok: false; error: string } {
   const key = FLAG_TO_KEY.get(flag);
   if (key === undefined) return { ok: false, error: `unknown option: ${flag}` };
   if (flags[key] !== undefined) return { ok: false, error: `duplicate option: ${flag}` };
-  flags[key] = value;
+  return { ok: true, key };
+}
+
+/** `--flag=value` 形态的登记；旗标未知或重复时返回错误 */
+function recordEqualsFlag(flag: string, value: string, flags: RawFlags): { ok: true } | { ok: false; error: string } {
+  const found = lookupUnusedFlag(flag, flags);
+  if (!found.ok) return found;
+  flags[found.key] = value;
   return { ok: true };
 }
 
 /** 布尔旗标的登记：值只认 true/false（裸 `--flag` 由调用方以 "true" 传入）；重复报错 */
 function recordBooleanFlag(flag: string, value: string, flags: RawFlags): { ok: true } | { ok: false; error: string } {
-  const key = FLAG_TO_KEY.get(flag);
-  if (key === undefined) return { ok: false, error: `unknown option: ${flag}` };
-  if (flags[key] !== undefined) return { ok: false, error: `duplicate option: ${flag}` };
+  const found = lookupUnusedFlag(flag, flags);
+  if (!found.ok) return found;
   if (value !== "true" && value !== "false") {
     return {
       ok: false,
       error: `${flag} is a boolean flag; write ${flag} (or ${flag}=true/false), received ${JSON.stringify(value)}`,
     };
   }
-  flags[key] = value;
+  flags[found.key] = value;
   return { ok: true };
 }
 
@@ -337,7 +323,7 @@ function readNumbers(
 
 /** 每个动作认哪些旗标（三动作各一份白名单，跨动作的旗标按多余旗标拒） */
 const ALLOWED_FLAGS: Record<Action, readonly FlagKey[]> = {
-  outline: ["outlineFromLine", "docVersion", "frontmatterRaw", "includeHints"],
+  outline: ["outlineFromLine", "docVersion"],
   section: ["line", "depth", "contentOffset", "startFromLine"],
   search: ["search", "context", "limit", "caseSensitive", "rank"],
 };
@@ -349,14 +335,9 @@ function strayFlag(action: Action, flags: RawFlags): FlagKey | undefined {
 }
 
 /**
- * outline 续读的成对约束（2026-11-14 审查返修 P2-B）：与 MCP 的 zod refine 等价。
- *
- * MCP 的 outline schema 对 `outline_from_line` 挂了 refine——续读必须同时给 `doc_version`，
- * 缺了走 -32602（用法错误）。CLI 直调 handler 绕过 zod，于是同样的输入会落进 router 的
- * 「戳不符」分支，被当成**业务失败**（退出码 1），文案还说"戳与当前版本不符"——
- * 但调用方根本没给戳，那句话是错的归因。
- *
- * 判据只有一条：给了游标就必须给戳。不复制路由逻辑，只补 zod 那一层的等价校验。
+ * outline 续读的成对约束（与 MCP 的 zod refine 等价）：
+ * 续读携带 `--outline-from-line` 时必须同时提供 `--doc-version`，缺失走用法错误（退出码 2），
+ * 避免落进 router 的戳比对分支被误判为"戳不符"。
  */
 function checkOutlineContinuation(
   values: Partial<Record<FlagKey, number>>,
@@ -371,13 +352,8 @@ function checkOutlineContinuation(
 }
 
 /**
- * 空版本戳按用法错误拒（2026-11-16 跨模型审查 P1）：与 MCP 的 `z.string().min(1)` 等价。
- *
- * MCP 对空串 `doc_version` 一律 -32602（教学消息 "doc_version must not be empty"），
- * **与是否续读无关**。CLI 只判 `undefined` 时两种形态都错：
- * - 不续读：`--doc-version=` 静默成功（退出 0），MCP 会拒；
- * - 续读：`--outline-from-line 2 --doc-version=` 落进 router 的戳比对，
- *   误报"戳与当前版本不符"（退出 1）——把"没给戳"说成"戳错了"。
+ * 空版本戳按用法错误拒绝（与 MCP 的 `z.string().min(1)` 等价，与是否续读无关），
+ * 避免 `--doc-version=` 静默放行或在续读时被误报为"戳不符"。
  */
 function checkDocVersionNonEmpty(flags: RawFlags): ParseResult | undefined {
   if (flags.docVersion === undefined || flags.docVersion !== "") return undefined;
@@ -397,9 +373,6 @@ function buildOutline(path: string, values: Partial<Record<FlagKey, number>>, fl
   const options: CliOptions = { action: "outline", path };
   if (values.outlineFromLine !== undefined) options.outlineFromLine = values.outlineFromLine;
   if (docVersion !== undefined) options.docVersion = docVersion;
-  // recordBooleanFlag 已把值收敛为 "true"/"false"；缺省不写字段＝false（MCP 侧默认 false）
-  if (flags.frontmatterRaw !== undefined) options.frontmatterRaw = flags.frontmatterRaw === "true";
-  if (flags.includeHints !== undefined) options.includeHints = flags.includeHints === "true";
   return { ok: true, options };
 }
 
@@ -426,10 +399,8 @@ function buildSection(
 }
 
 /**
- * `--rank` 的取值校验（2026-11-18 对齐 MCP 的 `z.enum(["bm25","structure"])` 严格枚举）：
- * 只允许 `bm25` / `structure`，其余按用法错误拒。错误文案印用户真打出来的旗标。
- *
- * CLI 直调 handler 绕过 zod，不补这层就会让 MCP 会 -32602 拒绝的非法 rank 静默走进业务逻辑。
+ * `--rank` 取值校验（与 MCP 的 `z.enum(["bm25","structure"])` 一致）：
+ * 只允许 `bm25` / `structure`，其余按用法错误拒绝。
  */
 function readRank(flags: RawFlags): ParseResult | undefined {
   const raw = flags.rank;

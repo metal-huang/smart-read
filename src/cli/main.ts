@@ -1,35 +1,21 @@
 /**
- * CLI 动作派发与退出码映射（DESIGN 20261114_配套CLI与MCP能力对齐 §4）。
+ * CLI 动作派发与退出码映射。
  *
  * 业务全部交给 `handleOutline` / `handleSection` / `handleSearch`——与 MCP 同一套 handler、
- * 同一份响应包装。CLI 只做三件事：解析参数、从响应里取那段文本、把成败翻译成退出码。
- * **不复制业务逻辑**（§5.2），也不为 CLI 改现有模块接口（§5.3）。
+ * 同一份响应包装。CLI 只做三件事：解析参数、从响应里取目标文本、把成败翻译成退出码。
  *
- * ## 只读，不写任何文件（2026-11-16 用户拍板，取代原 `-o`）
+ * CLI 只读，只往 stdout 输出，诊断走 stderr；存文件由调用方用 shell 重定向完成。
  *
- * CLI 只往 stdout 输出，诊断走 stderr。要存文件由调用方的 shell 重定向完成
- * （`smart-read doc.md "Setup" > out.md`）——CLI 由模型经 shell 调用，模型想写文件本来
- * 就能用 `>`，CLI 自己再开一个写文件入口只是增加攻击面（原 `-o` 曾可经硬链接覆盖源文档），
- * 换不来真正安全。
+ * 退出码三档：
+ * - `0` 成功（含无标题结构等正常降级）：响应无 `error`，且搜索至少有一条命中。
+ * - `1` 业务查无：章节找不到、行号越界、搜索无命中。
+ * - `2` 用法或环境错误：参数不合法、文件不存在、不可读。
  *
- * ## 退出码判定
+ * 区分 1 与 2 的判据是响应里有没有 `doc_version`：戳在 ⇒ 文档已读到，失败发生在定位阶段，
+ * 属业务查无；戳不在 ⇒ 文件没读成（不存在、非 Markdown、二进制、超限、白名单拒绝、打开失败），
+ * 属环境错误。搜索零命中在 MCP 侧是成功响应（`total_hits: 0`），故按命中条数单独判定。
  *
- * `0` 成功（含"文件没有标题结构"这类正常降级）：响应无 `error`，且搜索至少有一条命中。
- * `1` 业务查无：章节找不到、行号越界、搜索无命中。
- * `2` 用法或环境错误：参数不合法、文件不存在、不可读。
- *
- * 区分 1 与 2 的判据是响应里**有没有 `doc_version`**，这是 MCP 现成的语义（PRD §4.2：
- * 「拒读/查无文件等无文档可戳的响应包装没有戳」）：戳在 ⇒ 文档已读到，失败发生在定位阶段，
- * 属业务查无；戳不在 ⇒ 文件根本没读成（不存在、非 Markdown、二进制、超限、白名单拒绝、
- * 打开失败），属环境错误。用这一条而不是猜错误文案，是因为文案会改、戳的有无是契约。
- *
- * 搜索的"无命中"不是 `error` 响应（MCP 侧是成功响应 + `total_hits: 0`），故单独判条数。
- *
- * ## 诊断全部经返回值，不直接写流（2026-11-14 审查返修）
- *
- * 本模块只算 `CliRun`，stdout/stderr 的写入由入口（`index.ts`）执行。
- * 早期版本在 `createRuntime()` 里直接 `process.stderr.write`，那让 in-process 调用看不到那条诊断，
- * 也把"IO 在入口"的约定打了个洞。
+ * 本模块只计算 `CliRun`，stdout/stderr 的写入统一由入口（`index.ts`）执行。
  */
 import { resolve } from "node:path";
 import { handleOutline, handleSection, handleSearch } from "../router.js";
@@ -41,7 +27,7 @@ import type { CliOptions } from "./args.js";
 import { adaptDiagForCli } from "./diag.js";
 import { composeOutput, outlineWindowText, searchText, sectionText } from "./render.js";
 
-/** 退出码三档（DESIGN §4「退出码」） */
+/** 退出码三档 */
 const EXIT_OK = 0;
 const EXIT_NOT_FOUND = 1;
 export const EXIT_USAGE = 2;
@@ -84,17 +70,16 @@ const internalErrorRun = (detail: string): CliRun => ({
 });
 
 /**
- * notices 的**选择性**转发（2026-11-14 审查返修）。
+ * notices 的选择性转发。
  *
- * MCP 的 notices 里混着两类东西：
- * ① **本次请求未被原样满足**——内容没交付或没按请求交付（截断续读、start_from_line 落进子节、
- *    content_offset 已到末尾、标题与行号漂移、outline 只剩信封、children 清单被截短）。
- *    这类是"你拿到的东西和你要的不一样"，在终端上必须说，否则用户以为自己拿到了全部。
- * ② **解释呈现形态**——目录格式说明、tags 截断说明、search 方法说明、命中行省略号说明。
- *    这类在 MCP 里是为了让 Agent 少一轮试错；终端上它们是纯噪声，转发就是破坏"stdout 只放内容"。
+ * MCP 的 notices 包含两类信息：
+ * ① 本次请求未被原样满足或采用非 UTF-8 回退解码（截断续读、start_from_line 落进子节、
+ *    content_offset 已到末尾、标题与行号漂移、outline 只剩信封、children 清单被截短、
+ *    非 UTF-8 编码解码回退/BOM 转换）——需在 stderr 告知用户。
+ * ② 解释呈现形态（目录格式说明、tags 截断说明、search 方法说明、命中行省略号说明）——
+ *    面向 MCP Agent，终端上属噪声，不转发。
  *
- * 故按关键词白名单筛，不做无差别转发。白名单取的是"未交付/未按原样"语义，
- * 与 §4 的三档退出码互补：退出码说成败，notice 说"成功了但不完整"。
+ * 按关键词白名单筛选，与退出码互补：退出码表达成败，notice 表达"成功但不完整或经过回退解码"。
  */
 const NOTICE_MARKERS: readonly string[] = [
   "truncated",
@@ -111,37 +96,31 @@ const NOTICE_MARKERS: readonly string[] = [
   "content was read anyway",
   "Precedence",
   "takes precedence",
+  "File was not valid UTF-8;",
+  "File decoded from ",
 ];
 
 const isActionableNotice = (notice: string): boolean =>
   !notice.startsWith("Search line presentation:") && NOTICE_MARKERS.some((m) => notice.includes(m));
 
-/** 取本响应里"请求未被原样满足"类的 notice，并改写为 CLI 语法 */
+/** 取本响应里需要告知用户的 notice，并改写为 CLI 语法 */
 function actionableNotices(envelope: Envelope, protectedPaths: readonly string[]): string[] {
   return (envelope.notices ?? []).filter(isActionableNotice).map((n) => diag(adaptDiagForCli(n, protectedPaths)));
 }
 
-/**
- * 交付：CLI 只写 stdout（2026-11-16 起无 `-o`）。
- *
- * 原 `-o` 及其"拒绝覆盖源文件"守卫已整体删除——CLI 由模型经 shell 调用，要存文件用
- * `>` 重定向即可，保留自己写文件的入口只增加攻击面（曾可经硬链接静默覆盖源文档）。
- * 这里只剩一个纯函数：把文本交给入口去写 stdout。
- */
+/** 交付纯函数：把正文文本交给入口写 stdout */
 const emit = (text: string): { stdout: string; stderr: string[]; code: number } => ({
   stdout: text,
   stderr: [],
   code: EXIT_OK,
 });
 
-/** outline：打印目录行；续读游标与未满足类 notice 走 stderr（它们不进 stdout——那是元数据） */
+/** outline：打印目录行；续读游标与可操作 notice 走 stderr（不污染 stdout） */
 async function runOutline(
   options: {
     path: string;
     outlineFromLine?: number;
     docVersion?: string;
-    frontmatterRaw?: boolean;
-    includeHints?: boolean;
   },
   rt: Runtime,
 ): Promise<CliRun> {
@@ -150,10 +129,6 @@ async function runOutline(
       path: options.path,
       ...(options.outlineFromLine === undefined ? {} : { outline_from_line: options.outlineFromLine }),
       ...(options.docVersion === undefined ? {} : { doc_version: options.docVersion }),
-      // DESIGN 20261116：--frontmatter-raw 与 MCP 的 frontmatter_raw 同义（出现即 true，缺省 false）
-      ...(options.frontmatterRaw === undefined ? {} : { frontmatter_raw: options.frontmatterRaw }),
-      // DESIGN 20261118：--include-hints 与 MCP 的 include_hints 同义（出现即 true，缺省 false）
-      ...(options.includeHints === undefined ? {} : { include_hints: options.includeHints }),
     },
     rt,
   );
@@ -164,9 +139,7 @@ async function runOutline(
   const out = emit(composeOutput(window.text));
   const stderr = [...out.stderr, ...actionableNotices(envelope, protectedPaths)];
   if (window.truncated && window.nextFromLine !== null) {
-    // 续读必须同时给游标与戳：MCP 的 outline schema 对 outline_from_line 挂了「doc_version 必填」
-    // 的 refine，只给游标会吃 -32602。所以这条指引把两个值都印全——印一条照抄就失败的指引
-    // 等于把用户推去撞墙（2026-11-14 审查返修：原文只印了游标，实测照抄退出码 2）。
+    // 续读必须同时携带游标与版本戳，与 MCP outline_from_line 的成对约束一致，确保提示可直接照抄执行
     stderr.push(diag(continuationHint(options.path, window.nextFromLine, envelope.doc_version)));
   }
   return { stdout: out.stdout, stderr, code: out.code };
@@ -178,7 +151,7 @@ function continuationHint(path: string, fromLine: number, docVersion: string | u
   return `outline truncated; continue with --outline-from-line ${fromLine}${stamp} (path ${JSON.stringify(path)})`;
 }
 
-/** section：打印正文；截断时把 content_offset 报给 stderr，退出码仍是 0（DESIGN §4.3） */
+/** section：打印正文；截断时把续读偏移报给 stderr，退出码仍为 0 */
 async function runSection(
   options: {
     path: string;
@@ -193,8 +166,7 @@ async function runSection(
   const envelope = await handleSection(
     {
       path: options.path,
-      // CLI 没有"上一响应"可回传，走 MCP 已有的显式哨兵：读当前磁盘文件、跳过版本比对。
-      // 这是唯一合法的无戳入口（2026-11-13 裁定），不是绕过校验的私开通道。
+      // CLI 无上一响应可回传，使用显式哨兵读当前磁盘文件并跳过版本比对
       doc_version: UNVERIFIED_DOC_VERSION,
       ...(options.heading === undefined ? {} : { heading: options.heading }),
       ...(options.sectionLine === undefined ? {} : { section_line: options.sectionLine }),
@@ -235,7 +207,6 @@ async function runSearch(
       ...(options.limit === undefined ? {} : { limit: options.limit }),
       ...(options.context === undefined ? {} : { context: options.context }),
       ...(options.caseSensitive === undefined ? {} : { case_sensitive: options.caseSensitive }),
-      // DESIGN 20261118：--rank 与 MCP 的 rank 同义（缺省 bm25，行为不变）
       ...(options.rank === undefined ? {} : { rank: options.rank }),
     },
     rt,
@@ -260,17 +231,18 @@ async function runSearch(
 }
 
 /**
- * 运行态：与 MCP 入口同一套 Runtime（同一个配置读取、同一个解析缓存语义）。
+ * 运行态：与 MCP 入口共享同一套 Runtime（同一配置读取与解析缓存语义）。
  *
- * `tagTokenizer` 按配置解析，但**只有 outline 与 search 需要**（tags 参与目录行与命中锚点渲染）。
- * section 只交付正文，不碰 tags，故不为它付 jieba 的词典加载成本——那是一次同步的词典初始化，
- * 在大文档上可感知（2026-11-14 审查返修）。不加载时 `Runtime` 自带的内置 ICU 足够。
+ * `tagTokenizer` 仅在 outline 与 search 时按配置解析（tags 参与目录行与命中锚点渲染）；
+ * section 只交付正文不碰 tags，避免承担可选分词器的词典加载开销，沿用内置 ICU 即可。
  */
 async function createRuntime(needsTagTokenizer: boolean): Promise<{ rt: Runtime; warnings: string[] }> {
   const rt = new Runtime();
   const warnings: string[] = [];
-  // 编码探测器（DESIGN 20261116 §四-4）：chardet 探测是动态 import，只能在异步入口做，且首个请求前回填。
-  // 三个动作都要解码，故无论 action 都解析；显式 chardet 不可用的回退在此点名。
+  for (const w of rt.policy.warnings) {
+    warnings.push(diag(`config warning: ${w} (${rt.policy.configPath})`));
+  }
+  // 编码探测器采用动态 import，须在异步入口且首个请求前回填；三个动作都要解码
   const encoding = await resolveEncodingDetector(rt.policy.convenience.encodingDetector);
   rt.encodingDetector = encoding.detector;
   if (encoding.warning) warnings.push(diag(`config warning: ${encoding.warning}`));

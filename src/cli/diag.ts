@@ -4,7 +4,7 @@
  * 只作用于 CLI stderr 诊断文本，不碰 stdout（stdout 与 MCP payload 逐字节一致），
  * 也不改核心层对 MCP 客户端返回的原始英文 error / notices。
  *
- * 安全边界（2026-12-13 两轮对抗审查返修）：
+ * 安全边界：
  * - 调用表达式 `smart_read_section(...)` 按平衡括号 + 引号感知扫描，避免 `path="/tmp/foo(1).md"` 截断残片；
  * - 英文撇号（如 `section's` / `Bob's`）不被当作未闭合单引号字面量，避免吞掉后续合法翻译；
  * - 双引号字面量、独立单引号字面量、含路径分隔符的路径 token（含内部撇号如 `/tmp/bob's-doc_version.md`），
@@ -132,9 +132,7 @@ function rewriteUnprotectedProse(prose: string): string {
     .replace(/\bcontent_offset\b/g, "--content-offset")
     .replace(/\boutline_from_line\b/g, "--outline-from-line")
     .replace(/\bdoc_version\b/g, "--doc-version")
-    .replace(/\bfrontmatter_raw\b/g, "--frontmatter-raw")
-    .replace(/\bcase_sensitive\b/g, "--case-sensitive")
-    .replace(/\binclude_hints\b/g, "--include-hints");
+    .replace(/\bcase_sensitive\b/g, "--case-sensitive");
 }
 
 /**

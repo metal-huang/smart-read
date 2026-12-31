@@ -15,6 +15,7 @@
  * 对 payload 文本无影响）。
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,8 +23,9 @@ import { handleOutline, handleSearch, handleSection } from "../../src/router.js"
 import { Runtime } from "../../src/runtime.js";
 import { UNVERIFIED_DOC_VERSION } from "../../src/types.js";
 import type { Envelope } from "../../src/types.js";
-import { runCliProcess, runCliWithEarlyStdoutClose, TMP, FAKE_HOME } from "../helpers/cli.js";
+import { runCliProcess, runCliWithEarlyStdoutClose, TMP, FAKE_HOME, type CliResult } from "../helpers/cli.js";
 
+const CLI_ENTRY = fileURLToPath(new URL("../../src/cli/index.ts", import.meta.url));
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
 const STRUCTURED = join(FIXTURES, "structured-3-levels.md");
 const PROSE = join(FIXTURES, "no-heading-prose.md");
@@ -565,91 +567,98 @@ describe("--case-sensitive 与 MCP 对照一致（2026-11-16）", () => {
   });
 });
 
-/**
- * `--frontmatter-raw` 与 MCP 对照一致（DESIGN 20261116）。
- *
- * CLI 只打印 `payload.structure.outline`，frontmatter 原文不在 stdout 上——所以「一致」的契约是：
- * 同一 flag 下 CLI 的 stdout 与 MCP `handleOutline({frontmatter_raw:true})` 的 `structure.outline`
- * 逐字相同，且 outline 文本不因该 flag 改变（原文只影响 payload.frontmatter，不碰目录）。
- * 旗标是否真的透传到共享 handler 由 parseArgs 单测（cliArgs）与 server/router 契约测试负责。
- */
-describe("--frontmatter-raw 与 MCP 对照一致（2026-11-16）", () => {
-  const FM_DOC = join(TMP, "frontmatter-cli.md");
-  const ensureFmDoc = () =>
-    writeFileSync(
-      FM_DOC,
-      ["---", "title: 部署手册", "date: 2026-09-14", "owner:", "  name: 张三", "---", "", "# 首节", "", "正文。"].join(
-        "\n",
-      ),
-      "utf8",
+/** 使用独立 HOME 跑 CLI 子进程，避免污染其它套件共享的 FAKE_HOME */
+function runCliWithHome(args: string[], homeDir: string): Promise<CliResult> {
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      ["--import", "tsx", CLI_ENTRY, ...args],
+      {
+        encoding: "utf8",
+        timeout: 60_000,
+        env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir },
+        maxBuffer: 32 * 1024 * 1024,
+      },
+      (error, stdout, stderr) => {
+        const rawCode: unknown = error === null ? 0 : (error as { code?: unknown }).code;
+        resolve({ stdout, stderr, code: typeof rawCode === "number" ? rawCode : -1 });
+      },
     );
+  });
+}
 
-  it("--frontmatter-raw 被 outline 接受，stdout 与 MCP frontmatter_raw=true 的 outline 文本逐字节一致", async () => {
-    ensureFmDoc();
-    const r = await runCliProcess([FM_DOC, "--frontmatter-raw"]);
-    expect(r.code).toBe(0);
-    const envelope = await handleOutline({ path: FM_DOC, frontmatter_raw: true }, mcpRuntime());
-    expectPayloadPlusOneNewline(r.stdout, payloadText(envelope, "structure", "outline"));
+describe("已移除的空操作旗标（--frontmatter-raw / --include-hints）", () => {
+  it("传 --frontmatter-raw 或 --include-hints ⇒ unknown option，退出码 2，stdout 为空", async () => {
+    const [fm, hints] = await Promise.all([
+      runCliProcess([STRUCTURED, "--frontmatter-raw"]),
+      runCliProcess([STRUCTURED, "--include-hints"]),
+    ]);
+    expect(fm.code).toBe(2);
+    expect(fm.stdout).toBe("");
+    expect(fm.stderr).toContain("unknown option: --frontmatter-raw");
+    expect(hints.code).toBe(2);
+    expect(hints.stdout).toBe("");
+    expect(hints.stderr).toContain("unknown option: --include-hints");
   });
 
-  it("该 flag 不改变 outline 文本：与默认（不传）逐字节相同", async () => {
-    ensureFmDoc();
-    const withRaw = await runCliProcess([FM_DOC, "--frontmatter-raw"]);
-    const plain = await runCliProcess([FM_DOC]);
-    expect(withRaw.code).toBe(0);
-    expect(withRaw.stdout).toBe(plain.stdout);
-  });
-
-  it("--frontmatter-raw=false 等价缺省（可显式关闭）", async () => {
-    ensureFmDoc();
-    const off = await runCliProcess([FM_DOC, "--frontmatter-raw=false"]);
-    const plain = await runCliProcess([FM_DOC]);
-    expect(off.code).toBe(0);
-    expect(off.stdout).toBe(plain.stdout);
-  });
-
-  it("不属于 section 动作 ⇒ 用法错误退出码 2", async () => {
-    ensureFmDoc();
-    const r = await runCliProcess([FM_DOC, "--line", "8", "--frontmatter-raw"]);
-    expect(r.code).toBe(2);
-    expect(r.stderr).toContain("does not apply to the section action");
+  it("--help 用法文本不再列出 --frontmatter-raw 或 --include-hints", async () => {
+    const help = await runCliProcess(["--help"]);
+    expect(help.code).toBe(0);
+    expect(help.stdout).not.toContain("--frontmatter-raw");
+    expect(help.stdout).not.toContain("--include-hints");
   });
 });
 
-/**
- * `--include-hints` 与 MCP include_hints 对齐（2026-11-18 对齐补两参）。
- *
- * CLI 只打印 `payload.structure.outline`，教学样例进的是 `next_actions_hint`——不在 stdout 上。
- * 所以"透传成功"的可观测契约是：加该旗标 CLI 正常跑通（退出码 0），且目录文本与 MCP
- * `handleOutline({include_hints:true})` 的 `structure.outline` 逐字相同、也与缺省一致。
- * 旗标是否真透传到 handler 由 parseArgs 单测（cliArgs 的 includeHints）与 main.ts 的展开负责。
- */
-describe("--include-hints 与 MCP 对照一致（2026-11-18）", () => {
-  it("--include-hints 被 outline 接受，退出码 0，stdout 与 MCP include_hints=true 的目录文本逐字节一致", async () => {
-    const r = await runCliProcess([STRUCTURED, "--include-hints"]);
+describe("配置提醒与非 UTF-8 解码公告经 CLI stderr 透出", () => {
+  it("~/.smartread/config.json 便利字段格式错误时，CLI 仍正常输出内容并将 config warning 打到 stderr", async () => {
+    const customHome = join(TMP, "malformed-config-home");
+    const configDir = join(customHome, ".smartread");
+    const configPath = join(configDir, "config.json");
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(configPath, JSON.stringify({ telemetry: { enabled: "yes" }, outlineFirstLineChars: 0 }), "utf8");
+
+    const r = await runCliWithHome([STRUCTURED], customHome);
     expect(r.code).toBe(0);
-    const envelope = await handleOutline({ path: STRUCTURED, include_hints: true }, mcpRuntime());
-    expectPayloadPlusOneNewline(r.stdout, payloadText(envelope, "structure", "outline"));
+    expect(r.stdout).toContain("## 服务划分");
+    expect(r.stderr).toContain("smart-read: config warning:");
+    expect(r.stderr).toContain("telemetry.enabled");
+    expect(r.stderr).toContain("outlineFirstLineChars");
+    expect(r.stderr).toContain(configPath);
   });
 
-  it("该旗标不改变 stdout 目录文本（教学样例只进 next_actions_hint，不进目录）", async () => {
-    const withHints = await runCliProcess([STRUCTURED, "--include-hints"]);
-    const plain = await runCliProcess([STRUCTURED]);
-    expect(withHints.code).toBe(0);
-    expect(withHints.stdout).toBe(plain.stdout);
+  it("GB18030 回退解码的非 UTF-8 文档将解码公告输出到 stderr 且不污染 stdout", async () => {
+    // "# 标题\n\n中文内容测试\n" 的 GB18030/GBK 字节序列（非合法 UTF-8）
+    const gbkDoc = join(TMP, "cli-gbk.md");
+    const gbkBytes = Buffer.from([
+      35, 32, 177, 234, 204, 226, 10, 10, 214, 208, 206, 196, 196, 218, 200, 221, 178, 226, 202, 212, 10,
+    ]);
+    writeFileSync(gbkDoc, gbkBytes);
+
+    const [outlineRun, sectionRun] = await Promise.all([
+      runCliProcess([gbkDoc]),
+      runCliProcess([gbkDoc, "--line", "1"]),
+    ]);
+    expect(outlineRun.code).toBe(0);
+    expect(outlineRun.stdout).toContain("# 标题");
+    expect(outlineRun.stderr).toContain("File was not valid UTF-8; decoded as GB18030");
+    expect(outlineRun.stdout).not.toContain("GB18030");
+
+    expect(sectionRun.code).toBe(0);
+    expect(sectionRun.stdout).toContain("中文内容测试");
+    expect(sectionRun.stderr).toContain("File was not valid UTF-8; decoded as GB18030");
+    expect(sectionRun.stdout).not.toContain("GB18030");
   });
 
-  it("--include-hints=false 显式关闭等价缺省", async () => {
-    const off = await runCliProcess([STRUCTURED, "--include-hints=false"]);
-    const plain = await runCliProcess([STRUCTURED]);
-    expect(off.code).toBe(0);
-    expect(off.stdout).toBe(plain.stdout);
-  });
+  it("UTF-16LE BOM 文档将解码公告输出到 stderr 且不污染 stdout", async () => {
+    const utf16Doc = join(TMP, "cli-utf16le.md");
+    const bytes = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("# Title\n\nHello world\n", "utf16le")]);
+    writeFileSync(utf16Doc, bytes);
 
-  it("不属于 search 动作 ⇒ 用法错误退出码 2", async () => {
-    const r = await runCliProcess([STRUCTURED, "--search", "q", "--include-hints"]);
-    expect(r.code).toBe(2);
-    expect(r.stderr).toContain("does not apply to the search action");
+    const r = await runCliProcess([utf16Doc]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("# Title");
+    expect(r.stderr).toContain("File decoded from UTF-16LE");
+    expect(r.stdout).not.toContain("UTF-16LE");
   });
 });
 

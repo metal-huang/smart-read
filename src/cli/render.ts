@@ -1,12 +1,11 @@
 /**
- * 响应包装 → 终端文本（DESIGN 20261114_配套CLI与MCP能力对齐 §4：只剥 JSON 的皮）。
+ * 响应包装 → 终端文本（只剥去 JSON 信封，保持正文与 MCP payload 逐字一致）。
  *
- * 只做**取值**，不重算、不改写、不重排任何业务量：目录行、正文、命中文本都是
- * `handleOutline` / `handleSection` / `handleSearch` 已经产出的那几段字符串，CLI 一个字也不动。
- * 这是验收 8「内容形态与 MCP 逐字一致」（三条全等断言）能成立的前提。
+ * 只做取值，不重算、不改写、不重排任何业务内容：目录行、正文、命中文本均原样透传
+ * `handleOutline` / `handleSection` / `handleSearch` 的产出。
  *
- * `payload` 在 `Envelope` 里是 `unknown`（MCP 侧 wire 字段本就按工具而异），故取值一律走防御式读取：
- * 形态不符时返回 null，由调用方按"内部形态异常"处理，绝不抛异常（AGENTS.md §4 降级路径不抛异常）。
+ * `payload` 在 `Envelope` 里是 `unknown`，取值一律走防御式读取：
+ * 形态不符时返回 null，由调用方按内部形态异常处理，不抛异常。
  */
 import type { Envelope } from "../types.js";
 
@@ -24,8 +23,8 @@ function at(envelope: Envelope, ...keys: string[]): unknown {
 }
 
 /**
- * 一窗目录的文本（DESIGN §4.2：原样打印 `payload.structure.outline`）。
- * 续读游标只用于 stderr 诊断，不进 stdout——它是元数据，而 stdout 只放内容。
+ * 一窗目录的文本（原样输出 `payload.structure.outline`）。
+ * 续读游标只用于 stderr 诊断，不进 stdout。
  */
 export interface OutlineWindowText {
   text: string;
@@ -45,8 +44,8 @@ export function outlineWindowText(envelope: Envelope): OutlineWindowText | null 
 }
 
 /**
- * 章节正文（DESIGN §4.3：原样打印 `payload.content`）。
- * `next_content_offset` 只供 stderr 报续读位，绝不混进 stdout。
+ * 章节正文（原样输出 `payload.content`）。
+ * `next_content_offset` 只供 stderr 报续读位，不混进 stdout。
  */
 export interface SectionText {
   content: string;
@@ -66,12 +65,10 @@ export function sectionText(envelope: Envelope): SectionText | null {
 }
 
 /**
- * 命中清单（DESIGN §4.4：原样打印 `payload.results`，含其中已有的命中行与锚点行形态）。
- * 不重排成 `行号: 文本`——那是重新设计格式，§7 明令不做。
+ * 命中清单（原样输出 `payload.results`，保留命中行与锚点行格式）。
  *
- * `total_hits` / `shown_hits` 必须是数字：这两个字段决定"零命中"该不该走退出码 1，
- * 缺失时若静默折成 0，一次 payload 形态漂移就会被伪装成"搜索无命中"（2026-11-14 审查返修）。
- * 与其它访问器一致——形态不符即返回 null，由调用方按内部形态异常处理。
+ * `total_hits` / `shown_hits` 必须是数字：这两个字段决定零命中是否走退出码 1，
+ * 缺失时不能静默折成 0（否则 payload 形态异常会被伪装成搜索无命中），一律返回 null。
  */
 export interface SearchText {
   text: string;
@@ -95,12 +92,10 @@ export function searchText(envelope: Envelope): SearchText | null {
 }
 
 /**
- * 交付文本的最终字节：内容原样，仅在末尾补一个换行（管道工具的通行约定：`head`/`grep` 依赖
- * 行终止符）。CLI 只写 stdout，调用方若要存文件就重定向这一份字节，故这里的换行策略
- * 同时决定终端输出与重定向文件的形态。
+ * 交付文本的最终字节：内容原样，仅在末尾补一个换行（管道工具 `head`/`grep` 依赖行终止符）。
  *
- * 末尾不补多余空行、不加分隔线、不加横幅（DESIGN §4.6）。文本为空时返回空串：
- * 零命中与空文档都是"没有内容可打印"，不是"打印一个换行"。
+ * 末尾不补多余空行、不加分隔线或横幅。文本为空时返回空串：
+ * 零命中与空文档不额外打印空行。
  */
 export function composeOutput(text: string): string {
   if (text.length === 0) return "";

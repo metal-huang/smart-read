@@ -3,14 +3,10 @@
  * `smart-read` 统一可执行入口（CLI 阅读 + `smart-read serve` MCP stdio 服务）。
  * 本文件只做进程级接线：遇到 `serve` 子命令即拉起 stdio MCP 服务；其余交 `parseArgs` / `runCli`。
  *
- * stdout 只放内容，诊断一律走 stderr（§4.1）。不交互、不等待输入、不写临时文件（§4.4）。
+ * stdout 只放内容，诊断一律走 stderr。不交互、不等待输入、不写临时文件。
  *
- * ## EPIPE（2026-11-14 审查返修）
- *
- * `smart-read big.md | head -1` 会让下游在读够第一行后关闭管道，随后的 write 抛 EPIPE。
- * 这在管道里是**正常终止**，不是错误：不吞掉它，Node 会打一段未捕获异常栈到 stderr，
- * 用户以为 CLI 崩了。只吞 EPIPE（`EPIPE` / `ERR_STREAM_DESTROYED`），
- * 其余写错误（ENOSPC、EACCES…）照常上抛——那些是真故障，静默掉就等于谎报成功。
+ * EPIPE 处理：`smart-read big.md | head -1` 等管道场景下下游提前关闭属于正常终止，
+ * 只吞 `EPIPE` / `ERR_STREAM_DESTROYED`，其余写错误（ENOSPC、EACCES 等）照常上抛。
  */
 import { parseArgs, USAGE } from "./args.js";
 import { EXIT_USAGE, runCli } from "./main.js";
@@ -61,7 +57,7 @@ async function main(): Promise<number> {
   }
   const parsed = parseArgs(argv);
   if (!parsed.ok) {
-    // 用法错误：一行原因 + 用法块，全进 stderr；退出码 2（DESIGN §4「退出码」）
+    // 用法错误：一行原因 + 用法块，全进 stderr；退出码 2
     writeChunk(process.stderr, `smart-read: ${parsed.message}\n${USAGE}\n`);
     return EXIT_USAGE;
   }

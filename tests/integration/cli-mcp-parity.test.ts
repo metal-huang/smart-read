@@ -43,11 +43,19 @@ interface CliForm {
 }
 
 /**
- * MCP 入参名 → CLI 形态（2026-11-18 对齐口径，DESIGN §三）。
+ * 显式声明仅面向 MCP 的入参（CLI 不提供对应旗标）：
+ * CLI 只往 stdout 输出纯文本（`structure.outline` / `content` / `results`），
+ * 从不输出 JSON `frontmatter` 对象或 `next_actions_hint` 教学字段，因此这两个参数在 CLI 上是纯空操作。
+ */
+const MCP_ONLY_PARAMS: ReadonlySet<string> = new Set(["frontmatter_raw", "include_hints"]);
+
+/**
+ * MCP 入参名 → CLI 形态。
  *
  * 位置参数：`path`（所有工具的文件参数槽）、`heading`（section 的标题槽）、`query` 走 `--search`。
- * 其余同名旗标一律 `--kebab-case`。**这份表就是漂移守卫的单一事实源**：MCP 新增任何入参，
- * 必须在这里补一行，否则 ① 号断言红；补了行但 CLI 没实现，② 号断言红。
+ * 其余同名旗标一律 `--kebab-case`。**这份表与 MCP_ONLY_PARAMS 共同构成漂移守卫的单一事实源**：
+ * MCP 新增任何入参，必须在此映射或显式登记进 MCP_ONLY_PARAMS，否则 ① 号断言红；
+ * 补了行但 CLI 没实现，② 号断言红。
  */
 const PARAM_TO_CLI: Record<string, CliForm> = {
   // —— 位置参数 ——
@@ -58,8 +66,6 @@ const PARAM_TO_CLI: Record<string, CliForm> = {
   section_line: { token: "--line", sample: ["a.md", "--line", "1"] },
   // —— 其余同名旗标（`--kebab-case`）——
   doc_version: { token: "--doc-version", sample: ["a.md", "--doc-version", "stamp"] },
-  frontmatter_raw: { token: "--frontmatter-raw", sample: ["a.md", "--frontmatter-raw"] },
-  include_hints: { token: "--include-hints", sample: ["a.md", "--include-hints"] },
   outline_from_line: {
     token: "--outline-from-line",
     // outline 续读必须与 doc_version 成对给（MCP 挂了 refine，CLI 等价校验）
@@ -102,26 +108,31 @@ afterAll(() => {
   rmSync(TMP, { recursive: true, force: true });
 });
 
-describe("漂移守卫 ①：MCP 每个入参都有 CLI 形态映射", () => {
+describe("漂移守卫 ①：MCP 每个入参都有 CLI 形态映射或显式 MCP_ONLY_PARAMS 声明", () => {
   it("tools/list 恰好暴露三工具（与 AGENTS §2.1 一致）", () => {
     expect(TOOLS.map((t) => t.name).sort()).toEqual(["smart_read_outline", "smart_read_search", "smart_read_section"]);
   });
 
-  it("每个工具的每个 property 都在 PARAM_TO_CLI 里有映射", () => {
+  it("每个工具的每个 property 都在 PARAM_TO_CLI 或 MCP_ONLY_PARAMS 中，且不重叠", () => {
     for (const tool of TOOLS) {
       const props = tool.inputSchema?.properties ?? {};
       const keys = Object.keys(props);
       expect(keys.length, `${tool.name} 没有任何 property，协议面异常`).toBeGreaterThan(0);
       for (const prop of keys) {
+        const inCli = Object.prototype.hasOwnProperty.call(PARAM_TO_CLI, prop);
+        const mcpOnly = MCP_ONLY_PARAMS.has(prop);
         expect(
-          Object.prototype.hasOwnProperty.call(PARAM_TO_CLI, prop),
-          `${tool.name} 的入参 "${prop}" 没有 CLI 形态映射：MCP 加了参数而 CLI 没补，请更新 PARAM_TO_CLI 与 src/cli/args.ts`,
+          inCli || mcpOnly,
+          `${tool.name} 的入参 "${prop}" 既不在 PARAM_TO_CLI 也不在 MCP_ONLY_PARAMS：请同步更新映射或显式豁免`,
         ).toBe(true);
+        expect(inCli && mcpOnly, `${tool.name} 的入参 "${prop}" 不能同时出现在 PARAM_TO_CLI 和 MCP_ONLY_PARAMS`).toBe(
+          false,
+        );
       }
     }
   });
 
-  it("PARAM_TO_CLI 没有多余的键（防残留旧映射掩盖改名）", () => {
+  it("PARAM_TO_CLI 与 MCP_ONLY_PARAMS 没有多余的键（防残留旧映射掩盖改名/删除）", () => {
     const allProps = new Set<string>();
     for (const tool of TOOLS) {
       for (const prop of Object.keys(tool.inputSchema?.properties ?? {})) allProps.add(prop);
@@ -130,6 +141,12 @@ describe("漂移守卫 ①：MCP 每个入参都有 CLI 形态映射", () => {
       expect(
         allProps.has(mapped),
         `PARAM_TO_CLI 里的 "${mapped}" 已不是任何工具的入参（可能已改名/删除），请同步清理`,
+      ).toBe(true);
+    }
+    for (const mcpOnly of MCP_ONLY_PARAMS) {
+      expect(
+        allProps.has(mcpOnly),
+        `MCP_ONLY_PARAMS 里的 "${mcpOnly}" 已不是任何工具的入参（可能已改名/删除），请同步清理`,
       ).toBe(true);
     }
   });

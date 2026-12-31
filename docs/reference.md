@@ -48,7 +48,7 @@ The same `smart-read` binary serves both humans/scripts (CLI) and agents (`smart
 | positional heading, or `--line` | `smart_read_section` |
 | `--search` | `smart_read_search` |
 
-Flags mirror the MCP inputs: `--depth`, `--content-offset`, `--start-from-line` (section); `--context`, `--limit`, `--rank bm25|structure`, `--case-sensitive` (search); `--outline-from-line`, `--doc-version`, `--frontmatter-raw`, `--include-hints` (outline; `--include-hints` and `--frontmatter-raw` only affect envelope fields — CLI stdout always prints outline lines only).
+Flags mirror the MCP inputs: `--depth`, `--content-offset`, `--start-from-line` (section); `--context`, `--limit`, `--rank bm25|structure`, `--case-sensitive` (search); `--outline-from-line`, `--doc-version` (outline; MCP-only envelope toggles `frontmatter_raw` and `include_hints` have no CLI flags since CLI stdout prints plain payload text only).
 
 - **Plain-text output**: the CLI strips the JSON envelope and prints the payload text — outline rows keep their `{start-end children size}` trailer and `[tags]`, section output is verbatim section text, and search output is the hit list as-is. No `structure_level`, `doc_version`, `payload_bytes`, hints, or notices appear on stdout, and there is no `--json` mode; use MCP when structured fields are needed.
 - **Exit codes**: `0` success (including normal degradation such as a heading-less document), `1` not found (missing section, zero search hits, line outside every section), `2` usage or environment error (invalid arguments, missing or unreadable file). Diagnostics go to stderr only, keeping stdout pipeable into `head`, `grep`, `sed`, or `wc`.
@@ -298,8 +298,8 @@ Security boundaries and convenience switches use a config file rather than envir
 - Paths resolve `realpath` before matching so symlinks cannot escape; Windows case and slash direction are normalized.
 - `allowedDirs` expands `~` (`~/docs`, `~\docs`, `~`), not `~user`, `$HOME`, or `%USERPROFILE%`. Expansion is a shorthand only and does not confine paths to the home directory.
 - Invalid convenience fields (`telemetry`, `structureQuality`, `outlineFirstLineEnabled`, `outlineFirstLineChars`, `tagTokenizer`, `encodingDetector`) fall back to defaults with a startup stderr notice. `telemetry` and `structureQuality` require object form `{ "enabled": true }`.
-- `tagTokenizer` (default `icu`): `icu` uses Node's built-in `Intl.Segmenter`; `jieba` probes for locally installed `@node-rs/jieba` (not bundled, falls back to `icu` with notice); `auto` uses it when present and falls back silently.
-- `encodingDetector` (default `off`): `off` never loads a detector (non-UTF-8 falls back to GB18030); `chardet` probes for locally installed `chardet` (not bundled, falls back to GB18030 with notice); `auto` uses it when present and falls back silently.
+- `tagTokenizer` (default `icu`): `icu` uses Node's built-in `Intl.Segmenter`; `jieba` probes for `@node-rs/jieba` from SmartRead's package installation or `~/.smartread` (not arbitrary `cwd`; not bundled, falls back to `icu` with notice); `auto` uses it when present and falls back silently.
+- `encodingDetector` (default `off`): `off` never loads a detector (non-UTF-8 falls back to GB18030); `chardet` probes for `chardet` from SmartRead's package installation or `~/.smartread` (not arbitrary `cwd`; not bundled, falls back to GB18030 with notice); `auto` uses it when present and falls back silently.
 - With telemetry enabled, daily metadata-only logs (never document content) write to `~/.smartread/metrics/YYYYMMDD.jsonl`. Run `pnpm run analyze:metrics [days=7]` for a summary report.
 
 ### 4.4 Encoding Support

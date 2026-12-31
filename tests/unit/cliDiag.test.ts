@@ -78,4 +78,10 @@ describe("adaptDiagForCli：翻译 MCP 术语同时保护用户原文", () => {
     expect(out2).toContain("--line 1");
     expect(out2).not.toContain("section_line=1");
   });
+
+  it("不将已移除的 MCP 专属参数 frontmatter_raw / include_hints 改写成不存在的 CLI 旗标", () => {
+    const msg = "Pass case_sensitive for exact case; frontmatter_raw and include_hints are MCP-only";
+    const out = adaptDiagForCli(msg);
+    expect(out).toBe("Pass --case-sensitive for exact case; frontmatter_raw and include_hints are MCP-only");
+  });
 });

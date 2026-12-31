@@ -48,7 +48,7 @@ Server instructions 与工具描述表达默认偏好，不覆盖用户的明确
 | 位置参数标题，或 `--line` | `smart_read_section` |
 | `--search` | `smart_read_search` |
 
-参数名沿用 MCP 入参：`--depth`、`--content-offset`、`--start-from-line`（section）；`--context`、`--limit`、`--rank bm25|structure`、`--case-sensitive`（search）；`--outline-from-line`、`--doc-version`、`--frontmatter-raw`、`--include-hints`（outline，`--include-hints` 与 `--frontmatter-raw` 仅影响信封字段，CLI stdout 始终只打印目录行）。
+参数名沿用 MCP 入参：`--depth`、`--content-offset`、`--start-from-line`（section）；`--context`、`--limit`、`--rank bm25|structure`、`--case-sensitive`（search）；`--outline-from-line`、`--doc-version`（outline；仅影响 MCP 信封字段的 `frontmatter_raw` 与 `include_hints` 不设 CLI 参数，因为 CLI stdout 始终只打印正文文本）。
 
 - **纯文本输出**：CLI 剥掉 JSON 外壳，打印 MCP payload 里的正文文本——目录行保留 `{起-止 子节数 规模}` 尾注与 `[tags]`，section 输出该节正文原文，search 输出原样命中清单。stdout 不出现 `structure_level`、`doc_version`、`payload_bytes`、hint 或 notice，没有 `--json` 模式；需要结构化字段请用 MCP。
 - **退出码**：`0` 成功（含无标题文档的正常降级），`1` 业务查无（章节找不到、搜索无命中、行号落在所有节之外），`2` 用法或环境错误（参数不合法、文件不存在或不可读）。诊断只走 stderr，stdout 可直接接入 `head`、`grep`、`sed`、`wc`。
@@ -299,8 +299,8 @@ search 负责**定位**而非全文阅读：返回 grep 式命中清单，一行
 - 路径比对前先 `realpath` 解析，防止符号链接越界；Windows 下大小写与斜杠方向已归一。
 - `allowedDirs` 支持 `~` 展开主目录（`~/docs`、`~\docs`、`~`）；不展开 `~user`、`$HOME`、`%USERPROFILE%`。展开仅作写法便利，不将路径圈禁在主目录内。
 - 便利字段（`telemetry` / `structureQuality` / `outlineFirstLineEnabled` / `outlineFirstLineChars` / `tagTokenizer` / `encodingDetector`）写错时只回退默认并在启动时通过 stderr 逐条点名。`telemetry` 与 `structureQuality` 须写为 `{ "enabled": true }` 对象形态。
-- `tagTokenizer`（大纲 tags 切词策略，默认 `icu`）：`icu` 使用 Node 内置 `Intl.Segmenter`，零依赖；`jieba` 探测本机 `@node-rs/jieba`（未内置，缺省回退 `icu` 并在 stderr 提醒）；`auto` 有则用、无则静默回退 `icu`。
-- `encodingDetector`（可选旧编码探测，默认 `off`）：`off` 不加载探测器，非 UTF-8 回退 GB18030；`chardet` 探测本机 `chardet`（未内置，缺省回退 GB18030 并提醒）；`auto` 有则用、无则静默回退 GB18030。
+- `tagTokenizer`（大纲 tags 切词策略，默认 `icu`）：`icu` 使用 Node 内置 `Intl.Segmenter`，零依赖；`jieba` 从 SmartRead 安装目录或 `~/.smartread` 配置目录探测 `@node-rs/jieba`（不从任意 `cwd` 加载；未内置，缺省回退 `icu` 并在 stderr 提醒）；`auto` 有则用、无则静默回退 `icu`。
+- `encodingDetector`（可选旧编码探测，默认 `off`）：`off` 不加载探测器，非 UTF-8 回退 GB18030；`chardet` 从 SmartRead 安装目录或 `~/.smartread` 配置目录探测 `chardet`（不从任意 `cwd` 加载；未内置，缺省回退 GB18030 并提醒）；`auto` 有则用、无则静默回退 GB18030。
 - 开启遥测后，日志按日写入 `~/.smartread/metrics/YYYYMMDD.jsonl`（仅记元数据，不记文档内容，写失败静默）。可用 `pnpm run analyze:metrics [天数=7]` 查看周期报告。
 
 ### 4.4 编码支持
