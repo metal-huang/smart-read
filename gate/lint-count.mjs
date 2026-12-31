@@ -37,8 +37,17 @@ function auditDisableComments() {
     );
     process.exit(1);
   }
+  const deleted = new Set(
+    execFileSync("git", ["-c", "core.quotePath=false", "ls-files", "--deleted", "src", "tests", "bench"], {
+      cwd: ROOT,
+      encoding: "utf8",
+    })
+      .split("\n")
+      .filter(Boolean),
+  );
   const bad = [];
   for (const rel of files) {
+    if (deleted.has(rel)) continue;
     readFileSync(`${ROOT}${rel}`, "utf8")
       .split("\n")
       .forEach((line, i) => {

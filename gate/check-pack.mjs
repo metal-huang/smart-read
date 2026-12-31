@@ -28,7 +28,19 @@ if (!rootFiles.includes("README.md")) errors.push("根目录缺英文 README.md"
 if (!rootFiles.includes("LICENSE")) errors.push("根目录缺 LICENSE");
 const diskSecondary = rootFiles.filter((f) => SECONDARY_README_RE.test(f));
 if (diskSecondary.length) errors.push(`根目录禁止存在多语种 README（${diskSecondary.join(", ")}），请移至 docs/`);
-if (!existsSync(join(ROOT, "dist", "cli.js"))) errors.push("缺少构建产物 dist/cli.js（请先运行 npm run build）");
+for (const entry of ["dist/cli.js", "dist/index.js"]) {
+  if (!existsSync(join(ROOT, entry))) errors.push(`缺少构建产物 ${entry}（请先运行 npm run build）`);
+}
+const chunksDir = join(ROOT, "dist", "chunks");
+const diskChunks = existsSync(chunksDir)
+  ? readdirSync(chunksDir, { withFileTypes: true })
+      .filter((e) => e.isFile() && e.name.endsWith(".js"))
+      .map((e) => `dist/chunks/${e.name}`)
+      .sort()
+  : [];
+if (diskChunks.length === 0) {
+  errors.push("缺少代码分片产物 dist/chunks/*.js（请先运行 npm run build）");
+}
 
 const tmpRel = `.tmp-check-pack-${process.pid}`;
 const tmpAbs = join(ROOT, tmpRel);
@@ -52,8 +64,12 @@ try {
         .map((line) => line.trim().replace(/^package\//, ""))
         .filter(Boolean);
       const entrySet = new Set(entries);
-      for (const req of ["package.json", "README.md", "LICENSE", "dist/cli.js"]) {
+      for (const req of ["package.json", "README.md", "LICENSE", "dist/cli.js", "dist/index.js", ...diskChunks]) {
         if (!entrySet.has(req)) errors.push(`tarball 缺少必需条目: ${req}`);
+      }
+      const tarChunks = entries.filter((p) => /^dist\/chunks\/[^/]+\.js$/.test(p));
+      if (diskChunks.length > 0 && tarChunks.length !== diskChunks.length) {
+        errors.push(`tarball 分片数量异常：预期 ${diskChunks.length} 个 dist/chunks/*.js，实际 ${tarChunks.length} 个`);
       }
       const tarSecondary = entries.filter((p) => !p.includes("/") && SECONDARY_README_RE.test(p));
       if (tarSecondary.length) errors.push(`tarball 含多语种 README: ${tarSecondary.join(", ")}`);

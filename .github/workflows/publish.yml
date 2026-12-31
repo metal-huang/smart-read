@@ -114,14 +114,20 @@ jobs:
         run: |
           set -euo pipefail
           # Wait until npm registry serves the freshly published version so MCP Registry can verify mcpName
+          verified=0
           for i in $(seq 1 30); do
             if npm view "smart-read@$PKG_VERSION" mcpName --registry=https://registry.npmjs.org 2>/dev/null | grep -q "io.github.metal-huang/smart-read"; then
               echo "Verified smart-read@$PKG_VERSION mcpName on npm registry."
+              verified=1
               break
             fi
             echo "Waiting for npm registry propagation ($i/30)..."
             sleep 10
           done
+          if [ "$verified" -ne 1 ]; then
+            echo "Timed out waiting for smart-read@$PKG_VERSION mcpName to propagate on npm registry after 30 attempts." >&2
+            exit 1
+          fi
 
           archive="mcp-publisher_linux_amd64.tar.gz"
           base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"

@@ -1,6 +1,6 @@
 {
-  "max_warnings": 124,
-  "measured_warnings": 124,
+  "max_warnings": 118,
+  "measured_warnings": 118,
   "tool_version": "v10.11.0",
   "scan_args": "eslint ."
 }

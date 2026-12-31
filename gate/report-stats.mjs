@@ -27,11 +27,13 @@ function collectStats() {
   const head = git(["rev-parse", "--short", "HEAD"]);
   const dirty = git(["status", "--porcelain"]).length > 0;
   const tracked = git(["ls-files"]).split("\n").filter(Boolean);
+  const deleted = new Set(git(["ls-files", "--deleted"]).split("\n").filter(Boolean));
 
   const dirs = Object.fromEntries(BUCKETS.map((b) => [b, { files: 0, lines: 0 }]));
   const srcDisables = {};
 
   for (const rel of tracked) {
+    if (deleted.has(rel)) continue;
     const bucket = rel.split("/")[0];
     if (!dirs[bucket] || !CODE_EXTS.has(extname(rel))) continue;
     const text = readFileSync(resolve(ROOT, rel), "utf8");
