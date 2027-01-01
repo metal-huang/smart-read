@@ -14,20 +14,65 @@ export interface WordTokenizer {
   words(text: string): string[];
 }
 
-/** CJK run → 词元流（单字词元保留，由下游长度过滤处置） */
-function segmentCjkIcu(run: string): string[] {
-  segmenter ??= new Intl.Segmenter("zh", { granularity: "word" });
+function segmentSingleRunIcu(seg: Intl.Segmenter, run: string): string[] {
   const out: string[] = [];
-  for (const seg of segmenter.segment(run)) {
-    if (seg.isWordLike) out.push(seg.segment);
+  for (const item of seg.segment(run)) {
+    if (item.isWordLike) out.push(item.segment);
   }
   return out;
 }
+
+/** 批量切分多个 CJK run（以换行分隔单次提交给 Intl.Segmenter，避免数万次原生 BreakIterator 克隆撑高进程 RSS） */
+function segmentCjkRunsIcu(runs: readonly string[]): string[][] {
+  if (runs.length === 0) return [];
+  segmenter ??= new Intl.Segmenter("zh", { granularity: "word" });
+  if (runs.length === 1) return [segmentSingleRunIcu(segmenter, runs[0])];
+  const joined = runs.join("\n");
+  const buckets: string[][] = Array.from({ length: runs.length }, () => []);
+  let idx = 0;
+  let runEnd = runs[0].length;
+  for (const seg of segmenter.segment(joined)) {
+    if (!seg.isWordLike) continue;
+    while (seg.index >= runEnd && idx + 1 < runs.length) {
+      idx++;
+      runEnd += 1 + runs[idx].length;
+    }
+    buckets[idx].push(seg.segment);
+  }
+  return buckets;
+}
 let segmenter: Intl.Segmenter | undefined;
 
-/** 英文/数字走 TOKEN_RE，CJK run 交由策略切分 */
-export function makeWords(segmentCjk: (run: string) => string[]): (text: string) => string[] {
+function tokenizeWithBatch(text: string, segmentBatch: (runs: readonly string[]) => string[][]): string[] {
+  const slots: Array<string | null> = [];
+  const cjkRuns: string[] = [];
+  for (const match of text.toLowerCase().matchAll(TOKEN_RE)) {
+    const run = match[0];
+    if (CJK_RUN.test(run)) {
+      slots.push(null);
+      cjkRuns.push(run);
+    } else {
+      slots.push(run);
+    }
+  }
+  if (cjkRuns.length === 0) return slots as string[];
+  const buckets = segmentBatch(cjkRuns);
+  const out: string[] = [];
+  let idx = 0;
+  for (const slot of slots) {
+    if (slot !== null) out.push(slot);
+    else out.push(...buckets[idx++]);
+  }
+  return out;
+}
+
+/** 英文/数字走 TOKEN_RE，CJK run 交由策略切分（支持可选批量切分器以收敛原生迭代器克隆次数） */
+export function makeWords(
+  segmentCjk: (run: string) => string[],
+  segmentCjkBatch?: (runs: readonly string[]) => string[][],
+): (text: string) => string[] {
   return (text) => {
+    if (segmentCjkBatch) return tokenizeWithBatch(text, segmentCjkBatch);
     const out: string[] = [];
     for (const match of text.toLowerCase().matchAll(TOKEN_RE)) {
       const run = match[0];
@@ -39,7 +84,10 @@ export function makeWords(segmentCjk: (run: string) => string[]): (text: string)
 }
 
 export function createIcuTokenizer(): WordTokenizer {
-  return { name: "icu", words: makeWords(segmentCjkIcu) };
+  return {
+    name: "icu",
+    words: makeWords((run) => segmentCjkRunsIcu([run])[0], segmentCjkRunsIcu),
+  };
 }
 
 /**

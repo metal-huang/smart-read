@@ -74,14 +74,14 @@ export function ensureSearchTerms(index: SearchIndex): void {
   index.searchTermsReady = true;
 }
 
-/** 按需填充词级词频表（各节 `wordTf` 与全文 `wordDocFreq`）；已就绪或手造桩对象时幂等无开销 */
+/** 按需填充词级词频表（各节 `wordTf` 与全文 `wordDocFreq`）；按节聚合切词以收敛原生分词调用次数 */
 export function ensureWordTerms(index: SearchIndex, tokenizer: WordTokenizer = createIcuTokenizer()): void {
   if (index.wordTermsReady !== false) return;
   index.wordDocFreq.clear();
   for (const doc of index.docs) {
     doc.wordTf.clear();
-    for (const n of doc.lines) {
-      const text = sliceLines(index.source, index.lineStarts, n, n);
+    if (doc.lines.length > 0) {
+      const text = doc.lines.map((n) => sliceLines(index.source, index.lineStarts, n, n)).join("\n");
       for (const w of tokenizer.words(text)) {
         doc.wordTf.set(w, (doc.wordTf.get(w) ?? 0) + 1);
       }
