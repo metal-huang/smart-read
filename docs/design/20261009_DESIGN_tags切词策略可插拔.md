@@ -25,8 +25,8 @@ tags 印在大纲标题行尾注后（`[词, 词, …]`）。它的职责是帮�
 
 **裁定 T1：tags 候选源是按词词频表（wordTf）**
 
-- `SearchSectionDoc` 增 `wordTf`：本节按词切的词频。`SearchIndex` 增 `wordDocFreq`：word 词表自己的 df。建索引时算一次，随解析产物进缓存。outline 热路径只从缓存过滤，不重复切词。
-- 索引生命周期（既有机制，本次借力不新增）：首次访问某文档的请求现场建一次索引（含切词），产物进进程级解析缓存；同进程后续调用直接吃缓存。文档修改后版本戳材料变化，旧条目清退，下一次访问整体重建。不做增量更新——文档上限 2 MiB，重建毫秒级。缓存受空闲 TTL 与字节预算双闸约束。
+- `SearchSectionDoc` 增 `wordTf`：本节按词切的词频。`SearchIndex` 增 `wordDocFreq`：word 词表自己的 df。outline 热路径只从缓存过滤，不重复切词。
+- 索引生命周期（2027-01-01 修订为按需惰性填充）：文档首次加载只建语法树、章节树与行归属骨架；bigram 检索词表（`tf` / `docFreq` / `vocab`）留待词模式 `search` 首次调用时填充（正则 `search` 不触发）；词级词频表（`wordTf` / `wordDocFreq`）与大纲呈现序列留待 `outline`（或超长节 `paragraph_map` 落到第 4 档词频兜底）首次需要时填充，各自挂回进程级解析缓存并通过 `ParseCache.grow` 增量累加字节预算。因此 CLI 单跳直读 `section` 与正则/词 `search` 不再白跑全文 ICU 切词。文档修改后版本戳材料变化，旧条目清退，下一次访问按同样惰性规则重建。缓存仍受空闲 TTL 与字节预算双闸约束。
 - bigram 词频 `tf` 仍是搜索索引的唯一统计，结构不变。
 - `sectionTags` / `buildAllTags` 改读 `wordTf` / `wordDocFreq`。
 

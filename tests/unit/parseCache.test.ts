@@ -181,6 +181,48 @@ describe("ParseCache：版本更替与记账", () => {
   });
 });
 
+describe("ParseCache.grow：惰性补建词表后的增量字节记账", () => {
+  it("条目在表内时同步累加自身与缓存总 weightBytes；非正增量无操作", () => {
+    const cache = new ParseCache();
+    const doc = fakeParsed("/a.md", 1, 1000);
+    cache.put("k1", doc);
+    cache.grow(doc, 0);
+    cache.grow(doc, -50);
+    expect(doc.weightBytes).toBe(1000);
+    expect(cache.weightBytes).toBe(1000);
+
+    cache.grow(doc, 600);
+    expect(doc.weightBytes).toBe(1600);
+    expect(cache.weightBytes).toBe(1600);
+  });
+
+  it("增量跨过 parseCacheByteBudget 时立即按 LRU 淘汰最久未访问条目", () => {
+    const cache = new ParseCache();
+    const half = Math.floor(CONFIG.parseCacheByteBudget * 0.45);
+    const oldDoc = fakeParsed("/old.md", 1, half);
+    const activeDoc = fakeParsed("/active.md", 1, half);
+    cache.put("k-old", oldDoc, 100);
+    cache.put("k-active", activeDoc, 200);
+    expect(cache.size).toBe(2);
+
+    // activeDoc 惰性补建词表后总账超预算 ⇒ 淘汰队首的 k-old，保留 k-active
+    cache.grow(activeDoc, Math.floor(CONFIG.parseCacheByteBudget * 0.2));
+    expect(cache.get("k-old", 200)).toBeUndefined();
+    expect(cache.get("k-active", 200)).toBe(activeDoc);
+    expect(cache.weightBytes).toBe(activeDoc.weightBytes);
+    expect(cache.weightBytes).toBeLessThanOrEqual(CONFIG.parseCacheByteBudget);
+    expect(cache.snapshot().evictions).toBe(1);
+  });
+
+  it("已清退或未入表的条目调用 grow 只更新自身权重，不污染缓存总账", () => {
+    const cache = new ParseCache();
+    const orphan = fakeParsed("/orphan.md", 1, 1000);
+    cache.grow(orphan, 500);
+    expect(orphan.weightBytes).toBe(1500);
+    expect(cache.weightBytes).toBe(0);
+  });
+});
+
 describe("parsedWeight：字节闸的输入", () => {
   it("两个维度各自单调，原文按两字节/码元 + 每节点固定开销", () => {
     expect(parsedWeight(100, 0)).toBe(200);

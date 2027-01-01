@@ -49,6 +49,48 @@ export interface SearchIndexOptions {
   strongSpans?: readonly CodeSpan[];
   /** 全文链接/图片目标 URL 区间（供大纲 tags 扣除链接目标噪声）；缺省为空 */
   urlSpans?: readonly CodeSpan[];
+  /** true 时仅构建属主行与锚点骨架，跳过词表与 ICU 分词，由消费方按需填充 */
+  lazy?: boolean;
+}
+
+/** 按需填充检索词表（各节 `tf`、全文 `docFreq` 与 `vocab`）；已就绪或手造桩对象时幂等无开销 */
+export function ensureSearchTerms(index: SearchIndex): void {
+  if (index.searchTermsReady !== false) return;
+  index.docFreq.clear();
+  index.vocab.clear();
+  for (const doc of index.docs) {
+    doc.tf.clear();
+    for (const n of doc.lines) {
+      const text = sliceLines(index.source, index.lineStarts, n, n);
+      for (const t of indexTokens(text)) {
+        doc.tf.set(t, (doc.tf.get(t) ?? 0) + 1);
+      }
+    }
+    for (const t of doc.tf.keys()) {
+      index.vocab.add(t);
+      index.docFreq.set(t, (index.docFreq.get(t) ?? 0) + 1);
+    }
+  }
+  index.searchTermsReady = true;
+}
+
+/** 按需填充词级词频表（各节 `wordTf` 与全文 `wordDocFreq`）；已就绪或手造桩对象时幂等无开销 */
+export function ensureWordTerms(index: SearchIndex, tokenizer: WordTokenizer = createIcuTokenizer()): void {
+  if (index.wordTermsReady !== false) return;
+  index.wordDocFreq.clear();
+  for (const doc of index.docs) {
+    doc.wordTf.clear();
+    for (const n of doc.lines) {
+      const text = sliceLines(index.source, index.lineStarts, n, n);
+      for (const w of tokenizer.words(text)) {
+        doc.wordTf.set(w, (doc.wordTf.get(w) ?? 0) + 1);
+      }
+    }
+    for (const w of doc.wordTf.keys()) {
+      index.wordDocFreq.set(w, (index.wordDocFreq.get(w) ?? 0) + 1);
+    }
+  }
+  index.wordTermsReady = true;
 }
 
 export function buildSearchIndex(
@@ -57,7 +99,6 @@ export function buildSearchIndex(
   lineStarts: number[],
   opts: SearchIndexOptions = {},
 ): SearchIndex {
-  const tokenizer = opts.tokenizer ?? createIcuTokenizer();
   const docs: SearchSectionDoc[] = [];
   const lineOwner = new Map<number, string>();
   const anchorable = new Map<string, IndexedNode>();
@@ -65,19 +106,8 @@ export function buildSearchIndex(
   const depthByDocId = new Map<string, number>();
 
   const addDoc = (id: string, lines: number[]): void => {
-    const tf = new Map<string, number>();
-    const wordTf = new Map<string, number>();
-    for (const n of lines) {
-      lineOwner.set(n, id);
-      const text = sliceLines(source, lineStarts, n, n);
-      for (const t of indexTokens(text)) {
-        tf.set(t, (tf.get(t) ?? 0) + 1);
-      }
-      for (const w of tokenizer.words(text)) {
-        wordTf.set(w, (wordTf.get(w) ?? 0) + 1);
-      }
-    }
-    docs.push({ id, lines, tf, wordTf });
+    for (const n of lines) lineOwner.set(n, id);
+    docs.push({ id, lines, tf: new Map(), wordTf: new Map() });
   };
 
   // 首标题前的散行（无标题文档 = 全文都在此）：可搜索，无锚点
@@ -102,24 +132,12 @@ export function buildSearchIndex(
   };
   walk(roots, 1);
 
-  const docFreq = new Map<string, number>();
-  const wordDocFreq = new Map<string, number>();
-  const vocab = new Set<string>();
-  for (const doc of docs) {
-    for (const t of doc.tf.keys()) {
-      vocab.add(t);
-      docFreq.set(t, (docFreq.get(t) ?? 0) + 1);
-    }
-    for (const w of doc.wordTf.keys()) {
-      wordDocFreq.set(w, (wordDocFreq.get(w) ?? 0) + 1);
-    }
-  }
-  return {
+  const index: SearchIndex = {
     docs,
     lineOwner,
-    docFreq,
-    wordDocFreq,
-    vocab,
+    docFreq: new Map(),
+    wordDocFreq: new Map(),
+    vocab: new Set(),
     anchorable,
     titleLineDepth,
     depthByDocId,
@@ -128,7 +146,14 @@ export function buildSearchIndex(
     codeSpans: [...(opts.codeSpans ?? [])],
     strongSpans: [...(opts.strongSpans ?? [])],
     urlSpans: [...(opts.urlSpans ?? [])],
+    searchTermsReady: false,
+    wordTermsReady: false,
   };
+  if (!opts.lazy) {
+    ensureSearchTerms(index);
+    ensureWordTerms(index, opts.tokenizer);
+  }
+  return index;
 }
 
 export interface SearchHit {
@@ -388,6 +413,7 @@ export function runSearch(
   if (!parsed.ok) return { hits: [], terms: [] };
   const spec = parsed.spec;
   if (spec.mode === "regex") return { hits: runRegexSearch(index, spec.regex, rank), terms: [] };
+  ensureSearchTerms(index);
   if (!spec.usedSyntax) return runPlainSearch(index, query, caseSensitive, rank);
   return runTermSearch(index, spec, caseSensitive, rank);
 }

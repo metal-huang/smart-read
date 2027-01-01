@@ -260,6 +260,10 @@ export interface SearchIndex {
    * 仅服务大纲 tags 扣除 URL 路径与查询串噪声；搜索打分不读它。
    */
   urlSpans?: CodeSpan[];
+  /** 检索侧 bigram/单字词表（tf/docFreq/vocab）是否已填充；惰性骨架初建时为 false */
+  searchTermsReady?: boolean;
+  /** 词级词频表（wordTf/wordDocFreq）是否已填充；惰性骨架初建时为 false */
+  wordTermsReady?: boolean;
 }
 
 /** 解析产物（进程级共享缓存条目）：按 docKey + 版本材料键控，跨调用复用 */
@@ -324,11 +328,11 @@ export interface ParsedDoc {
    * UTF-16/GB18030/探测编码各带一句，由 outline/section/search 三条响应回带。
    */
   encodingNotice?: string;
-  /** 折叠后的呈现序列（随文档版本缓存，使翻页请求为 O(窗)） */
-  outline: RenderedOutline;
-  /** 按节搜索索引（随文档版本缓存，大纲 tags 与搜索打分共用） */
+  /** 折叠后的呈现序列（首次请求 outline 时惰性构建并随文档版本缓存，使后续翻页请求为 O(窗)） */
+  outline?: RenderedOutline;
+  /** 按节搜索索引骨架（词表按需惰性填充并随文档版本缓存，大纲 tags 与搜索打分按需各取所需） */
   search: SearchIndex;
-  /** 内存记账权重（字节）：解析缓存按它做字节上限淘汰 */
+  /** 内存记账权重（字节）：解析缓存按它做字节上限淘汰，惰性补建词表时同步累加 */
   weightBytes: number;
   /** 缓存簿记：最后一次被访问的时刻，驱动空闲 TTL 与 LRU */
   lastAccess: number;

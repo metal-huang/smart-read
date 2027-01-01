@@ -74,6 +74,29 @@ export class ParseCache {
     this.entries.set(key, doc);
     this.bytes += doc.weightBytes;
     this.dropOtherVersions(doc.docKey, key);
+    this.evictOverBudget();
+  }
+
+  /**
+   * 惰性补建词表后的增量字节记账：同步更新条目自身 `weightBytes`；
+   * 若该条目当前仍在缓存表内，累进总字节账并按预算执行 LRU 淘汰（已被淘汰或单条未入表的对象不污染总账）。
+   */
+  grow(doc: ParsedDoc, deltaBytes: number): void {
+    if (deltaBytes <= 0) return;
+    doc.weightBytes += deltaBytes;
+    let inCache = false;
+    for (const entry of this.entries.values()) {
+      if (entry === doc) {
+        inCache = true;
+        break;
+      }
+    }
+    if (!inCache) return;
+    this.bytes += deltaBytes;
+    this.evictOverBudget();
+  }
+
+  private evictOverBudget(): void {
     // 队首即最久未访问者；单条就超预算时队首正是刚放入的自己 ⇒ 淘汰自己、不缓存，
     // 避免单条击穿并发字节预算（巨型文档应由入口 maxFileSizeBytes 拦截）。
     while (this.bytes > CONFIG.parseCacheByteBudget) {

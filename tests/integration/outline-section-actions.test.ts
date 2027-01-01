@@ -1224,3 +1224,79 @@ describe("§7.3 G 组安全边界（M2 之前任意文件皆可读）", () => {
     expect(entries[0]!.line_range[0]).toBe(1);
   });
 });
+
+describe("按需惰性建索引与大纲呈现（CLI / 单工具直达路径跳过无关分词）", () => {
+  it("section → regex search → term search → outline 分阶段惰性累加缓存权重，且与 outline 先行的结果及终态权重逐字全等", async () => {
+    const absentCfg = join(TMP, "absent-lazy-config.json");
+    const rtLazy = new Runtime({ configPath: absentCfg });
+    const { client: lazyClient } = await setup(rtLazy);
+
+    // 1. 冷直读普通章节：仅建语法树与行归属骨架，不建 bigram 词表也不跑 ICU 词切
+    const secEnv = await section(lazyClient, BIG_DOC, 1, { doc_version: "unverified" });
+    expect(secEnv.error).toBeUndefined();
+    const skeletonWeight = rtLazy.parseCache.weightBytes;
+    expect(skeletonWeight).toBeGreaterThan(0);
+
+    // 2. 正则搜索：只扫行骨架，不触发任何词表填充，缓存权重保持骨架水位不变
+    const regexEnv = await search(lazyClient, BIG_DOC, "/platform/");
+    expect(regexEnv.error).toBeUndefined();
+    expect(rtLazy.parseCache.weightBytes).toBe(skeletonWeight);
+
+    // 3. 词检索：按需填充 bigram/unigram 词表，仍跳过 ICU 词切与大纲渲染
+    const termEnv = await search(lazyClient, BIG_DOC, "platform");
+    expect(termEnv.error).toBeUndefined();
+    const afterSearchWeight = rtLazy.parseCache.weightBytes;
+    expect(afterSearchWeight).toBeGreaterThan(skeletonWeight);
+
+    // 4. 取大纲：按需补建 ICU 词频表 + tags + 折叠呈现序列
+    const outlineAfter = await outline(lazyClient, BIG_DOC);
+    expect(outlineAfter.error).toBeUndefined();
+    const fullWeight = rtLazy.parseCache.weightBytes;
+    expect(fullWeight).toBeGreaterThan(afterSearchWeight);
+
+    // 对照组：传统 outline 先行路径（此时跳过 bigram 检索词表，权重介于骨架与全满之间）
+    const rtEagerOutline = new Runtime({ configPath: absentCfg });
+    const { client: eagerClient } = await setup(rtEagerOutline);
+    const outlineFirst = await outline(eagerClient, BIG_DOC);
+    expect(rtEagerOutline.parseCache.weightBytes).toBeGreaterThan(skeletonWeight);
+    expect(rtEagerOutline.parseCache.weightBytes).toBeLessThan(fullWeight);
+
+    // 再跑一次词检索后，两条不同调用顺序的终态缓存权重与交付产物逐字节收敛全等
+    const termAfterOutline = await search(eagerClient, BIG_DOC, "platform");
+    expect(rtEagerOutline.parseCache.weightBytes).toBe(fullWeight);
+    expect(outlineAfter.payload).toEqual(outlineFirst.payload);
+    expect(termEnv.payload).toEqual(termAfterOutline.payload);
+  });
+
+  it("超长平铺节无加粗、无链接、无句末标点时，paragraph_map 第 4 档词频兜底按需触发 ICU 词频并产出与预热后一致的线索", async () => {
+    const noPunctDoc = `${TMP}lazy-wordclue-giant.md`;
+    // 构造超 18KB 的单叶子节，每段纯空格分隔词且无任何句末标点/加粗/链接，必落入 wordClue 第 4 档
+    const paras = Array.from({ length: 45 }, (_, i) => {
+      const anchor = WORDS[i % WORDS.length];
+      return (
+        `${anchor} ${anchor} ${anchor} ` +
+        Array.from({ length: 65 }, (__, j) => WORDS[(i + j) % WORDS.length]).join(" ")
+      );
+    });
+    writeFileSync(noPunctDoc, `# 纯词长节\n\n${paras.join("\n\n")}\n`, "utf8");
+
+    const absentCfg = join(TMP, "absent-wordclue-config.json");
+    const rtColdSection = new Runtime({ configPath: absentCfg });
+    const { client: coldClient } = await setup(rtColdSection);
+    const coldSec = await section(coldClient, noPunctDoc, 1, { doc_version: "unverified" });
+    expect(coldSec.error).toBeUndefined();
+
+    const rtAfterOutline = new Runtime({ configPath: absentCfg });
+    const { client: warmClient } = await setup(rtAfterOutline);
+    const ov = await outline(warmClient, noPunctDoc);
+    const warmSec = await section(warmClient, noPunctDoc, 1, { doc_version: ov.doc_version });
+    expect(warmSec.error).toBeUndefined();
+
+    // 无论是否先调过 outline，paragraph_map 词频兜底选出的线索逐字一致，且冷直读已将 wordTf 计入缓存权重
+    const coldMap = (coldSec.payload as { paragraph_map?: unknown }).paragraph_map;
+    const warmMap = (warmSec.payload as { paragraph_map?: unknown }).paragraph_map;
+    expect(coldMap).toBeDefined();
+    expect(coldMap).toEqual(warmMap);
+    expect(rtColdSection.parseCache.weightBytes).toBe(rtAfterOutline.parseCache.weightBytes);
+  });
+});

@@ -15,6 +15,7 @@ import { takeChars } from "../util/text/codePoints.js";
 import { sliceLines } from "../util/text/sliceLines.js";
 import { isWordCandidate, type WordFilterContext } from "../util/text/wordFilter.js";
 import { CONFIG } from "../config.js";
+import { ensureWordTerms } from "./searchIndex.js";
 
 export interface TagOptions {
   /** 每节最多输出的 tag 数 */
@@ -254,6 +255,7 @@ export function buildAllTags(
   opts: TagOptions,
   tokenizer: WordTokenizer = createIcuTokenizer(),
 ): Map<string, string[]> {
+  ensureWordTerms(index, tokenizer);
   const out = new Map<string, string[]>();
   const dropCodeWords = CONFIG.searchTagCodeWordsDrop;
   const lineOf = (n: number): string => sliceLines(index.source, index.lineStarts, n, n);

@@ -22,12 +22,12 @@ import { parseStructure } from "../pipeline/structureParser.js";
 import { scoreStructure } from "../pipeline/structureScorer.js";
 import type { PathAnchor } from "../roots.js";
 import type { Runtime } from "../runtime.js";
-import { buildSearchIndex } from "../search/searchIndex.js";
+import { buildSearchIndex, ensureSearchTerms, ensureWordTerms } from "../search/searchIndex.js";
 import { buildAllTags } from "../search/outlineTags.js";
 import { makeDocVersion, parseCacheKey, parsedWeight } from "../session/parseCache.js";
 import { displayPath } from "../util/path/displayPath.js";
 import { stripHeadingHashes } from "../util/text/stripHeadingHashes.js";
-import type { Envelope, IndexedNode, ParsedDoc, StructureLevel, ToolName } from "../types.js";
+import type { Envelope, IndexedNode, ParsedDoc, RenderedOutline, StructureLevel, ToolName } from "../types.js";
 
 /** 主题线索：首个根标题纯文本（剥 "# " 前缀），无标题或降级文档用文件名 */
 function deriveTitle(roots: IndexedNode[], absPath: string, structureLevel: StructureLevel): string {
@@ -170,21 +170,26 @@ function decodeLoadedBytes(
   return { ok: true, text: decoded.text, encoding: decoded.encoding, notice: decoded.notice };
 }
 
-/** 解析单份文档并构建进程级共享的解析产物（大纲呈现、搜索索引与 tags 随文档版本一次建好并缓存） */
-function buildParsedDoc(
-  absPath: string,
-  docKey: string,
-  docVersion: string,
-  mtimeMs: number,
-  sizeBytes: number,
-  source: string,
-  firstLineInToc: boolean,
-  firstLineChars: number,
-  tagTokenizer: Runtime["tagTokenizer"],
-  scoreEnabled: boolean,
-  encoding: string,
-  encodingNotice?: string,
-): { doc: ParsedDoc; parseMs: number } {
+const roundMs = (ms: number): number => Math.round(ms * 100) / 100;
+
+interface BuildParsedDocInput {
+  absPath: string;
+  docKey: string;
+  docVersion: string;
+  mtimeMs: number;
+  sizeBytes: number;
+  source: string;
+  scoreEnabled: boolean;
+  encoding: string;
+  encodingNotice?: string;
+}
+
+/**
+ * 解析单份文档并构建进程级共享的基础产物（语法树、章节索引与属主行骨架）。
+ * 检索词表（bigram）与词级词频/大纲呈现（ICU + tags + outline）留待对应工具按需惰性填充并挂回本条目。
+ */
+function buildParsedDoc(input: BuildParsedDocInput): { doc: ParsedDoc; parseMs: number } {
+  const { absPath, docKey, docVersion, mtimeMs, sizeBytes, source, scoreEnabled, encoding, encodingNotice } = input;
   const t0 = performance.now();
   const empty = source.trim().length === 0;
   const parse = parseStructure(source);
@@ -194,15 +199,13 @@ function buildParsedDoc(
   // 结构质量评分关闭时不计算也不占缓存
   const score = empty || !scoreEnabled ? undefined : scoreStructure(parse, totalBytes);
   const lineStarts = buildLineStarts(source);
-  // search 索引与大纲 tags 同源同建并随解析产物缓存；传入代码/加粗/链接区间供权重与过滤使用
   const search = buildSearchIndex(indexed.roots, source, lineStarts, {
-    tokenizer: tagTokenizer,
     codeSpans: parse.codeSpans,
     strongSpans: parse.strongSpans,
     urlSpans: parse.urlSpans,
+    lazy: true,
   });
   search.frontmatterRange = parse.frontmatterRange;
-  const tags = buildAllTags(search, { maxTags: CONFIG.searchTagsMax, maxChars: CONFIG.searchTagChars }, tagTokenizer);
   const doc: ParsedDoc = {
     docVersion,
     absPath,
@@ -229,27 +232,58 @@ function buildParsedDoc(
     encoding: encoding.toLowerCase(),
     // 非 UTF-8 解码公告在同字节同编码下稳定，随解析产物缓存供三工具共用
     encodingNotice,
-    // 折叠后的呈现序列随文档版本缓存，翻页只付窗口成本；缓存按 Runtime 实例持有，不会跨配置串味
-    outline: renderOutline(
-      indexed.roots,
-      totalBytes,
-      {
-        degraded: structureLevel === "paragraphs",
-        firstLineInToc,
-        firstLineChars,
-      },
-      tags,
-    ),
     search,
     weightBytes: parsedWeight(source.length, indexed.index.size, {
-      // wordTf 与 bigram tf 并存于缓存条目，字节记账同时计入两份词表
-      termEntries: search.docs.reduce((sum, d) => sum + d.tf.size + d.wordTf.size, 0),
+      termEntries: 0,
       lines: search.lineOwner.size,
-      vocabSize: search.vocab.size,
+      vocabSize: 0,
     }),
     lastAccess: Date.now(),
   };
-  return { doc, parseMs: Math.round((performance.now() - t0) * 100) / 100 };
+  return { doc, parseMs: roundMs(performance.now() - t0) };
+}
+
+/** 按需填充检索侧 bigram/单字词表并同步累加缓存字节预算；返回本次增量耗时（毫秒） */
+export function ensureDocSearchTerms(p: ParsedDoc, rt: Runtime): number {
+  if (p.search.searchTermsReady !== false) return 0;
+  const t0 = performance.now();
+  ensureSearchTerms(p.search);
+  const termEntries = p.search.docs.reduce((sum, d) => sum + d.tf.size, 0);
+  rt.parseCache.grow(p, parsedWeight(0, 0, { termEntries, lines: 0, vocabSize: p.search.vocab.size }));
+  return roundMs(performance.now() - t0);
+}
+
+/** 按需填充词级词频表（`wordTf` / `wordDocFreq`）并同步累加缓存字节预算；返回本次增量耗时（毫秒） */
+export function ensureDocWordTerms(p: ParsedDoc, rt: Runtime): number {
+  if (p.search.wordTermsReady !== false) return 0;
+  const t0 = performance.now();
+  ensureWordTerms(p.search, rt.tagTokenizer);
+  const termEntries = p.search.docs.reduce((sum, d) => sum + d.wordTf.size, 0);
+  rt.parseCache.grow(p, parsedWeight(0, 0, { termEntries, lines: 0, vocabSize: 0 }));
+  return roundMs(performance.now() - t0);
+}
+
+/** 按需构建大纲 `[tags]` 与折叠呈现序列并挂回缓存条目；已存在时 O(1) 直接复用 */
+export function ensureDocOutline(p: ParsedDoc, rt: Runtime): { outline: RenderedOutline; addedMs: number } {
+  if (p.outline !== undefined) return { outline: p.outline, addedMs: 0 };
+  const t0 = performance.now();
+  ensureDocWordTerms(p, rt);
+  const tags = buildAllTags(
+    p.search,
+    { maxTags: CONFIG.searchTagsMax, maxChars: CONFIG.searchTagChars },
+    rt.tagTokenizer,
+  );
+  p.outline = renderOutline(
+    p.roots,
+    p.totalBytes,
+    {
+      degraded: p.structureLevel === "paragraphs",
+      firstLineInToc: rt.policy.convenience.outlineFirstLineEnabled,
+      firstLineChars: rt.policy.convenience.outlineFirstLineChars,
+    },
+    tags,
+  );
+  return { outline: p.outline, addedMs: roundMs(performance.now() - t0) };
 }
 
 export interface LoadedDocContext {
@@ -390,20 +424,17 @@ async function loadDocByPath(
         envelope: businessFailure(tool, decoded.reason, [outlineHint("<markdown_file_path>")], rt.metricsSink),
       };
     }
-    const built = buildParsedDoc(
+    const built = buildParsedDoc({
       absPath,
       docKey,
       docVersion,
-      Number(statResult.mtimeMs),
-      Number(statResult.size),
-      decoded.text,
-      rt.policy.convenience.outlineFirstLineEnabled,
-      rt.policy.convenience.outlineFirstLineChars,
-      rt.tagTokenizer,
-      rt.policy.convenience.structureQualityEnabled,
-      decoded.encoding,
-      decoded.notice,
-    );
+      mtimeMs: Number(statResult.mtimeMs),
+      sizeBytes: Number(statResult.size),
+      source: decoded.text,
+      scoreEnabled: rt.policy.convenience.structureQualityEnabled,
+      encoding: decoded.encoding,
+      encodingNotice: decoded.notice,
+    });
     parsed = built.doc;
     parseMs = built.parseMs;
     rt.parseCache.put(cacheKey, parsed);

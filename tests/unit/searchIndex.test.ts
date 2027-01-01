@@ -233,3 +233,33 @@ describe("大小写敏感开关（runSearch caseSensitive，2026-11-16）", () =
     expect(runSearch(idx, "装", true).hits).toEqual(runSearch(idx, "装", false).hits);
   });
 });
+
+describe("惰性词表填充（lazy: true，按需解耦检索词表与 ICU 词级切词）", () => {
+  const buildLazy = (text: string) => {
+    const indexed = indexSections(parseStructure(text));
+    return buildSearchIndex(indexed.roots, text, buildLineStarts(text), { lazy: true });
+  };
+
+  it("lazy=true 仅建行归属与锚点骨架，正则搜索不触发任何分词，词搜索只建 tf 不跑 ICU 词切", () => {
+    const lazy = buildLazy(DOC);
+    expect(lazy.searchTermsReady).toBe(false);
+    expect(lazy.wordTermsReady).toBe(false);
+    expect(lazy.docFreq.size).toBe(0);
+    expect(lazy.wordDocFreq.size).toBe(0);
+    expect(lazy.vocab.size).toBe(0);
+    expect(lazy.lineOwner.get(6)).toBe(lazy.lineOwner.get(5));
+
+    // 正则模式只读骨架，两套词表均保持未构建
+    const regexHits = runSearch(lazy, "/install/").hits;
+    expect(regexHits.map((h) => h.line)).toEqual([4, 6]);
+    expect(lazy.searchTermsReady).toBe(false);
+    expect(lazy.wordTermsReady).toBe(false);
+
+    // 词检索按需填充 bigram/unigram 词表，但仍不触发 ICU 词级切词
+    const termHits = runSearch(lazy, "install").hits;
+    expect(termHits).toEqual(runSearch(buildIndex(DOC), "install").hits);
+    expect(lazy.searchTermsReady).toBe(true);
+    expect(lazy.wordTermsReady).toBe(false);
+    expect(lazy.wordDocFreq.size).toBe(0);
+  });
+});

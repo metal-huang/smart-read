@@ -11,7 +11,14 @@ import {
   sectionOffsetHint,
   type EnvelopeInput,
 } from "../envelope.js";
-import { businessFailure, unresolvedFailure, withLoadedDoc, withNotice, type LoadedDocContext } from "./docLoad.js";
+import {
+  businessFailure,
+  ensureDocWordTerms,
+  unresolvedFailure,
+  withLoadedDoc,
+  withNotice,
+  type LoadedDocContext,
+} from "./docLoad.js";
 import { cwdAnchor, type PathAnchor } from "../roots.js";
 import { type Runtime } from "../runtime.js";
 import { type MetricsSink } from "../metrics.js";
@@ -167,8 +174,10 @@ interface SectionCandidateContext {
   anchorNotice?: string;
   /** paragraph_map 词频兜底用的词级切词器（复用 Runtime.tagTokenizer） */
   tokenizer: WordTokenizer;
-  /** 文档级 df 材料（直接复用 SearchIndex） */
-  wordDocFreq: ReadonlyMap<string, number>;
+  /** 文档级 df 材料（仅在第 4 档词频兜底时按需惰性构建并取回） */
+  resolveWordDocFreq: () => ReadonlyMap<string, number>;
+  /** 本次调用按需触发词频切词的增量耗时读取器 */
+  wordTermsMs: () => number;
   docCount: number;
 }
 
@@ -228,7 +237,7 @@ function buildSectionCandidate(contentBudget: ContentBudget, context: SectionCan
             startLine: node.lineRange[0],
             endLine: node.meta.directEndLine,
             tokenizer: context.tokenizer,
-            wordDocFreq: context.wordDocFreq,
+            resolveWordDocFreq: context.resolveWordDocFreq,
             docCount: context.docCount,
           },
           p.paragraphSpans,
@@ -252,7 +261,7 @@ function buildSectionCandidate(contentBudget: ContentBudget, context: SectionCan
     truncated: payload.truncated,
     cacheHit,
     continueCursor: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
-    parseMs,
+    parseMs: Math.round(((parseMs ?? 0) + context.wordTermsMs()) * 100) / 100,
   });
   return { payload, input, envelope: buildEnvelope(input) };
 }
@@ -483,6 +492,7 @@ function runVerifiedSection(
   if (!startResolved.ok) return startResolved.envelope;
 
   const depth = args.depth ?? 0;
+  let lazyWordMs = 0;
   const candidateContext: SectionCandidateContext = {
     p,
     node,
@@ -497,7 +507,11 @@ function runVerifiedSection(
     parseMs,
     anchorNotice: ctx.anchorNotice,
     tokenizer: rt.tagTokenizer,
-    wordDocFreq: p.search.wordDocFreq,
+    resolveWordDocFreq: () => {
+      lazyWordMs += ensureDocWordTerms(p, rt);
+      return p.search.wordDocFreq;
+    },
+    wordTermsMs: () => lazyWordMs,
     docCount: p.search.docs.length,
   };
 

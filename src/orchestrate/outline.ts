@@ -11,7 +11,7 @@ import {
   unfoldHint,
   type EnvelopeInput,
 } from "../envelope.js";
-import { businessFailure, frontmatterField, pushFrontmatterHint, withLoadedDoc } from "./docLoad.js";
+import { businessFailure, ensureDocOutline, frontmatterField, pushFrontmatterHint, withLoadedDoc } from "./docLoad.js";
 import { cwdAnchor, type PathAnchor } from "../roots.js";
 import { type Runtime } from "../runtime.js";
 import { maxTreeDepth } from "../pipeline/treeNav.js";
@@ -21,7 +21,7 @@ import {
   type OutlineLimits,
   type OutlineWindow,
 } from "../pipeline/outlineRender.js";
-import { type Envelope, type OutlineArgs, type ParsedDoc } from "../types.js";
+import { type Envelope, type OutlineArgs, type ParsedDoc, type RenderedOutline } from "../types.js";
 
 export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: PathAnchor = cwdAnchor): Promise<Envelope> {
   return withLoadedDoc({ args, rt, anchor, tool: "smart_read_outline" }, (ctx) => {
@@ -38,6 +38,9 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
       );
     }
 
+    const { outline: rendered, addedMs } = ensureDocOutline(p, rt);
+    const totalParseMs = Math.round((parseMs + addedMs) * 100) / 100;
+
     // 管线顺序：先按已缓存的折叠呈现序列截窗，再按整次响应字节上限回校
     const limits: OutlineLimits = { maxBytes: CONFIG.outlineWindowMaxBytes, maxLines: CONFIG.outlineWindowMaxLines };
     const firstLineChars = rt.policy.convenience.outlineFirstLineChars;
@@ -48,25 +51,26 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
       outlineEnvelope({
         docVersion,
         p,
+        rendered,
         cacheHit,
         window,
         fromLine,
         isFirstWindow,
         firstLineChars,
-        parseMs,
+        parseMs: totalParseMs,
         envelopeOnly,
         frontmatterRaw: includeFrontmatterRaw,
         includeHints,
       });
     // 主闸量的是整次响应的 JSON UTF-8 字节，撞闸时迭代回校实算 reserve；遥测只记最终交付响应
-    let window = paginateOutline(p.outline.entries, args.outline_from_line, limits, firstLineChars);
+    let window = paginateOutline(rendered.entries, args.outline_from_line, limits, firstLineChars);
     let built = build(window, args.outline_from_line);
     for (let round = 0; round < 2; round++) {
       const bytes = Buffer.byteLength(JSON.stringify(built.envelope), "utf8");
       if (bytes <= limits.maxBytes) break;
       const reserve = bytes - Buffer.byteLength(renderOutlineLines(window.entries, firstLineChars), "utf8");
       window = paginateOutline(
-        p.outline.entries,
+        rendered.entries,
         args.outline_from_line,
         { ...limits, maxBytes: limits.maxBytes - reserve },
         firstLineChars,
@@ -86,8 +90,7 @@ export async function handleOutline(args: OutlineArgs, rt: Runtime, anchor: Path
 }
 
 /** 盈亏节数：读 k 节走本服务更省，超过就整读更省。空文档/无节文档钳到 1 */
-function breakEvenSections(p: ParsedDoc): number {
-  const totalSections = p.outline.totalEntries;
+function breakEvenSections(p: ParsedDoc, totalSections: number): number {
   // D 取磁盘原始字节 sizeBytes（与 file_meta.size_bytes 同源），与调用方看到的文件体积一致
   const docBytes = p.sizeBytes;
   if (docBytes <= 0 || totalSections <= 0) return 1;
@@ -101,15 +104,23 @@ function costSentence(k: number, unit: string): string {
   return `Each call here adds about ${kb} KB of metadata before content, so reading more than about ${k} ${unit}${k === 1 ? "" : "s"} of this file costs more than reading it whole.`;
 }
 
+interface ReadingGuideInput {
+  p: ParsedDoc;
+  totalSections: number;
+  isFirstWindow: boolean;
+  pagingNote: string;
+  envelopeOnly: boolean;
+}
+
 /**
  * 阅读成本判据：k* = N×D / (D + N×E)（按节读与整读的盈亏平衡点）。
  * 仅在首窗且非 40KB 兜底分支输出，避免续读窗重复付固定字节成本。
  */
-function readingGuide(p: ParsedDoc, isFirstWindow: boolean, pagingNote: string, envelopeOnly: boolean): string {
+function readingGuide({ p, totalSections, isFirstWindow, pagingNote, envelopeOnly }: ReadingGuideInput): string {
   if (!isFirstWindow || envelopeOnly) return pagingNote.trimStart();
   if (p.structureLevel === "none")
     return `No sections were extracted from this file; reading it directly is the only option.${pagingNote}`;
-  const k = breakEvenSections(p);
+  const k = breakEvenSections(p, totalSections);
   // 无标题档沿用同一套 k* 分档（单位换成 chunk），先说明目录条目是段落组而非章节
   if (p.structureLevel === "paragraphs") {
     const fact = "No heading structure; content is grouped into paragraph chunks.";
@@ -135,6 +146,7 @@ function readingGuide(p: ParsedDoc, isFirstWindow: boolean, pagingNote: string, 
 interface OutlineResponseInput {
   docVersion: string;
   p: ParsedDoc;
+  rendered: RenderedOutline;
   cacheHit: boolean;
   window: OutlineWindow;
   fromLine?: number;
@@ -152,6 +164,7 @@ interface OutlineResponseInput {
 function outlineEnvelope({
   docVersion,
   p,
+  rendered,
   cacheHit,
   window,
   fromLine,
@@ -162,7 +175,6 @@ function outlineEnvelope({
   frontmatterRaw = false,
   includeHints = false,
 }: OutlineResponseInput): { input: EnvelopeInput; envelope: Envelope } {
-  const rendered = p.outline;
   const degraded = p.structureLevel === "paragraphs";
   const totalSections = rendered.totalEntries;
   const pagingNote = window.truncated
@@ -201,7 +213,7 @@ function outlineEnvelope({
     structure_quality: p.score
       ? { score: p.score.score, strategy_hint: p.score.strategy_hint, metrics: p.score.metrics }
       : undefined,
-    reading_guide: readingGuide(p, isFirstWindow, pagingNote, envelopeOnly),
+    reading_guide: readingGuide({ p, totalSections, isFirstWindow, pagingNote, envelopeOnly }),
   };
 
   const hints: string[] = [];

@@ -159,6 +159,9 @@ function sentenceClue(raw: string, request: ParagraphMapRequest): string | undef
 
 /** ④ 词频 top 词兜底 */
 function wordClue(raw: string, request: ParagraphMapRequest): string | undefined {
+  if (request.wordDocFreq === undefined && request.resolveWordDocFreq !== undefined) {
+    request.wordDocFreq = request.resolveWordDocFreq();
+  }
   const top = topWordClue(raw, raw, request.tokenizer, request);
   return top === undefined ? undefined : capClue(top, request.tokenizer, CONFIG.paragraphMapClueMaxChars);
 }
@@ -178,6 +181,8 @@ export interface ParagraphMapRequest extends WordFilterContext {
   /** 本节直接内容的起止源行号（1-based inclusive；起 = 标题行，止 = directEndLine） */
   startLine: number;
   endLine: number;
+  /** 仅在采样段落无加粗、无链接且无句末标点、落入第 4 级词频兜底时才惰性求值全文词级 df */
+  resolveWordDocFreq?: () => ReadonlyMap<string, number>;
 }
 
 /** 段落候选：先只算 cheap 的规模信息，clue 惰性到被采样到时才算（避免为未展示的段落付解析/分词成本） */

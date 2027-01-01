@@ -20,7 +20,7 @@ export interface RequestMetric {
   size_bytes?: number;
   /** 续读游标：section 为字符偏移，outline 为行号；无续读时缺省 */
   continue_cursor?: number;
-  /** 解析耗时（毫秒），缓存命中时为 0 */
+  /** 解析与按需索引补建耗时（毫秒），完全复用已缓存产物时为 0 */
   parse_ms?: number;
   /** 呈现形态：outline 记 form/encoding；search 记命中数与生效参数（永不记查询原文）；section 缺省 */
   presentation?: string;

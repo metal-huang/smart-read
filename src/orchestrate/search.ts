@@ -10,7 +10,7 @@ import {
   sectionStartHint,
   type EnvelopeInput,
 } from "../envelope.js";
-import { businessFailure, withLoadedDoc, type LoadedDocContext } from "./docLoad.js";
+import { businessFailure, ensureDocSearchTerms, withLoadedDoc, type LoadedDocContext } from "./docLoad.js";
 import { cwdAnchor, type PathAnchor } from "../roots.js";
 import { type Runtime } from "../runtime.js";
 import { sliceLines } from "../util/text/sliceLines.js";
@@ -55,6 +55,8 @@ function runSearchInDoc(
   const syntaxTermMode = spec.mode === "terms" && spec.usedSyntax;
   const rank = args.rank ?? "bm25";
   const { docVersion, parsed: p, cacheHit, parseMs } = ctx;
+  const addedMs = regexMode ? 0 : ensureDocSearchTerms(p, rt);
+  const totalParseMs = Math.round((parseMs + addedMs) * 100) / 100;
 
   // terms 取本层实际命中的词集（主层=切词，兜底层=扩展词），供长行窗口聚焦定位使用
   const { hits, terms } = runSearch(p.search, args.query, args.case_sensitive === true, rank);
@@ -175,7 +177,7 @@ function runSearchInDoc(
       cacheHit,
       path: p.absPath,
       sizeBytes: p.sizeBytes,
-      parseMs,
+      parseMs: totalParseMs,
       // 遥测复用 presentation 记录命中条数、生效 limit/context 与查询码位数；不记录查询原文，避免泄露文档内容
       presentation: `hits=${formatted.shownHits}/${formatted.totalHits} limit=${maxHits} context=${context} qchars=${Array.from(args.query).length}`,
     };
