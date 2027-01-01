@@ -24,32 +24,182 @@ const INSTRUCTIONS = `SmartRead is the preferred way to read Markdown documents 
 - smart_read_section: reads one section via its anchor. path anchors the document; doc_version is the CAS stamp from the previous response (verbatim; mismatch = call fails — re-fetch the outline). Lines before the first heading return the preamble area verbatim.
 - smart_read_search: structure-aware in-document search, the Grep counterpart. Hit lines are valid anchors for smart_read_section drill-down. Case-insensitive, fully offline, single-document scope.`;
 
-/** 与 zod 校验一一对应的对外契约 */
-const TOOLS: Array<{
+/**
+ * 工具参数的单一事实源：每个参数只声明一次，同时派生对外的 JSON Schema（properties / required）
+ * 与运行时的 zod strict 校验器，避免两份手写定义漂移。
+ */
+type StringParamSpec = {
+  type: "string";
+  description: string;
+  required?: boolean;
+  requiredMessage?: string;
+  nonEmptyMessage: string;
+  maxCodepoints?: number;
+  maxCodepointsMessage?: string;
+  superRefine?: (value: string, ctx: z.RefinementCtx) => void;
+};
+
+type IntegerParamSpec = {
+  type: "integer";
+  description: string;
+  required?: boolean;
+  min?: number;
+  minMessage?: string;
+  max?: number;
+  default?: number;
+};
+
+type BooleanParamSpec = {
+  type: "boolean";
+  description: string;
+  required?: boolean;
+  default?: boolean;
+};
+
+type EnumParamSpec = {
+  type: "enum";
+  values: readonly [string, ...string[]];
+  description: string;
+  required?: boolean;
+};
+
+type ParamSpec = StringParamSpec | IntegerParamSpec | BooleanParamSpec | EnumParamSpec;
+
+function withinCodepoints(value: string, max: number): boolean {
+  let count = 0;
+  for (const cp of value) {
+    void cp;
+    if (++count > max) return false;
+  }
+  return true;
+}
+
+function toJsonSchemaProperty(spec: ParamSpec): Record<string, unknown> {
+  if (spec.type === "string") {
+    return {
+      type: "string",
+      ...(spec.maxCodepoints !== undefined ? { maxLength: spec.maxCodepoints } : {}),
+      description: spec.description,
+    };
+  }
+  if (spec.type === "integer") {
+    return {
+      type: "integer",
+      ...(spec.min !== undefined ? { minimum: spec.min } : {}),
+      ...(spec.max !== undefined ? { maximum: spec.max } : {}),
+      ...(spec.default !== undefined ? { default: spec.default } : {}),
+      description: spec.description,
+    };
+  }
+  if (spec.type === "boolean") {
+    return {
+      type: "boolean",
+      ...(spec.default !== undefined ? { default: spec.default } : {}),
+      description: spec.description,
+    };
+  }
+  return {
+    type: "string",
+    enum: [...spec.values],
+    description: spec.description,
+  };
+}
+
+function stringParamToZod(spec: StringParamSpec): z.ZodTypeAny {
+  let schema: z.ZodTypeAny = z
+    .string(spec.requiredMessage ? { required_error: spec.requiredMessage } : undefined)
+    .min(1, spec.nonEmptyMessage);
+  if (spec.maxCodepoints !== undefined) {
+    const limit = spec.maxCodepoints;
+    schema = schema.refine((s: string) => withinCodepoints(s, limit), {
+      message: spec.maxCodepointsMessage ?? `must contain at most ${limit} Unicode codepoints`,
+    });
+  }
+  if (spec.superRefine) {
+    schema = schema.superRefine(spec.superRefine);
+  }
+  return schema;
+}
+
+function integerParamToZod(spec: IntegerParamSpec): z.ZodTypeAny {
+  let num = z.number().int();
+  if (spec.min !== undefined) num = num.min(spec.min, spec.minMessage);
+  if (spec.max !== undefined) num = num.max(spec.max);
+  return num;
+}
+
+function toZodField(spec: ParamSpec): z.ZodTypeAny {
+  const base: z.ZodTypeAny =
+    spec.type === "string"
+      ? stringParamToZod(spec)
+      : spec.type === "integer"
+        ? integerParamToZod(spec)
+        : spec.type === "boolean"
+          ? z.boolean()
+          : z.enum(spec.values);
+  return spec.required ? base : base.optional();
+}
+
+interface ToolDef {
   name: ToolName;
   description: string;
   properties: Record<string, unknown>;
   required: string[];
   argsSchema: z.ZodTypeAny;
   handle: (args: unknown, rt: Runtime, anchor: RootsAnchor) => Promise<unknown>;
-}> = [
-  {
+}
+
+function defineTool(config: {
+  name: ToolName;
+  description: string;
+  params: Record<string, ParamSpec>;
+  refine?: { check: (args: Record<string, unknown>) => boolean; message: string };
+  handle: (args: unknown, rt: Runtime, anchor: RootsAnchor) => Promise<unknown>;
+}): ToolDef {
+  const properties: Record<string, unknown> = {};
+  const required: string[] = [];
+  const shape: Record<string, z.ZodTypeAny> = {};
+  for (const [key, spec] of Object.entries(config.params)) {
+    properties[key] = toJsonSchemaProperty(spec);
+    if (spec.required) required.push(key);
+    shape[key] = toZodField(spec);
+  }
+  const strictObj = z.object(shape).strict();
+  const argsSchema: z.ZodTypeAny = config.refine
+    ? strictObj.refine(config.refine.check, { message: config.refine.message })
+    : strictObj;
+  return {
+    name: config.name,
+    description: config.description,
+    properties,
+    required,
+    argsSchema,
+    handle: config.handle,
+  };
+}
+
+/** 单源派生的三工具对外契约（JSON Schema 与 zod strict 校验同源生成） */
+const TOOLS: ToolDef[] = [
+  defineTool({
     name: "smart_read_outline",
     description: `For Markdown (.md/.markdown) files of >=200 lines or >=8 KB (or unknown size), use this BEFORE the built-in file reader. Returns a token-efficient outline: a tiny fraction of the full text for the first window, then drill into only the sections you need via smart_read_section (copy a line's heading or its start line). For locating content without reading, use smart_read_search directly. Skip this and read the file directly if you already know it is short (<200 lines AND <8 KB), non-Markdown, or the task requires verbatim full-text reading (full translation, proofreading, audit). path anchors the document (anchors carry no document identity); doc_version on continuation is the CAS stamp from the previous response (verbatim; mismatch = call fails — re-fetch the outline, never retry with stale coordinates). Responses carry structure_level (full/paragraphs/none — an informational grade, not a failure), continuation cursor when truncated, and doc_version for concurrency checks. Teaching call samples are omitted from next_actions_hint by default; pass include_hints=true to append copyable smart_read_section and smart_read_search examples. Large outlines fold below ${CONFIG.outlineFoldKeepLevels} levels, except that every direct child of a parent whose section child list would be capped remains present at any depth; descendants are decided per parent. Parameter details are in the schema; situational guidance arrives in response notices and hints. Full contract: docs/reference.md §3.`,
-    properties: {
+    params: {
       path: {
         type: "string",
+        required: true,
+        nonEmptyMessage: "path must not be empty",
         description:
           "Path to the target Markdown file (.md/.markdown). Absolute paths are used directly. Relative paths prefer client roots: exactly one existing match is read; multiple matches return candidates; zero matches report the roots and that the file was not found. Without roots support or with an empty roots list, resolution falls back to the server cwd and is reported in notices.",
       },
       outline_from_line: {
         type: "integer",
-        minimum: 1,
+        min: 1,
         description:
           "One-based source line that starts an outline continuation. When structure.truncated=true, pass structure.next_outline_from_line verbatim together with doc_version.",
       },
       doc_version: {
         type: "string",
+        nonEmptyMessage: "doc_version must not be empty",
         description:
           "CAS version stamp returned by a previous response. Required with outline_from_line; pass it verbatim. A mismatch invalidates the cursor and fails the call — restart from the first outline window.",
       },
@@ -66,129 +216,108 @@ const TOOLS: Array<{
           "Optional boolean, default false. When false (default), next_actions_hint omits the fixed teaching samples (a smart_read_section drill-down sample and a smart_read_search sample, plus the search sample when the outline window has no entries); functional hints are always kept (continuation cursor when truncated, frontmatter retrieval, and fold expansion), and next_actions_hint is omitted entirely when no hint remains. Set true to also append the copyable teaching samples verbatim.",
       },
     },
-    required: ["path"],
-    argsSchema: z
-      .object({
-        path: z.string().min(1, "path must not be empty"),
-        outline_from_line: z.number().int().min(1).optional(),
-        doc_version: z.string().min(1, "doc_version must not be empty").optional(),
-        frontmatter_raw: z.boolean().optional(),
-        include_hints: z.boolean().optional(),
-      })
-      .strict()
-      .refine((a) => a.outline_from_line === undefined || a.doc_version !== undefined, {
-        message:
-          "Missing doc_version: it is required when outline_from_line continues an outline; pass back the doc_version returned in the previous window verbatim",
-      }),
+    refine: {
+      check: (a) => a.outline_from_line === undefined || a.doc_version !== undefined,
+      message:
+        "Missing doc_version: it is required when outline_from_line continues an outline; pass back the doc_version returned in the previous window verbatim",
+    },
     handle: (args, rt, anchor) => handleOutline(args as OutlineArgs, rt, anchor),
-  },
-  {
+  }),
+  defineTool({
     name: "smart_read_section",
     description: `When you have an anchor from smart_read_outline or smart_read_search (a heading text or a line number) — or already know the heading — use this to read just that section, not the whole file. Skip this and read the file directly if you already know it is short (<200 lines AND <8 KB), non-Markdown, or the task requires verbatim full-text reading (full translation, proofreading, audit). path anchors the document (anchors carry no document identity); doc_version is the CAS stamp from the previous response (verbatim; mismatch = call fails — re-fetch the outline). Locate by heading (verbatim from the outline line) and/or section_line (the trailer's start number); with both, heading locates and the line cross-checks. A pre-heading line returns the whole preamble verbatim (not a section: section_path is null). depth=0 reads direct content; higher values include subsections within budget. Truncation uses content_offset. Children are a document-order prefix capped at ${CONFIG.sectionChildrenMaxCount} entries, ${CONFIG.sectionChildrenMaxCodepoints} codepoints, or ${CONFIG.sectionChildrenMaxBytes} UTF-8 bytes; children_truncated and children_outline_from_line give outline recovery. Responses include breadcrumb anchors, direct_bytes/subtree_bytes, and hints. Details in schema/notices; full contract: docs/reference.md §3.`,
-    properties: {
+    params: {
       heading: {
         type: "string",
-        maxLength: CONFIG.headingMaxChars,
+        nonEmptyMessage: "heading must not be empty (copy the heading text from the outline line, or use section_line)",
+        maxCodepoints: CONFIG.headingMaxChars,
+        maxCodepointsMessage: `heading must contain at most ${CONFIG.headingMaxChars} Unicode codepoints; use the outline's truncated display form or section_line for a longer source title`,
         description: `Heading text copied from an outline line, with or without its ATX # prefix. Exact text wins before looser matching. A shorter prefix may locate a truncated display title; if only trailer-stripped forms match, retry the same matching levels. Ambiguous matches return candidates instead of guessing. Outline titles truncate at 2000 codepoints and section title metadata at 200; these visible forms remain valid anchors. heading accepts at most ${CONFIG.headingMaxChars} Unicode codepoints; for a longer source title, use the outline's truncated display form or section_line. Provide heading and/or section_line; with both, heading locates and section_line cross-checks.`,
       },
       section_line: {
         type: "integer",
-        minimum: 1,
+        min: 1,
+        minMessage: "section_line must be a line number of at least 1",
         description:
           "One-based source line used to locate the section. For an outline anchor, use the start number in its {start-end ...} trailer. A search hit line is also valid. Provide heading and/or section_line; with both, section_line must be the section start and serves as a cross-check. Lines before the first heading select the preamble area.",
       },
       doc_version: {
         type: "string",
+        required: true,
+        requiredMessage: `Missing doc_version: pass the real stamp from the previous response, or exactly "${UNVERIFIED_DOC_VERSION}" to read the file now on disk without a version check. Omitting it is rejected`,
+        nonEmptyMessage: "doc_version must not be empty",
         description: `Required. Pass the previous response's real doc_version verbatim, or exactly "${UNVERIFIED_DOC_VERSION}" to skip the check and read the file now on disk. The response returns the real stamp, not "${UNVERIFIED_DOC_VERSION}"; pass that stamp back next time. Any other string fails the call. Omitting the field is still rejected.`,
       },
       depth: {
         type: "integer",
-        minimum: 0,
-        maximum: 6,
+        min: 0,
+        max: 6,
         default: 0,
         description: `Subsection expansion depth from 0 to 6; the default is 0. 0 returns only the section's direct content; 1 includes one subsection level; higher values recurse further. Body budget: depth=0 delivers at most ${CONFIG.sectionByteBudgetMaxCodepoints} codepoints / ${CONFIG.sectionByteBudget} bytes of direct content in one call; depth>=1 caps total expanded content at ${CONFIG.depthByteBudgetMaxCodepoints} codepoints / ${CONFIG.depthByteBudget} bytes; whichever cap is hit first truncates. Exceeding the budget truncates in document order and returns next_content_offset to resume. Omitted subsections are marked in children with omitted=true. The children navigation prefix has independent ${CONFIG.sectionChildrenMaxCount}-entry, ${CONFIG.sectionChildrenMaxCodepoints}-codepoint, and ${CONFIG.sectionChildrenMaxBytes}-byte caps; follow children_outline_from_line to smart_read_outline when children_truncated=true.`,
       },
       content_offset: {
         type: "integer",
-        minimum: 0,
+        min: 0,
         description:
           "Continuation offset within the section content. When truncated=true, pass next_content_offset verbatim to resume. If both content_offset and start_from_line are provided, content_offset wins.",
       },
       start_from_line: {
         type: "integer",
-        minimum: 1,
+        min: 1,
+        minMessage: "start_from_line must be a line number of at least 1",
         description:
           "One-based source line for entering an oversized section midstream. Delivery starts at that line's paragraph; earlier direct content is omitted and reported in notices. A line inside a subsection returns that subsection's anchor in notices. A line outside the section fails. content_offset takes precedence when both are provided.",
       },
       path: {
         type: "string",
+        required: true,
+        nonEmptyMessage: "path must not be empty",
         description:
           "Path to the target Markdown file. It identifies the document because an outline or search anchor carries no document identity. Absolute paths are used directly. Relative paths prefer client roots: one existing match is read, multiple matches return candidates, and zero matches report the roots and that the file was not found. Without roots support or with an empty roots list, resolution falls back to the server cwd and is reported in notices.",
       },
     },
-    required: ["path", "doc_version"],
-    argsSchema: z
-      .object({
-        heading: z
-          .string()
-          .min(1, "heading must not be empty (copy the heading text from the outline line, or use section_line)")
-          // 与 search query 同尺：for-of 按 Unicode 码位计数并在超限即停；.max 会数 UTF-16 码元。
-          .refine(
-            (s) => {
-              let count = 0;
-              for (const c of s) {
-                void c;
-                if (++count > CONFIG.headingMaxChars) return false;
-              }
-              return true;
-            },
-            {
-              message: `heading must contain at most ${CONFIG.headingMaxChars} Unicode codepoints; use the outline's truncated display form or section_line for a longer source title`,
-            },
-          )
-          .optional(),
-        section_line: z.number().int().min(1, "section_line must be a line number of at least 1").optional(),
-        doc_version: z
-          .string({
-            required_error: `Missing doc_version: pass the real stamp from the previous response, or exactly "${UNVERIFIED_DOC_VERSION}" to read the file now on disk without a version check. Omitting it is rejected`,
-          })
-          .min(1, "doc_version must not be empty"),
-        depth: z.number().int().min(0).max(6).optional(),
-        content_offset: z.number().int().min(0).optional(),
-        start_from_line: z.number().int().min(1, "start_from_line must be a line number of at least 1").optional(),
-        path: z.string().min(1, "path must not be empty"),
-      })
-      .strict()
-      .refine((a) => a.heading !== undefined || a.section_line !== undefined, {
-        message:
-          "Provide heading and/or section_line: copy the heading text from the outline line, or the start number in its {start-end} trailer",
-      }),
+    refine: {
+      check: (a) => a.heading !== undefined || a.section_line !== undefined,
+      message:
+        "Provide heading and/or section_line: copy the heading text from the outline line, or the start number in its {start-end} trailer",
+    },
     handle: (args, rt, anchor) => handleSection(args as SectionArgs, rt, anchor),
-  },
-  {
+  }),
+  defineTool({
     name: "smart_read_search",
     description:
       "To locate content within a single Markdown document (>=200 lines or >=8 KB, or unknown size) without reading it whole, use this BEFORE reading sections or the full file. Skip this and read the file directly if you already know it is short (<200 lines AND <8 KB), non-Markdown, or the task requires verbatim full-text reading (full translation, proofreading, audit). Keyword or natural-language query; light syntax: -term excludes, +term requires, title:/body:/tag: limits a region, /pattern/flags switches to regex (see query). Returns `line method: text` hits ranked by relevance, grouped under section anchors (`## title {start-end}`). Overlong lines render as focused fragments (ellipsis-gapped, never mid-word cuts). A hit line is itself a valid anchor: pass it as section_line to smart_read_section (same path + this response's doc_version, verbatim; mismatch = that call fails — re-fetch the outline). Pre-heading hits drill into the preamble verbatim. Use context=N for ±N lines (max 50). Case-insensitive, fully offline, single-document scope (cross-document search not in v1). path anchors the document (re-anchors on every call). Responses carry doc_version and structure_level (full/paragraphs/none — informational, not a failure). Details in schema/notices; full contract: docs/reference.md §3.",
-    properties: {
+    params: {
       query: {
         type: "string",
-        maxLength: CONFIG.searchQueryMaxChars,
+        required: true,
+        nonEmptyMessage: "query must not be empty",
+        maxCodepoints: CONFIG.searchQueryMaxChars,
+        maxCodepointsMessage: `query must contain at most ${CONFIG.searchQueryMaxChars} Unicode codepoints`,
+        superRefine: (s, ctx) => {
+          const parsed = parseQuerySyntax(s);
+          if (!parsed.ok) ctx.addIssue({ code: z.ZodIssueCode.custom, message: parsed.error });
+        },
         description: `Keyword or natural-language query, from 1 to ${CONFIG.searchQueryMaxChars} Unicode codepoints. Matching is case-insensitive by default; set case_sensitive true to require exact case. Query syntax: prefix a term with - to exclude it or + to require it (a query of all + terms returns only lines containing every term); prefix with title:, body: or tag: to match only that region's lines; combine them as -title:term. Escape a literal - + : with a backslash, or wrap a token in double quotes to disable all sigils; a quoted phrase is still split into separate terms, not phrase-matched. http://x is a plain term, not a field. A whole query shaped like /pattern/flags (flags i m s u; g y ignored) switches to regular-expression mode, matched per line, guarded by a best-effort static check (pattern length, nested quantifiers, quantified alternation, non-empty pattern, compile errors) that does not guarantee catching every risky pattern. Queries without these symbols behave exactly as before. An empty result is not an error.`,
       },
       path: {
         type: "string",
+        required: true,
+        nonEmptyMessage: "path must not be empty",
         description:
           "Path to the single Markdown document to search. Absolute paths are used directly. Relative paths prefer client roots: one existing match is read, multiple matches return candidates, and zero matches report the roots and that the file was not found. Without roots support or with an empty roots list, resolution falls back to the server cwd and is reported in notices.",
       },
       limit: {
         type: "integer",
-        minimum: 1,
+        min: 1,
+        minMessage: "limit must be at least 1",
         description:
           "Maximum hits to return, from 1 to 100; the default is 20 and larger values are capped at 100. total_hits reports all hits in the document, while shown_hits reports those returned. The hit limit and the response byte budget can each truncate output.",
       },
       context: {
         type: "integer",
-        minimum: 0,
+        min: 0,
+        minMessage: "context must not be negative",
         description:
           "Number of lines to include before and after each hit, from 0 to 50; the default is 0 and larger values are capped at 50. Use smart_read_section when more surrounding content is needed.",
       },
@@ -199,56 +328,21 @@ const TOOLS: Array<{
           "Optional boolean, default false. When false or omitted, matching is case-insensitive exactly as before. When true, query terms and hit lines are matched with exact case: a term counts only if the line contains it with the same case. Multi-term exact/partial still applies (all terms present = exact, some = partial). The English spelling-variant fuzzy fallback is disabled in this mode, so zero hits return an empty list, not spelling variants. CJK has no case, so results are identical in both modes. Does not change context, limit, hit-line focusing, the 40 KB budget, or total_hits/shown_hits.",
       },
       rank: {
-        type: "string",
-        enum: ["bm25", "structure"],
+        type: "enum",
+        values: ["bm25", "structure"],
         description:
           'Optional ranking mode, "bm25" (default) or "structure". "bm25" keeps today\'s relevance order exactly. "structure" adds a structural bonus in term mode (hits on title lines, shallower headings and tag lines rank higher) and orders regex-mode hits by section depth then line. Any other value is rejected.',
       },
     },
-    required: ["query", "path"],
-    argsSchema: z
-      .object({
-        query: z
-          .string()
-          .min(1, "query must not be empty")
-          // 上限按 Unicode 码位计：zod .max 数的是 UTF-16 码元，astral 字符会被误拒；
-          // JSON Schema 的 maxLength 本就按码位定义。
-          .refine(
-            (s) => {
-              let count = 0;
-              for (const c of s) {
-                void c;
-                if (++count > CONFIG.searchQueryMaxChars) return false;
-              }
-              return true;
-            },
-            {
-              message: `query must contain at most ${CONFIG.searchQueryMaxChars} Unicode codepoints`,
-            },
-          )
-          // 查询语法与正则护栏在协议层即转 -32602 教学（未读到文档前即拒）
-          .superRefine((s, ctx) => {
-            const parsed = parseQuerySyntax(s);
-            if (!parsed.ok) ctx.addIssue({ code: z.ZodIssueCode.custom, message: parsed.error });
-          }),
-        path: z.string().min(1, "path must not be empty"),
-        limit: z.number().int().min(1, "limit must be at least 1").optional(),
-        context: z.number().int().min(0, "context must not be negative").optional(),
-        // 严格布尔：非布尔（如 "true" 字符串、1）走 zod strict → -32602
-        case_sensitive: z.boolean().optional(),
-        // 严格枚举：非法 rank 值走 zod strict → -32602
-        rank: z.enum(["bm25", "structure"]).optional(),
-      })
-      .strict(),
     handle: (args, rt, anchor) => handleSearch(args as SearchArgs, rt, anchor),
-  },
+  }),
 ];
 
 /**
- * SDK 的 `Server.setRequestHandler` 对 tools/call 会先用严格的 `CallToolRequestSchema` 校验：
- * `arguments` 非对象（null/数组/基本类型）时裸 ZodError 会被映射为 -32603（内部错误）。
- * 这里直接调用基类 Protocol.setRequestHandler 注册宽松 schema，把 arguments 形态校验收进 handler，
- * 返回可读的 -32602。代价是跳过 SDK 对 CallToolResult 的出站校验（出参由本模块构造，可信）。
+ * SDK 的 `Server.setRequestHandler` 对 tools/call 会先用 `CallToolRequestSchema` 校验并抛出
+ * `McpError(InvalidParams, ...)`——这会在客户端拼出双层 `MCP error -32602:` 前缀，且返回原始 ZodError。
+ * 这里经基类 Protocol.setRequestHandler 注册宽松 schema，把 arguments 形态校验收进 handler，
+ * 保证单前缀与面向 LLM 的友好教学提示。代价是跳过 SDK 对 CallToolResult 的出站校验（出参由本模块构造）。
  */
 const LooseCallToolRequestSchema = z
   .object({

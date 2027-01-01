@@ -202,7 +202,7 @@ describe("S2 三工具各自独立 schema（裁定 9 反转旧「1 工具 7 参�
     // 裁定 24：入口定位凭据是目录那一行本身（"heading 与 line 至少给一个"是跨字段规则，走 refine 而不是
     // required 列表）；2026-09-28 裁定 28：path 提为必填——焦点机制退役，缺 path 走 -32602 而非响应包装；
     // 2026-10-02 裁定 30：doc_version 提为必填（CAS 版本戳，不是定位凭证）
-    expect(requiredOf("smart_read_section")).toEqual(["path", "doc_version"]);
+    expect(requiredOf("smart_read_section").slice().sort()).toEqual(["doc_version", "path"]);
     expect(propsOf("smart_read_section")).toEqual([
       "heading",
       "section_line",
