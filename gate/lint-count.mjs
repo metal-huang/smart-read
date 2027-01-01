@@ -6,7 +6,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { baselineShapeErrors, classifyDisableLine } from "./predicates.mjs";
+import { baselineShapeErrors, classifyDisableLine, parseEslintJsonReport, resolveEslintBin } from "./predicates.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const BASELINE = `${ROOT}gate/lint_baseline.json`;
@@ -59,7 +59,8 @@ function auditDisableComments() {
 }
 
 function run() {
-  if (!existsSync(`${ROOT}node_modules/eslint`)) {
+  const eslintBin = resolveEslintBin(ROOT);
+  if (!eslintBin) {
     console.error("lint 检查：未安装 ESLint（门禁批 3 的产物）。拒绝以「跳过」冒充通过。");
     process.exit(1);
   }
@@ -70,28 +71,28 @@ function run() {
 
   // ESLint 有 error 时退出码为 1，但 stdout 仍是合法 JSON 报告——那是正常对账路径，不是进程崩溃。
   // 只有「stdout 不是报告 JSON」（配置坏了、二进制没了、进程被信号杀掉）才算 ESLint 本身失败。
-  let json;
+  // 直接用 node 跑本地 eslint JS 入口，绕开 pnpm exec 在 stdout 插入锁文件提示并省掉 Windows shell 包装。
+  let stdout;
+  let execErr = null;
   try {
-    json = execFileSync("pnpm", ["exec", "eslint", ".", "-f", "json"], {
+    stdout = execFileSync(process.execPath, [eslintBin, ".", "-f", "json"], {
       cwd: ROOT,
       encoding: "utf8",
       maxBuffer: 64 << 20,
-      shell: process.platform === "win32", // pnpm 在 Windows 上是 .cmd，直调 ENOENT
     });
   } catch (e) {
-    const stdout = typeof e.stdout === "string" ? e.stdout : "";
-    if (stdout.trimStart().startsWith("[")) {
-      json = stdout; // 正常跑完且有 error：交给下面的基线对账说人话
-    } else {
-      const detail = (typeof e.stderr === "string" && e.stderr.trim()) || e.message || "";
-      console.error("lint 检查：ESLint 进程本身失败（不是有告警，是没跑完）——");
-      console.error(`  退出码：${e.status ?? e.code ?? "未知"}`);
-      if (detail) console.error(`  stderr：${detail.trim().split("\n").slice(0, 5).join("\n  ")}`);
-      console.error("  先让 `pnpm exec eslint .` 能裸跑通，再谈基线对账。");
-      process.exit(1);
-    }
+    stdout = typeof e.stdout === "string" ? e.stdout : "";
+    execErr = e;
   }
-  const reports = JSON.parse(json);
+  const reports = parseEslintJsonReport(stdout);
+  if (!reports) {
+    const detail = (typeof execErr?.stderr === "string" && execErr.stderr.trim()) || execErr?.message || "";
+    console.error("lint 检查：ESLint 进程本身失败（不是有告警，是没跑完）——");
+    console.error(`  退出码：${execErr?.status ?? execErr?.code ?? "未知"}`);
+    if (detail) console.error(`  stderr：${detail.trim().split("\n").slice(0, 5).join("\n  ")}`);
+    console.error("  先让 `pnpm exec eslint .` 能裸跑通，再谈基线对账。");
+    process.exit(1);
+  }
   const errors = reports.reduce((s, r) => s + r.errorCount, 0);
   const warnings = reports.reduce((s, r) => s + r.warningCount, 0);
   const baseline = JSON.parse(readFileSync(BASELINE, "utf8"));

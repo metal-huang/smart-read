@@ -12,7 +12,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { baselineShapeErrors, initVerdict } from "./predicates.mjs";
+import { baselineShapeErrors, initVerdict, parseEslintJsonReport, resolveEslintBin } from "./predicates.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const LINT_BASE = join(ROOT, "gate/lint_baseline.json");
@@ -22,27 +22,28 @@ const WARN_BUFFER = 10;
 /** 同一偏好的重复代码版：三维各留小缓冲（0 容忍会让"任何两行相似"都拦提交，第一天就被绕过） */
 const DUP_BUFFER = { clones: 2, lines: 30, percentage: 0.5 };
 
-const shellOpt = { shell: process.platform === "win32" }; // pnpm 在 Windows 上是 .cmd，直调 ENOENT
 const eslintVersion = () =>
-  execFileSync("pnpm", ["exec", "eslint", "-v"], { cwd: ROOT, encoding: "utf8", ...shellOpt }).trim();
+  `v${JSON.parse(readFileSync(join(ROOT, "node_modules/eslint/package.json"), "utf8")).version}`;
 
 function measureLint() {
+  const eslintBin = resolveEslintBin(ROOT);
+  if (!eslintBin) throw new Error("未安装 ESLint（无法定位 node_modules/eslint 入口）");
   // ESLint 有 error 时退出码为 1，但 stdout 仍是合法 JSON 报告——与 lint-count.mjs 同一处置：
   // 报告在就用它（init 的"errors 先改掉"友好报错才可达），报告不在才算进程本身失败。
-  let json;
+  let stdout;
+  let execErr = null;
   try {
-    json = execFileSync("pnpm", ["exec", "eslint", ".", "-f", "json"], {
+    stdout = execFileSync(process.execPath, [eslintBin, ".", "-f", "json"], {
       cwd: ROOT,
       encoding: "utf8",
       maxBuffer: 64 << 20,
-      ...shellOpt,
     });
   } catch (e) {
-    const stdout = typeof e.stdout === "string" ? e.stdout : "";
-    if (stdout.trimStart().startsWith("[")) json = stdout;
-    else throw e;
+    stdout = typeof e.stdout === "string" ? e.stdout : "";
+    execErr = e;
   }
-  const reports = JSON.parse(json);
+  const reports = parseEslintJsonReport(stdout);
+  if (!reports) throw execErr ?? new Error("ESLint 未输出合法 JSON 报告");
   return {
     errors: reports.reduce((s, r) => s + r.errorCount, 0),
     warnings: reports.reduce((s, r) => s + r.warningCount, 0),

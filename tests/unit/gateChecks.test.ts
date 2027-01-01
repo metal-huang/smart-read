@@ -19,6 +19,8 @@ import {
   isDocsOnlyChange,
   isGuardTrigger,
   loosenedDims,
+  parseEslintJsonReport,
+  resolveEslintBin,
 } from "../../gate/predicates.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -468,5 +470,35 @@ describe("TIERS 三档不变量：full ⊇ check ⊇ fast（防新增检查项�
     const check = tierItems("check");
     const missing = [...fast].filter((x) => !check.has(x));
     expect(missing, `check 档缺少 fast 档的检查项：${missing.join(", ")}`).toEqual([]);
+  });
+});
+
+describe("parseEslintJsonReport：免疫 pnpm 11 前置输出污染", () => {
+  it("纯 ESLint JSON 数组直接解析成功", () => {
+    expect(parseEslintJsonReport('[{"filePath":"a.ts","errorCount":0,"warningCount":1}]')).toEqual([
+      { filePath: "a.ts", errorCount: 0, warningCount: 1 },
+    ]);
+  });
+
+  it("前置 pnpm Lockfile 提示及带中括号日志行时仍能提取 JSON 报告", () => {
+    const raw = [
+      "Lockfile is up to date, resolution step is skipped",
+      "[info] Done in 50ms",
+      '[{"filePath":"b.ts","errorCount":1,"warningCount":2}]',
+    ].join("\n");
+    expect(parseEslintJsonReport(raw)).toEqual([{ filePath: "b.ts", errorCount: 1, warningCount: 2 }]);
+  });
+
+  it("非数组 JSON 或无报告输出返回 null", () => {
+    expect(parseEslintJsonReport("Lockfile is up to date\n")).toBeNull();
+    expect(parseEslintJsonReport('{"not":"array"}')).toBeNull();
+    expect(parseEslintJsonReport("")).toBeNull();
+  });
+
+  it("resolveEslintBin 能解析到本仓已安装的 eslint JS 入口，未安装目录返回 null", () => {
+    const bin = resolveEslintBin(ROOT);
+    expect(bin).toBeTruthy();
+    expect(bin!).toMatch(/eslint\.js$/);
+    expect(resolveEslintBin(mkdtempSync(join(tmpdir(), "smart-read-no-eslint-")))).toBeNull();
   });
 });

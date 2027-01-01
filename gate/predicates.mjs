@@ -5,7 +5,8 @@
  * 测试在 tests/unit/gateChecks.test.ts。
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, posix } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join, posix, resolve } from "node:path";
 
 /**
  * G16 快速通道判据（2026-10-06 门禁假绿面 §一-1 改）：按**路径来源**，不按后缀——
@@ -126,4 +127,48 @@ export function initVerdict(entries) {
     for (const d of loosenedDims(before, after, dims)) loose.push(`${label} ${d}：${before[d]} → ${after[d]}`);
   }
   return { loose, envChanged };
+}
+
+/**
+ * 解析 `eslint -f json` 的 stdout：剥离 pnpm 11 在 package.json 变更后可能前置输出的非 JSON 行
+ * （如 `Lockfile is up to date, resolution step is skipped`），只从首个以 `[` 开头的行起解析 JSON 数组。
+ * 解析失败或结果不是数组时返回 null。
+ */
+export function parseEslintJsonReport(stdout) {
+  if (typeof stdout !== "string") return null;
+  let pos = 0;
+  while (pos < stdout.length) {
+    const lineEnd = stdout.indexOf("\n", pos);
+    const slice = stdout.slice(pos).trimStart();
+    if (slice.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(slice);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {
+        // 前置日志行可能也以 `[` 开头（如 `[info]`），继续向后找真正的 JSON 数组起点
+      }
+    }
+    if (lineEnd === -1) break;
+    pos = lineEnd + 1;
+  }
+  return null;
+}
+
+/**
+ * 定位本地已安装的 eslint JS 入口（通过 package.json 的 bin 字段解析），供门禁脚本直接用
+ * `process.execPath` 执行，绕开 `pnpm exec` 在 stdout 注入锁文件提示并省去 Windows shell 包装。
+ * 未安装或入口缺失时返回 null。
+ */
+export function resolveEslintBin(root) {
+  try {
+    const req = createRequire(join(root, "package.json"));
+    const pkgPath = req.resolve("eslint/package.json");
+    const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+    const rel = typeof pkg.bin === "string" ? pkg.bin : pkg.bin?.eslint;
+    if (!rel) return null;
+    const abs = resolve(dirname(pkgPath), rel);
+    return existsSync(abs) ? abs : null;
+  } catch {
+    return null;
+  }
 }
