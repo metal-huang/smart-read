@@ -179,6 +179,20 @@ export function formatCheckSummary(total, failed, skipped) {
 }
 
 /**
+ * 裁剪门禁子项输出：通过/跳过保持前 40 行，失败时保留头 10 行 + 尾 80 行，
+ * 避免全量测试（70+ 文件）在 CI 失败时把末尾的 FAIL/断言详情截掉。
+ * @param {string} out
+ * @param {boolean} failed
+ * @returns {string[]}
+ */
+export function formatGateOutput(out, failed) {
+  const lines = out.split(/\r?\n/);
+  if (!failed) return lines.slice(0, 40);
+  if (lines.length <= 90) return lines;
+  return [...lines.slice(0, 10), `...（省略中间 ${lines.length - 90} 行，完整失败摘要见下方）...`, ...lines.slice(-80)];
+}
+
+/**
  * 解析 `eslint -f json` 的 stdout：剥离 pnpm 11 在 package.json 变更后可能前置输出的非 JSON 行
  * （如 `Lockfile is up to date, resolution step is skipped`），只从首个以 `[` 开头的行起解析 JSON 数组。
  * 解析失败或结果不是数组时返回 null。

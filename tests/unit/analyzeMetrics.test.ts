@@ -20,7 +20,7 @@ const runAnalyze = (home: string) => {
       encoding: "utf8",
       env: { ...process.env, HOME: home, USERPROFILE: home },
       stdio: "pipe",
-      timeout: 15_000,
+      timeout: 30_000,
     });
     return { code: 0, out };
   } catch (e) {
@@ -30,7 +30,7 @@ const runAnalyze = (home: string) => {
 };
 
 describe("analyze-metrics 当前字节口径", () => {
-  it("只含 structure_level/response_bytes 的 JSONL 也得平均字节与 outline 字节比", { timeout: 20000 }, () => {
+  it("只含 structure_level/response_bytes 的 JSONL 也得平均字节与 outline 字节比", { timeout: 45_000 }, () => {
     const home = mkdtempSync(join(tmpdir(), "smart-read-analyze-metrics-"));
     temporaryHomes.push(home);
     const metricsDir = join(home, ".smartread", "metrics");

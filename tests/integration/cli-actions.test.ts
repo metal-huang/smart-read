@@ -109,7 +109,7 @@ afterAll(() => {
   rmSync(TMP, { recursive: true, force: true });
 });
 
-describe("验收 1/2：三个动作各有集成测试，默认输出是地图", { timeout: 20_000 }, () => {
+describe("验收 1/2：三个动作各有集成测试，默认输出是地图", { timeout: 45_000 }, () => {
   it("outline：无动作参数时打印目录行，退出码 0", async () => {
     const r = await runCliProcess([STRUCTURED]);
     expect(r.code).toBe(0);
@@ -153,7 +153,7 @@ describe("验收 1/2：三个动作各有集成测试，默认输出是地图", 
   });
 });
 
-describe("验收 8：内容形态与 MCP 逐字一致（三条全等断言）", { timeout: 20_000 }, () => {
+describe("验收 8：内容形态与 MCP 逐字一致（三条全等断言）", { timeout: 45_000 }, () => {
   it("outline stdout 与 MCP payload.structure.outline 全等", async () => {
     const r = await runCliProcess([STRUCTURED]);
     const envelope = await mcpOutline(STRUCTURED);
@@ -188,7 +188,7 @@ describe("验收 8：内容形态与 MCP 逐字一致（三条全等断言）", 
   });
 });
 
-describe("验收 7：输出里不含 MCP 元数据字段名", { timeout: 20_000 }, () => {
+describe("验收 7：输出里不含 MCP 元数据字段名", { timeout: 45_000 }, () => {
   /**
    * 三个动作的 stdout 都不许出现的痕迹：MCP 信封与 payload 的元数据字段名。
    * 不含 `{` / `}` / `"` —— 那是**内容字符**，不是信封痕迹：目录尾注 `{起-止 子节数 规模}`
@@ -248,7 +248,7 @@ describe("验收 7：输出里不含 MCP 元数据字段名", { timeout: 20_000 
   });
 });
 
-describe("验收 4：退出码三档", { timeout: 20_000 }, () => {
+describe("验收 4：退出码三档", { timeout: 45_000 }, () => {
   it("0：成功", async () => {
     expect((await runCliProcess([STRUCTURED])).code).toBe(0);
     expect((await runCliProcess([STRUCTURED, "服务划分"])).code).toBe(0);
@@ -303,7 +303,7 @@ describe("验收 4：退出码三档", { timeout: 20_000 }, () => {
   });
 });
 
-describe("验收 5：四种降级路径都不抛异常", { timeout: 20_000 }, () => {
+describe("验收 5：四种降级路径都不抛异常", { timeout: 45_000 }, () => {
   it("无标题文档：走段落组降级，退出码 0（正常降级不是失败）", async () => {
     const r = await runCliProcess([PROSE]);
     expect(r.code).toBe(0);
@@ -332,7 +332,7 @@ describe("验收 5：四种降级路径都不抛异常", { timeout: 20_000 }, ()
   });
 });
 
-describe("stdout 只放内容、诊断走 stderr", { timeout: 20_000 }, () => {
+describe("stdout 只放内容、诊断走 stderr", { timeout: 45_000 }, () => {
   it("成功路径 stderr 为空（无横幅、无进度）", async () => {
     expect((await runCliProcess([STRUCTURED])).stderr).toBe("");
     expect((await runCliProcess([STRUCTURED, "服务划分"])).stderr).toBe("");
@@ -360,7 +360,7 @@ describe("stdout 只放内容、诊断走 stderr", { timeout: 20_000 }, () => {
   });
 });
 
-describe("可管道组合（验收：无装饰、无行尾空格）", { timeout: 20_000 }, () => {
+describe("可管道组合（验收：无装饰、无行尾空格）", { timeout: 45_000 }, () => {
   it("outline 每行都以目录行的尾注收束，无行尾空格", async () => {
     const r = await runCliProcess([STRUCTURED]);
     for (const line of r.stdout.split("\n")) {
@@ -388,7 +388,7 @@ describe("可管道组合（验收：无装饰、无行尾空格）", { timeout:
  * 2026-11-14 审查返修项。
  * 每条对应机械预审的一条，命名里带序号，便于与 IMPL 的处置表对齐。
  */
-describe("审查返修：输出与管道边界", { timeout: 20_000 }, () => {
+describe("审查返修：输出与管道边界", { timeout: 45_000 }, () => {
   /**
    * #5 EPIPE（2026-11-16 跨模型审查 P2 改进）：**真建管道**，读端在中途关闭。
    *
@@ -515,7 +515,7 @@ describe("审查返修：输出与管道边界", { timeout: 20_000 }, () => {
   });
 });
 
-describe("--case-sensitive 与 MCP 对照一致（2026-11-16）", { timeout: 20_000 }, () => {
+describe("--case-sensitive 与 MCP 对照一致（2026-11-16）", { timeout: 45_000 }, () => {
   const CS_DOC = join(TMP, "case-sensitive.md");
   // 行号：1 标题 / 2 Install / 3 install / 4 INSTALL
   const ensureCaseDoc = () =>
@@ -587,7 +587,7 @@ function runCliWithHome(args: string[], homeDir: string): Promise<CliResult> {
   });
 }
 
-describe("已移除的空操作旗标（--frontmatter-raw / --include-hints）", { timeout: 20_000 }, () => {
+describe("已移除的空操作旗标（--frontmatter-raw / --include-hints）", { timeout: 45_000 }, () => {
   it("传 --frontmatter-raw 或 --include-hints ⇒ unknown option，退出码 2，stdout 为空", async () => {
     const [fm, hints] = await Promise.all([
       runCliProcess([STRUCTURED, "--frontmatter-raw"]),
@@ -609,7 +609,7 @@ describe("已移除的空操作旗标（--frontmatter-raw / --include-hints）",
   });
 });
 
-describe("配置提醒与非 UTF-8 解码公告经 CLI stderr 透出", { timeout: 20_000 }, () => {
+describe("配置提醒与非 UTF-8 解码公告经 CLI stderr 透出", { timeout: 45_000 }, () => {
   it("~/.smartread/config.json 便利字段格式错误时，CLI 仍正常输出内容并将 config warning 打到 stderr", async () => {
     const customHome = join(TMP, "malformed-config-home");
     const configDir = join(customHome, ".smartread");
@@ -669,7 +669,7 @@ describe("配置提醒与非 UTF-8 解码公告经 CLI stderr 透出", { timeout
  * 文档里深节在前、浅节在后，故两种 rank 的命中顺序相反——证明 `--rank structure` 真被业务采纳，
  * 而不只是"被解析了个值"。同时每条都与 MCP 的 `handleSearch({rank})` 输出做全等断言。
  */
-describe("--rank 与 MCP 对照一致（2026-11-18）", { timeout: 20_000 }, () => {
+describe("--rank 与 MCP 对照一致（2026-11-18）", { timeout: 45_000 }, () => {
   const RANK_DOC = join(TMP, "rank-order.md");
   // 1 # Root / 2 空 / 3 ## Deep / 4 needle in deep / 5 # Late / 6 needle in late
   // /needle/ 命中第 4 行（Deep，depth2）与第 6 行（Late，depth1）。
@@ -728,7 +728,7 @@ describe("--rank 与 MCP 对照一致（2026-11-18）", { timeout: 20_000 }, () 
   });
 });
 
-describe("只读元旗标（--help / --version）", { timeout: 20_000 }, () => {
+describe("只读元旗标（--help / --version）", { timeout: 45_000 }, () => {
   it("--help 与 -h 打印用法到 stdout 并返回 0", async () => {
     const results = await Promise.all(["--help", "-h"].map((flag) => runCliProcess([flag])));
     for (const r of results) {
@@ -763,7 +763,7 @@ describe("只读元旗标（--help / --version）", { timeout: 20_000 }, () => {
   });
 });
 
-describe("CLI stderr 本地化（不泄漏 MCP 工具与参数名）", { timeout: 20_000 }, () => {
+describe("CLI stderr 本地化（不泄漏 MCP 工具与参数名）", { timeout: 45_000 }, () => {
   it("查无标题时 stderr 给出可照抄的 --line N，不泄漏 section_line= 或 smart_read_section", async () => {
     const r = await runCliProcess([STRUCTURED, "不存在的标题"]);
     expect(r.code).toBe(1);

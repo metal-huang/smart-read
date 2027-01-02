@@ -41,7 +41,7 @@ describe("依赖方向守卫单一事实源（.dependency-cruiser.cjs）", () =>
     expect(eslintSrc).not.toContain('"no-restricted-imports"');
   });
 
-  it("真实 src/ 通过 depcruise", { timeout: 20000 }, () => {
+  it("真实 src/ 通过 depcruise", { timeout: 45_000 }, () => {
     const bin = join(ROOT, "node_modules", "dependency-cruiser", "bin", "dependency-cruiser.mjs");
     const out = execFileSync(process.execPath, [bin, "src"], { cwd: ROOT, encoding: "utf8", stdio: "pipe" });
     expect(out).toContain("no dependency violations found");

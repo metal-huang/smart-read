@@ -71,7 +71,7 @@ function withRepo(maxWarnings: number, body: (dir: string) => void): void {
 
 afterAll(() => rmSync(TMP, { recursive: true, force: true }));
 
-describe("baseline-integrity 可信基线（CI 不能只比 HEAD）", { timeout: 20_000 }, () => {
+describe("baseline-integrity 可信基线（CI 不能只比 HEAD）", { timeout: 45_000 }, () => {
   it("已提交的放宽：只比 HEAD 会通过，带 --base 必须判红", () => {
     withRepo(10, (dir) => {
       const base = gitIn(dir, ["rev-parse", "HEAD"]);

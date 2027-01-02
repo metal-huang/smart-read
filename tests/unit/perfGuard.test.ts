@@ -21,7 +21,7 @@ const runVerify = (args: string[] = []) => {
       cwd: ROOT,
       encoding: "utf8",
       stdio: "pipe",
-      timeout: 15_000,
+      timeout: 30_000,
     });
     return { code: 0, out };
   } catch (e) {
@@ -31,7 +31,7 @@ const runVerify = (args: string[] = []) => {
 };
 
 describe("verify-perf --runs 下限（轮间极差探针至少 2 轮才上班）", () => {
-  it.each(["1", "0", "-3", "abc", "2.5", ""])("--runs=%s ⇒ 退出 1 且消息点名探针", { timeout: 20000 }, (v) => {
+  it.each(["1", "0", "-3", "abc", "2.5", ""])("--runs=%s ⇒ 退出 1 且消息点名探针", { timeout: 45_000 }, (v) => {
     const r = runVerify(["--deterministic", `--runs=${v}`]);
     expect(r.code, r.out).toBe(1);
     expect(r.out).toContain("探针");

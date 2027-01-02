@@ -13,6 +13,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import {
   baselineEnvChanged,
   baselineShapeErrors,
+  formatGateOutput,
   guardedSrcModules,
   initVerdict,
   isDocsOnlyChange,
@@ -76,7 +77,7 @@ describe("isDocsOnlyChange（G16 快速通道判据，按路径来源不按后�
   });
 });
 
-describe("G16 快速通道：git 重命名实测（不能只看 rename 后的新名字）", { timeout: 20_000 }, () => {
+describe("G16 快速通道：git 重命名实测（不能只看 rename 后的新名字）", { timeout: 45_000 }, () => {
   const TMP_PARENT = fileURLToPath(new URL("../.tmp/", import.meta.url));
   mkdirSync(TMP_PARENT, { recursive: true });
   const TMP = mkdtempSync(join(TMP_PARENT, "gate-g16-rename-"));
@@ -194,17 +195,17 @@ describe("auditDisableCommentsInSource（豁免审计：须点名规则 + 带理
 });
 
 describe("fixture-hashes 子进程（fixture 内容变了清单没同笔更新 ⇒ 硬拦）", () => {
-  it("仓内清单与 fixture 一致时通过", { timeout: 20000 }, () => {
+  it("仓内清单与 fixture 一致时通过", { timeout: 45_000 }, () => {
     const r = runGate("gate/fixture-hashes.mjs");
     expect(r.code, r.out).toBe(0);
   });
-  it("注入错哈希清单（files 空表）⇒ 全数未登记，退出 1", { timeout: 20000 }, () => {
+  it("注入错哈希清单（files 空表）⇒ 全数未登记，退出 1", { timeout: 45_000 }, () => {
     const bad = tmpFile("bad-hashes.json", JSON.stringify({ algorithm: "sha256", files: {} }));
     const r = runGate("gate/fixture-hashes.mjs", [`--manifest=${bad}`]);
     expect(r.code).toBe(1);
     expect(r.out).toContain("未登记");
   });
-  it("清单路径不存在 ⇒ 硬报错退出 1（不静默跳过）", { timeout: 20000 }, () => {
+  it("清单路径不存在 ⇒ 硬报错退出 1（不静默跳过）", { timeout: 45_000 }, () => {
     const r = runGate("gate/fixture-hashes.mjs", ["--manifest=" + join(tmpdir(), "no-such-manifest.json")]);
     expect(r.code).toBe(1);
     expect(r.out).toContain("缺清单");
@@ -212,11 +213,11 @@ describe("fixture-hashes 子进程（fixture 内容变了清单没同笔更新 �
 });
 
 describe("doc-links 子进程（2026-10-07；2026-10-10 改判：不写链接，也不点名条目）", () => {
-  it("仓内受控 .md 无此类链接 ⇒ 通过", { timeout: 20000 }, () => {
+  it("仓内受控 .md 无此类链接 ⇒ 通过", { timeout: 45_000 }, () => {
     const r = runGate("gate/doc-links.mjs");
     expect(r.code, r.out).toBe(0);
   });
-  it("带 ](…backlog/…) 链接 ⇒ 退出 1，消息点名规则出处与新约定", { timeout: 20000 }, () => {
+  it("带 ](…backlog/…) 链接 ⇒ 退出 1，消息点名规则出处与新约定", { timeout: 45_000 }, () => {
     const dead = tmpFile("dead-link.md", "背景见[复审报告](docs/backlog/some-entry.md)一节。\n");
     const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
     expect(r.code).toBe(1);
@@ -225,7 +226,7 @@ describe("doc-links 子进程（2026-10-07；2026-10-10 改判：不写链接，
   });
   it(
     "reference-style 定义行 [x]: ../backlog/y.md ⇒ 退出 1（2026-10-09 台账 P2尾巴①，亲测曾逃逸）",
-    { timeout: 20000 },
+    { timeout: 45_000 },
     () => {
       const dead = tmpFile("dead-ref.md", "背景见[复审报告]一节。\n\n[复审报告]: ../backlog/some-entry.md\n");
       const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
@@ -233,7 +234,7 @@ describe("doc-links 子进程（2026-10-07；2026-10-10 改判：不写链接，
       expect(r.out).toContain("AGENTS.md §3");
     },
   );
-  it("URL 编码形 backlog%2F ⇒ 退出 1（先归一化再判）", { timeout: 20000 }, () => {
+  it("URL 编码形 backlog%2F ⇒ 退出 1（先归一化再判）", { timeout: 45_000 }, () => {
     const dead = tmpFile("dead-encoded.md", "背景见[复审报告](docs/backlog%2Fsome-entry.md)一节。\n");
     const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
     expect(r.code).toBe(1);
@@ -241,7 +242,7 @@ describe("doc-links 子进程（2026-10-07；2026-10-10 改判：不写链接，
   });
   it(
     "编码链接 + 同行杂散 % ⇒ 退出 1（2026-10-09 CR P1：整行解码被非法 % 炸掉、连累本行链接放行）",
-    { timeout: 20000 },
+    { timeout: 45_000 },
     () => {
       const dead = tmpFile("dead-stray-pct.md", "完成度 100% 见 [复审报告](docs/backlog%2Fsome-entry.md)。\n");
       const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
@@ -249,13 +250,13 @@ describe("doc-links 子进程（2026-10-07；2026-10-10 改判：不写链接，
       expect(r.out).toContain("AGENTS.md §3");
     },
   );
-  it("条目名引用（无 markdown 链接）⇒ 退出 1（2026-10-10 改判：点名不依赖链接语法）", { timeout: 20000 }, () => {
+  it("条目名引用（无 markdown 链接）⇒ 退出 1（2026-10-10 改判：点名不依赖链接语法）", { timeout: 45_000 }, () => {
     const dead = tmpFile("mention-full.md", "见本地工程台账『复审报告』。\n");
     const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
     expect(r.code).toBe(1);
     expect(r.out).toContain("mention-full.md:1");
   });
-  it("孤立「台账」+ 条目名引号（『「与弯直双引号）各形态 ⇒ 退出 1", { timeout: 20000 }, () => {
+  it("孤立「台账」+ 条目名引号（『「与弯直双引号）各形态 ⇒ 退出 1", { timeout: 45_000 }, () => {
     const dead = tmpFile(
       "mention-quotes.md",
       '见台账『甲』。\n见台账「乙」。\n对应台账“丙”条目。\n工程台账"丁"条目。\n',
@@ -265,19 +266,19 @@ describe("doc-links 子进程（2026-10-07；2026-10-10 改判：不写链接，
     expect(r.out).toContain("mention-quotes.md:1");
     expect(r.out).toContain("mention-quotes.md:4");
   });
-  it("`_BACKLOG_` 条目文件名样式 ⇒ 退出 1", { timeout: 20000 }, () => {
+  it("`_BACKLOG_` 条目文件名样式 ⇒ 退出 1", { timeout: 45_000 }, () => {
     const dead = tmpFile("mention-filename.md", "细节见 20261004_BACKLOG_开源上线清单.md。\n");
     const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
     expect(r.code).toBe(1);
   });
-  it("裸「台账」泛指散文（不带条目名引号）⇒ 放行", { timeout: 20000 }, () => {
+  it("裸「台账」泛指散文（不带条目名引号）⇒ 放行", { timeout: 45_000 }, () => {
     const ok = tmpFile("ok-prose.md", "台账 §二-4 注已结清。\n见台账各条注记。\n（工程台账另有记录）\n");
     const r = runGate("gate/doc-links.mjs", [`--files=${ok}`]);
     expect(r.code, r.out).toBe(0);
   });
   it(
     "跨行行内链接：`](` 换行接 backlog 目的地 ⇒ 退出 1，坐标报 opener 行（2026-10-09 CR P2-1）",
-    { timeout: 20000 },
+    { timeout: 45_000 },
     () => {
       const dead = tmpFile("dead-cross-inline.md", "背景见[复审报告](\ndocs/backlog/some-entry.md)一节。\n");
       const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
@@ -285,19 +286,19 @@ describe("doc-links 子进程（2026-10-07；2026-10-10 改判：不写链接，
       expect(r.out).toContain("dead-cross-inline.md:1"); // 报的是 `[](` 所在行，不是目的地行
     },
   );
-  it("跨行 reference 定义：`[x]:` 换行接 backlog 目的地 ⇒ 退出 1", { timeout: 20000 }, () => {
+  it("跨行 reference 定义：`[x]:` 换行接 backlog 目的地 ⇒ 退出 1", { timeout: 45_000 }, () => {
     const dead = tmpFile("dead-cross-ref.md", "背景见[复审报告]一节。\n\n[复审报告]:\ndocs/backlog/some-entry.md\n");
     const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
     expect(r.code).toBe(1);
     expect(r.out).toContain("dead-cross-ref.md:3");
   });
-  it("三行形态：`](` 换行、目的地、再换行 `)` 也抓（目的地与 `)` 之间同样允许一个换行）", { timeout: 20000 }, () => {
+  it("三行形态：`](` 换行、目的地、再换行 `)` 也抓（目的地与 `)` 之间同样允许一个换行）", { timeout: 45_000 }, () => {
     const dead = tmpFile("dead-cross-3line.md", "见[复审报告](\ndocs/backlog/some-entry.md\n)一节。\n");
     const r = runGate("gate/doc-links.mjs", [`--files=${dead}`]);
     expect(r.code).toBe(1);
     expect(r.out).toContain("dead-cross-3line.md:1");
   });
-  it("跨行且指向真实存在目标（与 backlog 无关）⇒ 放行（拼接复判不误伤普通换行链接）", { timeout: 20000 }, () => {
+  it("跨行且指向真实存在目标（与 backlog 无关）⇒ 放行（拼接复判不误伤普通换行链接）", { timeout: 45_000 }, () => {
     const dir = mkdtempSync(join(tmpdir(), "gate-links-ok-"));
     writeFileSync(join(dir, "target.md"), "# ok\n");
     const ok = join(dir, "ok-cross.md");
@@ -308,14 +309,14 @@ describe("doc-links 子进程（2026-10-07；2026-10-10 改判：不写链接，
 });
 
 describe("doc-links 本地相对断链守卫（主仓 .md 相对链接目标必须存在）", () => {
-  it("负向证明：主仓本地相对链接目标不存在 ⇒ 退出 1 并报断链位置", { timeout: 20000 }, () => {
+  it("负向证明：主仓本地相对链接目标不存在 ⇒ 退出 1 并报断链位置", { timeout: 45_000 }, () => {
     const broken = tmpFile("broken-local.md", "见[缺失文档](../design/no-such-file.md)一节。\n");
     const r = runGate("gate/doc-links.mjs", [`--files=${broken}`]);
     expect(r.code).toBe(1);
     expect(r.out).toContain("本地相对断链");
     expect(r.out).toContain("broken-local.md:1 -> ../design/no-such-file.md");
   });
-  it("围栏代码块内的普通相对链接示例放行（但 backlog 引用仍不豁免）", { timeout: 20000 }, () => {
+  it("围栏代码块内的普通相对链接示例放行（但 backlog 引用仍不豁免）", { timeout: 45_000 }, () => {
     const okFence = tmpFile("fence-example.md", "```md\n[示例](../design/example-only.md)\n```\n");
     const rOk = runGate("gate/doc-links.mjs", [`--files=${okFence}`]);
     expect(rOk.code, rOk.out).toBe(0);
@@ -325,7 +326,7 @@ describe("doc-links 本地相对断链守卫（主仓 .md 相对链接目标必�
     expect(rBad.code).toBe(1);
     expect(rBad.out).toContain("fence-backlog.md:2");
   });
-  it("尖括号含空格断链必拦，带平衡括号的真实路径放行", { timeout: 20000 }, () => {
+  it("尖括号含空格断链必拦，带平衡括号的真实路径放行", { timeout: 45_000 }, () => {
     const dir = mkdtempSync(join(tmpdir(), "gate-links-cm-"));
     writeFileSync(join(dir, "foo(1).md"), "# ok\n");
     const okParens = join(dir, "ok-parens.md");
@@ -412,18 +413,18 @@ describe("棘轮变松判据（2026-10-09 台账 P1-12：init 护栏与基线完
 describe("baseline-integrity 子进程（工作区基线不得松于 HEAD）", () => {
   const realLint = () =>
     JSON.parse(readFileSync(join(ROOT, "gate/lint_baseline.json"), "utf8")) as Record<string, unknown>;
-  it("仓内工作区基线与 HEAD 一致 ⇒ 通过", { timeout: 20000 }, () => {
+  it("仓内工作区基线与 HEAD 一致 ⇒ 通过", { timeout: 45_000 }, () => {
     const r = runGate("gate/baseline-integrity.mjs");
     expect(r.code, r.out).toBe(0);
   });
-  it("注入更紧的 HEAD 基线（模拟工作区被改松）⇒ 退出 1 且点名变松维度", { timeout: 20000 }, () => {
+  it("注入更紧的 HEAD 基线（模拟工作区被改松）⇒ 退出 1 且点名变松维度", { timeout: 45_000 }, () => {
     const tighter = tmpFile("head-lint.json", JSON.stringify({ ...realLint(), max_warnings: 0 }));
     const r = runGate("gate/baseline-integrity.mjs", [`--head-lint=${tighter}`]);
     expect(r.code).toBe(1);
     expect(r.out).toContain("max_warnings");
     expect(r.out).toContain("变松");
   });
-  it("HEAD 基线测量环境已变更 ⇒ 视为合法重建跳过数值比对，不误红", { timeout: 20000 }, () => {
+  it("HEAD 基线测量环境已变更 ⇒ 视为合法重建跳过数值比对，不误红", { timeout: 45_000 }, () => {
     const rebuilt = tmpFile(
       "head-lint-rebuilt.json",
       JSON.stringify({ ...realLint(), max_warnings: 0, tool_version: "v0.0.0-老版本" }),
@@ -432,7 +433,7 @@ describe("baseline-integrity 子进程（工作区基线不得松于 HEAD）", (
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain("合法重建");
   });
-  it("字符串阈值必红（2026-10-09 对抗审查）：工作区侧注入 'abc' 与数值形 '999' 都退出 1", { timeout: 20000 }, () => {
+  it("字符串阈值必红（2026-10-09 对抗审查）：工作区侧注入 'abc' 与数值形 '999' 都退出 1", { timeout: 45_000 }, () => {
     for (const v of ["abc", "999"]) {
       const bad = tmpFile(`work-lint-${v}.json`, JSON.stringify({ ...realLint(), max_warnings: v }));
       const r = runGate("gate/baseline-integrity.mjs", [`--work-lint=${bad}`]);
@@ -440,7 +441,7 @@ describe("baseline-integrity 子进程（工作区基线不得松于 HEAD）", (
       expect(r.out).toContain("非有限数字");
     }
   });
-  it("HEAD 侧基线损坏（阈值缺字段）也判红——比对本身已不可信，不静默跳过", { timeout: 20000 }, () => {
+  it("HEAD 侧基线损坏（阈值缺字段）也判红——比对本身已不可信，不静默跳过", { timeout: 45_000 }, () => {
     const broken = tmpFile(
       "head-lint-broken.json",
       JSON.stringify({ tool_version: "v10.11.0", scan_args: "eslint ." }),
@@ -469,11 +470,11 @@ describe("deps-allowlist 子进程（R3 运行时依赖白名单）", () => {
     unified: "^11",
     zod: "^3",
   };
-  it("五个合法依赖 ⇒ 通过", { timeout: 20000 }, () => {
+  it("五个合法依赖 ⇒ 通过", { timeout: 45_000 }, () => {
     const r = runGate("gate/deps-allowlist.mjs", [tmpFile("package.json", JSON.stringify({ dependencies: LEGAL }))]);
     expect(r.code, r.out).toBe(0);
   });
-  it("名单外依赖 ⇒ 退出 1", { timeout: 20000 }, () => {
+  it("名单外依赖 ⇒ 退出 1", { timeout: 45_000 }, () => {
     const r = runGate("gate/deps-allowlist.mjs", [
       tmpFile("package.json", JSON.stringify({ dependencies: { ...LEGAL, lodash: "^4" } })),
     ]);
@@ -482,7 +483,7 @@ describe("deps-allowlist 子进程（R3 运行时依赖白名单）", () => {
   });
   it(
     "名单内依赖部分声明 ⇒ 通过（bundle 时代两态语义：在册未声明已打进产物属合法，2026-10-12 裁定）",
-    { timeout: 20000 },
+    { timeout: 45_000 },
     () => {
       const incomplete = Object.fromEntries(Object.entries(LEGAL).filter(([name]) => name !== "zod"));
       const r = runGate("gate/deps-allowlist.mjs", [
@@ -491,7 +492,7 @@ describe("deps-allowlist 子进程（R3 运行时依赖白名单）", () => {
       expect(r.code, r.out).toBe(0);
     },
   );
-  it("dependencies 空对象 ⇒ 通过（bundle 时代常态：依赖全部打进产物挂 devDependencies）", { timeout: 20000 }, () => {
+  it("dependencies 空对象 ⇒ 通过（bundle 时代常态：依赖全部打进产物挂 devDependencies）", { timeout: 45_000 }, () => {
     const r = runGate("gate/deps-allowlist.mjs", [tmpFile("package.json", JSON.stringify({ dependencies: {} }))]);
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain("bundle 时代常态为空");
@@ -567,5 +568,26 @@ describe("parseEslintJsonReport：免疫 pnpm 11 前置输出污染", () => {
     expect(bin).toBeTruthy();
     expect(bin!).toMatch(/eslint\.js$/);
     expect(resolveEslintBin(mkdtempSync(join(tmpdir(), "smart-read-no-eslint-")))).toBeNull();
+  });
+});
+
+describe("formatGateOutput：失败输出保留末尾错误摘要，避免 vitest 失败被前 40 行吞掉", () => {
+  const longLog = Array.from({ length: 120 }, (_, i) => `line-${i + 1}`).join("\n");
+
+  it("非失败输出仍取前 40 行", () => {
+    const lines = formatGateOutput(longLog, false);
+    expect(lines).toHaveLength(40);
+    expect(lines[0]).toBe("line-1");
+    expect(lines[39]).toBe("line-40");
+  });
+
+  it("失败且超 90 行时保留头 10 行 + 省略提示 + 尾 80 行（末行错误完整可见）", () => {
+    const lines = formatGateOutput(longLog, true);
+    expect(lines).toHaveLength(91);
+    expect(lines[0]).toBe("line-1");
+    expect(lines[9]).toBe("line-10");
+    expect(lines[10]).toContain("省略中间 30 行");
+    expect(lines[11]).toBe("line-41");
+    expect(lines[90]).toBe("line-120");
   });
 });

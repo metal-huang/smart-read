@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import {
   classifyBaselineResult,
   formatCheckSummary,
+  formatGateOutput,
   guardedSrcModules,
   isGuardTrigger,
   selectCheckPlanKind,
@@ -192,9 +193,7 @@ async function main() {
     console.log(`\n${mark} ${item.label}${r.skipped ? "（未触发）" : ""}`);
     if (r.out && (r.skipped || !ok || TIER === "full"))
       console.log(
-        r.out
-          .split("\n")
-          .slice(0, 40)
+        formatGateOutput(r.out, !ok)
           .map((l) => `    ${l}`)
           .join("\n"),
       );

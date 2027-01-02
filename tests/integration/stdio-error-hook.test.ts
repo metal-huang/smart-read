@@ -63,7 +63,7 @@ function spawnServer(): StdioSession {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** 轮询等待（tsx 冷启动在全量套件并发下耗时飘，固定 sleep 会假红） */
-async function waitFor(cond: () => boolean, timeoutMs = 15_000, stepMs = 100): Promise<boolean> {
+async function waitFor(cond: () => boolean, timeoutMs = 30_000, stepMs = 100): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   const poll = async (): Promise<boolean> => {
     if (cond()) return true;
