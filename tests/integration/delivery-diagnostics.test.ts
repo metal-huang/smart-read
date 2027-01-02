@@ -221,11 +221,15 @@ describe("B1-2 search 截断/裁剪事实在 MCP 与 CLI 一致", () => {
     const pad = (tag: string) => Array.from({ length: 4 }, (_, i) => `${tag}${i} ${"x".repeat(160)}`).join("\n");
     writeFileSync(
       singleLong,
-      `# Single\n\n${pad("before")}\nmatch_target ${"detail ".repeat(24)}\n${pad("after")}\n`,
+      `# Single ${"section_anchor ".repeat(30)}\n\n${pad("before")}\nmatch_target ${"detail ".repeat(24)}\n${pad("after")}\n`,
       "utf8",
     );
+    const base = await handleSearch({ path: singleLong, query: "match_target", context: 0 }, rt);
+    const baseBytes = Buffer.byteLength(JSON.stringify(base), "utf8");
+    // 锚定公告刚好把「单条命中」挤出 40KB，同时保留足够余量容纳统计降级文案与 hint，与检出目录路径长短无关
+    const padLen = Math.max(1, CONFIG.searchResponseMaxBytes - baseBytes + 60);
     const anchor: PathAnchor = {
-      resolvePath: (raw: string) => Promise.resolve({ ok: true, absPath: raw, notice: "n".repeat(40_100) }),
+      resolvePath: (raw: string) => Promise.resolve({ ok: true, absPath: raw, notice: "n".repeat(padLen) }),
     };
     const envelope = await handleSearch({ path: singleLong, query: "match_target", context: 4 }, rt, anchor);
     const facts = deliveryFactsOf(envelope);
