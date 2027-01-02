@@ -12,7 +12,13 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { baselineShapeErrors, initVerdict, parseEslintJsonReport, resolveEslintBin } from "./predicates.mjs";
+import {
+  baselineShapeErrors,
+  initVerdict,
+  normalizeDupPercentage,
+  parseEslintJsonReport,
+  resolveEslintBin,
+} from "./predicates.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const LINT_BASE = join(ROOT, "gate/lint_baseline.json");
@@ -73,7 +79,7 @@ function init() {
   const dupBase = {
     clones: dup.clones + DUP_BUFFER.clones,
     lines: dup.lines + DUP_BUFFER.lines,
-    percentage: Number((dup.percentage + DUP_BUFFER.percentage).toFixed(2)),
+    percentage: normalizeDupPercentage(dup.percentage + DUP_BUFFER.percentage),
     measured: dup,
     tool_version: dup.tool_version,
     scan_args: "src --min-tokens 50（排除测试）",
@@ -154,7 +160,7 @@ function tighten() {
     ...dup,
     clones: Math.min(dup.clones, now.clones),
     lines: Math.min(dup.lines, now.lines),
-    percentage: Math.min(dup.percentage, now.percentage),
+    percentage: Math.min(dup.percentage, normalizeDupPercentage(now.percentage)),
   };
   writeFileSync(LINT_BASE, `${JSON.stringify(next, null, 2)}\n`);
   writeFileSync(DUP_BASE, `${JSON.stringify(nextDup, null, 2)}\n`);

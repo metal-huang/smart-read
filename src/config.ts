@@ -30,6 +30,12 @@ export const CONFIG = {
    * 超限时只返回前段并标记 truncated。
    */
   frontmatterRawCharLimit: 4000,
+  /** frontmatter `fields` 单字段值的 Unicode 码点上限：超限按码点截短并标注省略量，避免挤爆 40KB 目录主窗 */
+  frontmatterFieldValueMaxChars: 200,
+  /** frontmatter `fields` 键名的 Unicode 码点上限：超长异常键名整键省略不篡改键名 */
+  frontmatterFieldKeyMaxChars: 120,
+  /** frontmatter `fields` 整体 JSON 的 UTF-8 字节总帽：防多个高转义字段叠加挤占 40KB 目录主窗 */
+  frontmatterFieldsMaxBytes: 4_096,
   /** 进程级解析缓存空闲 TTL（毫秒）：缓存是进程内唯一共享状态 */
   parseCacheTtlMs: 5 * 60_000,
   /** 解析缓存独立字节预算：与 TTL 并用，分别约束并发体量与生命周期 */

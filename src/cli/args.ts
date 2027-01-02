@@ -25,6 +25,8 @@
  * CLI 只读，只往 stdout 输出，不写任何文件（存文件由调用方 shell 重定向完成）。
  */
 import { CONFIG } from "../config.js";
+import { cpExceeds } from "../util/text/codePoints.js";
+import { type CliParamKey, FLAG_TO_PARAM, PARAM_TO_FLAG } from "./paramSpec.js";
 
 /** 用法说明：只列真实支持的形态（含 --help / --version 两个只读元旗标） */
 export const USAGE = [
@@ -70,51 +72,11 @@ export type CliOptions =
 
 export type ParseResult = { ok: true; options: CliOptions } | { ok: false; message: string };
 
-/** 旗标 → 内部键（全部采用长形态） */
-type FlagKey =
-  | "line"
-  | "search"
-  | "depth"
-  | "contentOffset"
-  | "startFromLine"
-  | "context"
-  | "limit"
-  | "caseSensitive"
-  | "outlineFromLine"
-  | "docVersion"
-  | "rank";
+/** 旗标 → 内部键（单一映射源在 src/cli/paramSpec.ts） */
+type FlagKey = CliParamKey;
 
-/**
- * 用 Map 而不是对象字面量：防止 `--__proto__`、`--constructor`、`--toString` 等原型属性被误判为合法旗标。
- */
-const FLAG_TO_KEY = new Map<string, FlagKey>([
-  ["--line", "line"],
-  ["--search", "search"],
-  ["--depth", "depth"],
-  ["--content-offset", "contentOffset"],
-  ["--start-from-line", "startFromLine"],
-  ["--context", "context"],
-  ["--limit", "limit"],
-  ["--case-sensitive", "caseSensitive"],
-  ["--rank", "rank"],
-  ["--outline-from-line", "outlineFromLine"],
-  ["--doc-version", "docVersion"],
-]);
-
-/** 反向表只服务报错文案：错误里必须印用户真打出来的那个旗标，不是内部键 */
-const KEY_TO_FLAG: Record<FlagKey, string> = {
-  line: "--line",
-  search: "--search",
-  depth: "--depth",
-  contentOffset: "--content-offset",
-  startFromLine: "--start-from-line",
-  context: "--context",
-  limit: "--limit",
-  caseSensitive: "--case-sensitive",
-  rank: "--rank",
-  outlineFromLine: "--outline-from-line",
-  docVersion: "--doc-version",
-};
+const FLAG_TO_KEY = FLAG_TO_PARAM;
+const KEY_TO_FLAG = PARAM_TO_FLAG;
 
 /** 取值是字符串的旗标（其余都是数值旗标）——用于决定"下一个 token 以 - 开头"时的处置 */
 const STRING_FLAGS: ReadonlySet<FlagKey> = new Set<FlagKey>(["search", "docVersion", "rank"]);
@@ -140,16 +102,6 @@ export function parseIntStrict(raw: string): number | null {
   }
   const value = Number(raw);
   return Number.isSafeInteger(value) ? value : null;
-}
-
-/** 码位数（按 Unicode 码位，不数 UTF-16 码元）——与 zod 侧 `for (const c of s)` 的计数同口径 */
-function codepoints(text: string): number {
-  let n = 0;
-  for (const _ of text) {
-    void _;
-    n++;
-  }
-  return n;
 }
 
 /** 数值旗标的取值范围：下限与上限都照 server.ts 的 zod（见文件头注释） */
@@ -383,7 +335,7 @@ function buildSection(
 ): ParseResult {
   // 空标题在 MCP 是 zod -32602（"heading must not be empty"），这里同档
   if (heading === "") return { ok: false, message: "heading must not be empty; pass the title text or use --line" };
-  if (heading !== undefined && codepoints(heading) > CONFIG.headingMaxChars) {
+  if (heading !== undefined && cpExceeds(heading, CONFIG.headingMaxChars)) {
     return {
       ok: false,
       message: `heading must contain at most ${CONFIG.headingMaxChars} Unicode codepoints; use the outline's truncated display form or --line`,
@@ -411,7 +363,7 @@ function readRank(flags: RawFlags): ParseResult | undefined {
 function buildSearch(path: string, flags: RawFlags, values: Partial<Record<FlagKey, number>>): ParseResult {
   const query = flags.search;
   if (query === undefined || query === "") return { ok: false, message: "--search requires a non-empty query" };
-  if (codepoints(query) > CONFIG.searchQueryMaxChars) {
+  if (cpExceeds(query, CONFIG.searchQueryMaxChars)) {
     return { ok: false, message: `--search must contain at most ${CONFIG.searchQueryMaxChars} Unicode codepoints` };
   }
   const badRank = readRank(flags);

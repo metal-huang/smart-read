@@ -1,8 +1,8 @@
 /**
  * 门禁 runner 层的纯判据（2026-10-06 对抗复审 P1-3：从 check.mjs / lint-count.mjs 提出，
  * 让判据有可 import 的测试资产——此前它们埋在自执行脚本里，改坏不红、假绿静默复发）。
- * check.mjs（快速通道/守卫触发）与 lint-count.mjs（豁免审计）都从这里取判据；
- * 测试在 tests/unit/gateChecks.test.ts。
+ * check.mjs（快速通道/守卫触发）与 lint-count.mjs（基线/ESLint 定位）都从这里取判据；
+ * 测试在 tests/unit/gateChecks.test.ts 与 tests/unit/batch2Gates.test.ts。
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -12,11 +12,54 @@ import { dirname, join, posix, resolve } from "node:path";
  * G16 快速通道判据（2026-10-06 门禁假绿面 §一-1 改）：按**路径来源**，不按后缀——
  * 仅 `docs/` 目录与仓库根说明文件算纯文档改动；`tests/fixtures/*.md` 是测试前提，算代码改动。
  * 根说明文件放行 `README` 的语言变体（`README.zh-CN.md` 这类，2026-10-20 开源双语版落地时补）。
+ * 2026-12-22：扩展名只认文档类（`.md` / `.markdown` / `.txt`）或无扩展名——原 `(?:\.[a-z]+)?`
+ * 把 `README.ts` 也放进了快速通道，改一个同名源码文件就能跳过全量测试。
  */
 export const ROOT_DOC_FILE =
-  /^(?:README(?:[.-][a-z]{2}(?:-[A-Za-z]{2})?)?|AGENTS|CHANGELOG|LICENSE|CONTRIBUTING)(?:\.[a-z]+)?$/i;
+  /^(?:(?:README(?:\.[a-z]{2}(?:-[A-Za-z]{2})?)?|AGENTS|CHANGELOG|LICENSE|CONTRIBUTING)\.(?:md|markdown|txt)|README|AGENTS|CHANGELOG|LICENSE|CONTRIBUTING)$/i;
 export const isDocsOnlyChange = (files) =>
   files.length > 0 && files.every((f) => f.startsWith("docs/") || (!f.includes("/") && ROOT_DOC_FILE.test(f)));
+
+/**
+ * 契约文档判据（仅覆盖本身会命中 G16 文档快速通道的双语参考手册与 README）：
+ * 改动这些文件时必须加跑 cli-mcp-parity，防止改漏参数表却靠快速通道静默放行。
+ * （`skills/smart-read/SKILL.md` 不在 docs/ 或根说明文件下，默认已走完整档位。）
+ */
+export const isContractDoc = (file) =>
+  file === "docs/reference.md" ||
+  file === "docs/reference.zh-CN.md" ||
+  file === "README.md" ||
+  file === "docs/README.zh-CN.md";
+
+/**
+ * 基于同一份暂存路径快照决定本次检查档位计划（纯函数，避免 check.mjs 重复读暂存区且便于行为测试）：
+ * - `"docs"`：命中 G16 纯文档快通道且未触及契约文档
+ * - `"docs+parity"`：命中 G16 纯文档快通道且触及契约文档（需加跑 cli-mcp-parity）
+ * - `"tier"`：走常规 fast / check / full 档位
+ * @param {string[]} stagedFiles
+ * @param {boolean} stagedMode
+ * @returns {"docs" | "docs+parity" | "tier"}
+ */
+export function selectCheckPlanKind(stagedFiles, stagedMode) {
+  if (!stagedMode || !isDocsOnlyChange(stagedFiles)) return "tier";
+  return stagedFiles.some(isContractDoc) ? "docs+parity" : "docs";
+}
+
+/**
+ * 重复率统一按两位小数归一化（dup-count 比对与 ratchet init/tighten 共用同一舍入算法，
+ * 避免 toFixed 与 Math.round 尾差导致 tighten 后立即判红）。
+ * @param {number} value
+ * @returns {number}
+ */
+export function normalizeDupPercentage(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new Error(`重复率必须为有限数字，实际为 ${JSON.stringify(value)}`);
+  }
+  return Math.round(value * 100) / 100;
+}
+
+/** 列暂存路径的 git 参数单一来源：--no-renames 让重命名同时列旧名与新名，不能只拿新名判纯文档。 */
+export const STAGED_NAME_ARGS = ["-c", "core.quotePath=false", "diff", "--cached", "--name-only", "--no-renames"];
 
 const SRC_SPEC_FROM_BENCH = /["']\.\.\/src\/([^"']+)["']/g;
 const REL_SPEC = /(?:from|import)\s*\(?\s*["'](\.[^"']+)["']/g;
@@ -74,22 +117,6 @@ export const isGuardTrigger = (file, guardedSet) =>
   EXTRA_GUARD_TRIGGER.test(file) || (file.startsWith("src/") && guardedSet.has(file.slice("src/".length)));
 
 /**
- * disable 注释合规判定（门禁假绿面 §一-3，G13/G30④）：任何 `eslint-disable` 都必须点名规则
- * 且带 `--` 理由。返回 null（合规或该行不含 disable）或违规原因字符串。
- * 扫描面 = src + tests + bench（2026-10-06 复审 P2-2：no-bare-runtime 红线的生效面在 tests/bench，
- * 只扫 src 会让那里的 blanket disable 关掉红线而审计看不见）。
- */
-export function classifyDisableLine(line) {
-  const m = line.match(/eslint-disable(?:-next-line|-line)?\b([^\n]*)/);
-  if (!m) return null;
-  const rest = (m[1] ?? "").replace(/\*\/\s*$/, ""); // 剥块注释收尾的星号斜杠
-  const rulesPart = rest.split("--")[0].trim();
-  if (!rulesPart) return "未点名规则的 blanket disable";
-  if (!/--\s*\S/.test(rest)) return "豁免未写理由";
-  return null;
-}
-
-/**
  * 棘轮基线「变松」判据（2026-10-09，台账 P1-12）：init 护栏与 baseline-integrity 守卫共用。
  * 返回 after 中高于 before 的数值维度名清单（空数组 = 未变松）；缺字段/非数字跳过——
  * 那一类由 baselineShapeErrors 硬报错兜住（2026-10-09 对抗审查补：此前声称「读取侧兜住」，
@@ -127,6 +154,28 @@ export function initVerdict(entries) {
     for (const d of loosenedDims(before, after, dims)) loose.push(`${label} ${d}：${before[d]} → ${after[d]}`);
   }
   return { loose, envChanged };
+}
+
+/**
+ * 基线完整性守卫结果归类（2026-12-29 复审 P2-02）：守卫打印「跳过（非通过）」时外层不得改报通过。
+ * @param {{ code: number, out: string, skipped?: boolean }} r
+ * @returns {{ code: number, out: string, skipped?: boolean }}
+ */
+export const classifyBaselineResult = (r) =>
+  r.code === 0 && r.out.includes("跳过（非通过）") ? { ...r, skipped: true } : r;
+
+/**
+ * 门禁外层汇总文案（2026-12-29 复审 P2-02）：跳过项不得被汇总句粉饰为「全部 N 项通过 ✓」。
+ * 仅在零失败且零跳过时才打印「全部 N 项通过 ✓」；存在跳过时如实报通过数与跳过数。
+ * @param {number} total
+ * @param {number} failed
+ * @param {number} skipped
+ * @returns {string}
+ */
+export function formatCheckSummary(total, failed, skipped) {
+  if (failed > 0) return `失败 ${failed}/${total} 项`;
+  if (skipped > 0) return `通过 ${total - skipped}/${total} 项，跳过 ${skipped} 项（无失败）`;
+  return `全部 ${total} 项通过 ✓`;
 }
 
 /**

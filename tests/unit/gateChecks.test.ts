@@ -5,15 +5,14 @@
  * 注意：本文件自身也在豁免审计扫描面内，探针字符串一律拼接书写，不得出现连续的禁用指令字样。
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import {
   baselineEnvChanged,
   baselineShapeErrors,
-  classifyDisableLine,
   guardedSrcModules,
   initVerdict,
   isDocsOnlyChange,
@@ -21,7 +20,9 @@ import {
   loosenedDims,
   parseEslintJsonReport,
   resolveEslintBin,
+  STAGED_NAME_ARGS,
 } from "../../gate/predicates.mjs";
+import { auditDisableCommentsInSource } from "../../gate/disable-audit.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 /** 探针拼写：审计逐行扫本文件，连续写出指令字样会把自己判成违规 */
@@ -64,10 +65,68 @@ describe("isDocsOnlyChange（G16 快速通道判据，按路径来源不按后�
   it("大小写与伪后缀不混进快速通道", () => {
     expect(isDocsOnlyChange(["DOCS/x.md"])).toBe(false);
     expect(isDocsOnlyChange(["README.tar.gz"])).toBe(false);
+    expect(isDocsOnlyChange(["README.ts"])).toBe(false);
+    expect(isDocsOnlyChange(["AGENTS.mjs"])).toBe(false);
+    expect(isDocsOnlyChange(["CHANGELOG.js"])).toBe(false);
+    expect(isDocsOnlyChange(["README.txt"])).toBe(true);
+    expect(isDocsOnlyChange(["LICENSE"])).toBe(true);
   });
   it("空清单不算纯文档（保守走全量）", () => {
     expect(isDocsOnlyChange([])).toBe(false);
   });
+});
+
+describe("G16 快速通道：git 重命名实测（不能只看 rename 后的新名字）", { timeout: 20_000 }, () => {
+  const TMP_PARENT = fileURLToPath(new URL("../.tmp/", import.meta.url));
+  mkdirSync(TMP_PARENT, { recursive: true });
+  const TMP = mkdtempSync(join(TMP_PARENT, "gate-g16-rename-"));
+  /** pre-commit 钩子会导出 GIT_DIR 等变量；不剥掉就会把 git 命令打回真实 worktree 仓（2026-12-22 实伤） */
+  const gitEnv = () =>
+    Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith("GIT_")));
+  const gitIn = (dir: string, args: string[]) =>
+    execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: "pipe", env: gitEnv() });
+  const renameRepo = (from: string, to: string): string => {
+    mkdirSync(TMP, { recursive: true });
+    const dir = mkdtempSync(join(TMP, "case-"));
+    gitIn(dir, ["init", "-q"]);
+    gitIn(dir, ["config", "user.email", "gate@test.invalid"]);
+    gitIn(dir, ["config", "user.name", "gate-test"]);
+    mkdirSync(dirname(join(dir, from)), { recursive: true });
+    writeFileSync(join(dir, from), "export const answer = 42;\n");
+    gitIn(dir, ["add", from]);
+    gitIn(dir, ["commit", "-q", "-m", "init"]);
+    mkdirSync(dirname(join(dir, to)), { recursive: true });
+    gitIn(dir, ["mv", from, to]);
+    return dir;
+  };
+  const names = (dir: string, args: string[]) => gitIn(dir, args).split(/\r?\n/).filter(Boolean);
+  const withRenameRepo = (from: string, to: string, check: (dir: string) => void): void => {
+    const dir = renameRepo(from, to);
+    try {
+      check(dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  afterAll(() => rmSync(TMP, { recursive: true, force: true }));
+
+  it("src/x.ts 改名为 docs/x.md：默认只列新名（旧判据假绿），--no-renames 列全两边 ⇒ 不算纯文档", () =>
+    withRenameRepo("src/x.ts", "docs/x.md", (dir) => {
+      const plain = names(dir, ["diff", "--cached", "--name-only"]);
+      expect(plain).toEqual(["docs/x.md"]);
+      expect(isDocsOnlyChange(plain)).toBe(true); // 旧参数下的假绿现场
+      const full = names(dir, STAGED_NAME_ARGS);
+      expect(full).toEqual(expect.arrayContaining(["src/x.ts", "docs/x.md"]));
+      expect(isDocsOnlyChange(full)).toBe(false);
+    }));
+  it("README.md 改名为 README.ts：新名是源码扩展名，--no-renames 后一样不算纯文档", () =>
+    withRenameRepo("README.md", "README.ts", (dir) => {
+      expect(isDocsOnlyChange(names(dir, STAGED_NAME_ARGS))).toBe(false);
+    }));
+  it("相邻合法样本：docs 内文档改名仍走快速通道", () =>
+    withRenameRepo("docs/a.md", "docs/b.md", (dir) => {
+      expect(isDocsOnlyChange(names(dir, STAGED_NAME_ARGS))).toBe(true);
+    }));
 });
 
 describe("guardedSrcModules（性能守卫触发名单反推）", () => {
@@ -107,22 +166,30 @@ describe("isGuardTrigger（确定性检查项触发判定）", () => {
   });
 });
 
-describe("classifyDisableLine（豁免审计：须点名规则 + 带理由）", () => {
-  it("不含指令的普通行放行", () => {
-    expect(classifyDisableLine("const x = 1;")).toBe(null);
-    expect(classifyDisableLine("/* 普通注释 */")).toBe(null);
+describe("auditDisableCommentsInSource（豁免审计：须点名规则 + 带理由）", () => {
+  it("不含指令的普通代码与普通注释放行", () => {
+    expect(auditDisableCommentsInSource("const x = 1;")).toEqual([]);
+    expect(auditDisableCommentsInSource("/* 普通注释 */\nconst x = 1;")).toEqual([]);
   });
   it("blanket 禁用（不点名规则）违规", () => {
-    expect(classifyDisableLine(`/* ${DISABLE} */`)).toContain("blanket");
-    expect(classifyDisableLine(`// ${DISABLE}-next-line`)).toContain("blanket");
+    expect(auditDisableCommentsInSource(`/* ${DISABLE} */\nconst x = 1;`)[0]?.reason).toContain("blanket");
+    expect(auditDisableCommentsInSource(`// ${DISABLE}-next-line\nconst x = 1;`)[0]?.reason).toContain("blanket");
   });
   it("点名规则但无理由违规", () => {
-    expect(classifyDisableLine(`// ${DISABLE}-next-line smart-read/no-exec`)).toContain("理由");
-    expect(classifyDisableLine(`/* ${DISABLE} smart-read/no-exec */`)).toContain("理由");
+    expect(
+      auditDisableCommentsInSource(`// ${DISABLE}-next-line smart-read/no-exec\nconst x = 1;`)[0]?.reason,
+    ).toContain("理由");
+    expect(auditDisableCommentsInSource(`/* ${DISABLE} smart-read/no-exec */\nconst x = 1;`)[0]?.reason).toContain(
+      "理由",
+    );
   });
   it("点名规则且带 -- 理由放行", () => {
-    expect(classifyDisableLine(`// ${DISABLE}-next-line smart-read/no-exec -- 探针用例`)).toBe(null);
-    expect(classifyDisableLine(`/* ${DISABLE} smart-read/no-exec -- 规则自身测试 */`)).toBe(null);
+    expect(
+      auditDisableCommentsInSource(`// ${DISABLE}-next-line smart-read/no-exec -- 探针用例\nconst x = 1;`),
+    ).toEqual([]);
+    expect(auditDisableCommentsInSource(`/* ${DISABLE} smart-read/no-exec -- 规则自身测试 */\nconst x = 1;`)).toEqual(
+      [],
+    );
   });
 });
 

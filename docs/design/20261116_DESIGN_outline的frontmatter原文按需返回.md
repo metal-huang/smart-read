@@ -1,6 +1,7 @@
 # DESIGN：outline 的 frontmatter 原文改为按需返回
 
 > **交付状态：已完结，定稿日期 2026-11-16。** 查证：`git log 8c1453c..0939ceb`、定向测试、`npm run check:fast`。
+> **2026-12-28 补充修订**：`fields` 超长单值截短与省略标注见 [DESIGN frontmatter 字段值截短与省略标注](20261228_DESIGN_frontmatter字段值截短与省略标注.md)（原 §四「不改 fields」仅指不删 fields，超长标量值现按码点与总字节封顶）。
 > 日期：2026-11-16 · 状态：**已实现并审查收口；实现记录见 [IMPL outline 的 frontmatter 原文按需返回](../tech/impl/20261116_IMPL_outline的frontmatter按需返回.md)**
 > 范围：`smart_read_outline` 响应里 `payload.frontmatter.raw` 的返回策略。不改解析、不改 section/search。
 

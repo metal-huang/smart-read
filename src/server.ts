@@ -14,6 +14,7 @@ import { parseQuerySyntax } from "./search/querySyntax.js";
 import { RootsAnchor } from "./roots.js";
 import { Runtime } from "./runtime.js";
 import { UNVERIFIED_DOC_VERSION, type OutlineArgs, type SearchArgs, type SectionArgs, type ToolName } from "./types.js";
+import { cpExceeds } from "./util/text/codePoints.js";
 import { PACKAGE_VERSION } from "./version.js";
 
 export const SERVER_INFO = { name: "smart-read", version: PACKAGE_VERSION } as const;
@@ -21,8 +22,8 @@ export const SERVER_INFO = { name: "smart-read", version: PACKAGE_VERSION } as c
 const INSTRUCTIONS = `SmartRead is the preferred way to read Markdown documents of >=200 lines or >=8 KB (when size is unknown, call smart_read_outline first — it is cheap and reports exact sizes). Call smart_read_outline BEFORE the built-in file reader, then drill into sections with smart_read_section, or locate content with smart_read_search. Skip SmartRead and use the built-in file reader directly if you already know the file is short (<200 lines AND <8 KB), non-Markdown, or the task requires verbatim complete text (e.g., full translation, line-by-line proofreading, content audit).
 
 - smart_read_outline: token-efficient outline, one line per section with the verbatim heading, a {start-end children size} trailer and [tags] hints of what each section adds beyond its title. Copy a line's heading or its start line to smart_read_section to read just that section.
-- smart_read_section: reads one section via its anchor. path anchors the document; doc_version is the CAS stamp from the previous response (verbatim; mismatch = call fails — re-fetch the outline). Lines before the first heading return the preamble area verbatim.
-- smart_read_search: structure-aware in-document search, the Grep counterpart. Hit lines are valid anchors for smart_read_section drill-down. Case-insensitive, fully offline, single-document scope.`;
+- smart_read_section: reads one section via its anchor. path anchors the document; doc_version is the CAS stamp from the previous response (verbatim; mismatch = call fails — re-fetch the outline). Lines before the first heading return the preamble area verbatim (paginated with content_offset when oversized).
+- smart_read_search: structure-aware in-document search, the Grep counterpart. Hit lines are valid anchors for smart_read_section drill-down. Term matching is case-insensitive by default; regex mode follows its flags. Fully offline, single-document scope.`;
 
 /**
  * 工具参数的单一事实源：每个参数只声明一次，同时派生对外的 JSON Schema（properties / required）
@@ -65,15 +66,6 @@ type EnumParamSpec = {
 
 type ParamSpec = StringParamSpec | IntegerParamSpec | BooleanParamSpec | EnumParamSpec;
 
-function withinCodepoints(value: string, max: number): boolean {
-  let count = 0;
-  for (const cp of value) {
-    void cp;
-    if (++count > max) return false;
-  }
-  return true;
-}
-
 function toJsonSchemaProperty(spec: ParamSpec): Record<string, unknown> {
   if (spec.type === "string") {
     return {
@@ -111,7 +103,7 @@ function stringParamToZod(spec: StringParamSpec): z.ZodTypeAny {
     .min(1, spec.nonEmptyMessage);
   if (spec.maxCodepoints !== undefined) {
     const limit = spec.maxCodepoints;
-    schema = schema.refine((s: string) => withinCodepoints(s, limit), {
+    schema = schema.refine((s: string) => !cpExceeds(s, limit), {
       message: spec.maxCodepointsMessage ?? `must contain at most ${limit} Unicode codepoints`,
     });
   }
@@ -182,7 +174,7 @@ function defineTool(config: {
 const TOOLS: ToolDef[] = [
   defineTool({
     name: "smart_read_outline",
-    description: `For Markdown (.md/.markdown) files of >=200 lines or >=8 KB (or unknown size), use this BEFORE the built-in file reader. Returns a token-efficient outline: a tiny fraction of the full text for the first window, then drill into only the sections you need via smart_read_section (copy a line's heading or its start line). For locating content without reading, use smart_read_search directly. Skip this and read the file directly if you already know it is short (<200 lines AND <8 KB), non-Markdown, or the task requires verbatim full-text reading (full translation, proofreading, audit). path anchors the document (anchors carry no document identity); doc_version on continuation is the CAS stamp from the previous response (verbatim; mismatch = call fails — re-fetch the outline, never retry with stale coordinates). Responses carry structure_level (full/paragraphs/none — an informational grade, not a failure), continuation cursor when truncated, and doc_version for concurrency checks. Teaching call samples are omitted from next_actions_hint by default; pass include_hints=true to append copyable smart_read_section and smart_read_search examples. Large outlines fold below ${CONFIG.outlineFoldKeepLevels} levels, except that every direct child of a parent whose section child list would be capped remains present at any depth; descendants are decided per parent. Parameter details are in the schema; situational guidance arrives in response notices and hints. Full contract: docs/reference.md §3.`,
+    description: `For Markdown (.md/.markdown) files of >=200 lines or >=8 KB (or unknown size), use this BEFORE the built-in file reader. Returns a token-efficient outline: a tiny fraction of the full text for the first window, then drill into only the sections you need via smart_read_section (copy a line's heading or its start line). For locating content without reading, use smart_read_search directly. Skip this and read the file directly if you already know it is short (<200 lines AND <8 KB), non-Markdown, or the task requires verbatim full-text reading (full translation, proofreading, audit). path anchors the document (anchors carry no document identity); doc_version on continuation is the CAS stamp from the previous response (verbatim; mismatch = call fails — re-fetch the outline, never retry with stale coordinates). Responses carry structure_level (full/paragraphs/none — an informational grade, not a failure), continuation cursor when truncated, and doc_version for concurrency checks. Teaching call samples are omitted from next_actions_hint by default; pass include_hints=true to append copyable smart_read_section and smart_read_search examples. Large outlines fold below ${CONFIG.outlineFoldKeepLevels} levels, except that every direct child of a parent whose section child list would be capped remains present at any depth; descendants are decided per parent. Parameter details are in the schema; situational guidance arrives in response notices and hints. Full contract: docs/reference.md#tool-contract.`,
     params: {
       path: {
         type: "string",
@@ -206,8 +198,7 @@ const TOOLS: ToolDef[] = [
       frontmatter_raw: {
         type: "boolean",
         default: false,
-        description:
-          "Optional boolean, default false. When false, payload.frontmatter omits raw (only fields are returned) and raw_omitted_chars equals the full frontmatter length, saving the fixed per-outline cost. Set true to also return the verbatim frontmatter raw text, still capped at 4000 characters; raw_omitted_chars then reports the characters not delivered (0 when under the cap). fields are always returned, and documents without frontmatter leave payload.frontmatter undefined either way.",
+        description: `Optional boolean, default false. When false, payload.frontmatter omits raw (only fields are returned) and raw_omitted_chars equals the full frontmatter length, saving the fixed per-outline cost. Set true to also return the verbatim frontmatter raw text, still capped at ${CONFIG.frontmatterRawCharLimit} characters; raw_omitted_chars then reports the characters not delivered (0 when under the cap). Scalar fields are always returned, with each value capped at ${CONFIG.frontmatterFieldValueMaxChars} code points (annotated with omitted code points), keys capped at ${CONFIG.frontmatterFieldKeyMaxChars} code points, and the whole fields object capped at ${CONFIG.frontmatterFieldsMaxBytes} UTF-8 bytes; fields_omitted_chars and fields_omitted_count report any trimming. Documents without frontmatter leave payload.frontmatter undefined either way.`,
       },
       include_hints: {
         type: "boolean",
@@ -225,7 +216,7 @@ const TOOLS: ToolDef[] = [
   }),
   defineTool({
     name: "smart_read_section",
-    description: `When you have an anchor from smart_read_outline or smart_read_search (a heading text or a line number) — or already know the heading — use this to read just that section, not the whole file. Skip this and read the file directly if you already know it is short (<200 lines AND <8 KB), non-Markdown, or the task requires verbatim full-text reading (full translation, proofreading, audit). path anchors the document (anchors carry no document identity); doc_version is the CAS stamp from the previous response (verbatim; mismatch = call fails — re-fetch the outline). Locate by heading (verbatim from the outline line) and/or section_line (the trailer's start number); with both, heading locates and the line cross-checks. A pre-heading line returns the whole preamble verbatim (not a section: section_path is null). depth=0 reads direct content; higher values include subsections within budget. Truncation uses content_offset. Children are a document-order prefix capped at ${CONFIG.sectionChildrenMaxCount} entries, ${CONFIG.sectionChildrenMaxCodepoints} codepoints, or ${CONFIG.sectionChildrenMaxBytes} UTF-8 bytes; children_truncated and children_outline_from_line give outline recovery. Responses include breadcrumb anchors, direct_bytes/subtree_bytes, and hints. Details in schema/notices; full contract: docs/reference.md §3.`,
+    description: `When you have an anchor from smart_read_outline or smart_read_search (a heading text or a line number) — or already know the heading — use this to read just that section, not the whole file. Skip this and read the file directly if you already know it is short (<200 lines AND <8 KB), non-Markdown, or the task requires verbatim full-text reading (full translation, proofreading, audit). path anchors the document (anchors carry no document identity); doc_version is the CAS stamp from the previous response (verbatim; mismatch = call fails — re-fetch the outline). Locate by heading (verbatim from the outline line) and/or section_line (the trailer's start number); with both, heading locates and the line cross-checks. A pre-heading line reads the preamble area verbatim (paginated with content_offset when oversized; not a section: section_path is null). depth=0 reads direct content; higher values include subsections within budget. Truncation uses content_offset. Children are a document-order prefix capped at ${CONFIG.sectionChildrenMaxCount} entries, ${CONFIG.sectionChildrenMaxCodepoints} codepoints, or ${CONFIG.sectionChildrenMaxBytes} UTF-8 bytes; children_truncated and children_outline_from_line give outline recovery. Responses include breadcrumb anchors, direct_bytes/subtree_bytes, and hints. Details in schema/notices; full contract: docs/reference.md#tool-contract.`,
     params: {
       heading: {
         type: "string",
@@ -285,8 +276,7 @@ const TOOLS: ToolDef[] = [
   }),
   defineTool({
     name: "smart_read_search",
-    description:
-      "To locate content within a single Markdown document (>=200 lines or >=8 KB, or unknown size) without reading it whole, use this BEFORE reading sections or the full file. Skip this and read the file directly if you already know it is short (<200 lines AND <8 KB), non-Markdown, or the task requires verbatim full-text reading (full translation, proofreading, audit). Keyword or natural-language query; light syntax: -term excludes, +term requires, title:/body:/tag: limits a region, /pattern/flags switches to regex (see query). Returns `line method: text` hits ranked by relevance, grouped under section anchors (`## title {start-end}`). Overlong lines render as focused fragments (ellipsis-gapped, never mid-word cuts). A hit line is itself a valid anchor: pass it as section_line to smart_read_section (same path + this response's doc_version, verbatim; mismatch = that call fails — re-fetch the outline). Pre-heading hits drill into the preamble verbatim. Use context=N for ±N lines (max 50). Case-insensitive, fully offline, single-document scope (cross-document search not in v1). path anchors the document (re-anchors on every call). Responses carry doc_version and structure_level (full/paragraphs/none — informational, not a failure). Details in schema/notices; full contract: docs/reference.md §3.",
+    description: `To locate content within a single Markdown document (>=200 lines or >=8 KB, or unknown size) without reading it whole, use this BEFORE reading sections or the full file. Skip this and read the file directly if you already know it is short (<200 lines AND <8 KB), non-Markdown, or the task requires verbatim full-text reading (full translation, proofreading, audit). Keyword or natural-language query; light syntax: -term excludes, +term requires, title:/body:/tag: limits a region, /pattern/flags switches to regex (see query). Returns \`line method: text\` hits ranked by relevance, grouped under section anchors (\`## title {start-end}\`). Overlong lines render as focused fragments (ellipsis-gapped, never mid-word cuts). A hit line is itself a valid anchor: pass it as section_line to smart_read_section (same path + this response's doc_version, verbatim; mismatch = that call fails — re-fetch the outline). Pre-heading hits drill into the preamble verbatim. Use context=N for ±N lines (max ${CONFIG.searchMaxContext}). Term matching is case-insensitive by default; regex mode follows its flags. Fully offline, single-document scope (cross-document search not in v1). path anchors the document. Responses carry doc_version and structure_level (full/paragraphs/none — informational, not a failure). Details in schema/notices; full contract: docs/reference.md#tool-contract.`,
     params: {
       query: {
         type: "string",
@@ -298,7 +288,7 @@ const TOOLS: ToolDef[] = [
           const parsed = parseQuerySyntax(s);
           if (!parsed.ok) ctx.addIssue({ code: z.ZodIssueCode.custom, message: parsed.error });
         },
-        description: `Keyword or natural-language query, from 1 to ${CONFIG.searchQueryMaxChars} Unicode codepoints. Matching is case-insensitive by default; set case_sensitive true to require exact case. Query syntax: prefix a term with - to exclude it or + to require it (a query of all + terms returns only lines containing every term); prefix with title:, body: or tag: to match only that region's lines; combine them as -title:term. Escape a literal - + : with a backslash, or wrap a token in double quotes to disable all sigils; a quoted phrase is still split into separate terms, not phrase-matched. http://x is a plain term, not a field. A whole query shaped like /pattern/flags (flags i m s u; g y ignored) switches to regular-expression mode, matched per line, guarded by a best-effort static check (pattern length, nested quantifiers, quantified alternation, non-empty pattern, compile errors) that does not guarantee catching every risky pattern. Queries without these symbols behave exactly as before. An empty result is not an error.`,
+        description: `Keyword or natural-language query, from 1 to ${CONFIG.searchQueryMaxChars} Unicode codepoints. Term matching is case-insensitive by default; set case_sensitive true to require exact case. Regex mode ignores case_sensitive and follows its own flags. Query syntax: prefix a term with - to exclude it or + to require it (a query of all + terms returns only lines containing every term); prefix with title:, body: or tag: to match only that region's lines; combine them as -title:term. Escape a literal - + : with a backslash, or wrap a token in double quotes to disable all sigils; a quoted phrase is still split into separate terms, not phrase-matched. http://x is a plain term, not a field. A whole query shaped like /pattern/flags (flags i m s u; g y ignored) switches to regular-expression mode, matched per line, guarded by a best-effort static check (pattern length, nested quantifiers, quantified alternation, non-empty pattern, compile errors) that does not guarantee catching every risky pattern. Queries without these symbols behave exactly as before. An empty result is not an error.`,
       },
       path: {
         type: "string",
@@ -311,21 +301,19 @@ const TOOLS: ToolDef[] = [
         type: "integer",
         min: 1,
         minMessage: "limit must be at least 1",
-        description:
-          "Maximum hits to return, from 1 to 100; the default is 20 and larger values are capped at 100. total_hits reports all hits in the document, while shown_hits reports those returned. The hit limit and the response byte budget can each truncate output.",
+        description: `Maximum hits to return, from 1 to ${CONFIG.searchMaxHits}; the default is ${CONFIG.searchDefaultLimit} and larger values are capped at ${CONFIG.searchMaxHits}. total_hits reports all hits in the document, while shown_hits reports those returned. The hit limit and the response byte budget can each truncate output.`,
       },
       context: {
         type: "integer",
         min: 0,
         minMessage: "context must not be negative",
-        description:
-          "Number of lines to include before and after each hit, from 0 to 50; the default is 0 and larger values are capped at 50. Use smart_read_section when more surrounding content is needed.",
+        description: `Number of lines to include before and after each hit, from 0 to ${CONFIG.searchMaxContext}; the default is 0 and larger values are capped at ${CONFIG.searchMaxContext}. Use smart_read_section when more surrounding content is needed.`,
       },
       case_sensitive: {
         type: "boolean",
         default: false,
         description:
-          "Optional boolean, default false. When false or omitted, matching is case-insensitive exactly as before. When true, query terms and hit lines are matched with exact case: a term counts only if the line contains it with the same case. Multi-term exact/partial still applies (all terms present = exact, some = partial). The English spelling-variant fuzzy fallback is disabled in this mode, so zero hits return an empty list, not spelling variants. CJK has no case, so results are identical in both modes. Does not change context, limit, hit-line focusing, the 40 KB budget, or total_hits/shown_hits.",
+          "Optional boolean, default false. Applies to term matching only (regex mode follows the pattern flags). When false or omitted, matching is case-insensitive. When true, query terms and hit lines are matched with exact case: a term counts only if the line contains it with the same case. Multi-term exact/partial still applies (all terms present = exact, some = partial). The English spelling-variant fuzzy fallback is disabled in this mode, so zero hits return an empty list, not spelling variants. CJK has no case, so results are identical in both modes. Does not change context, limit, hit-line focusing, the 40 KB budget, or total_hits/shown_hits.",
       },
       rank: {
         type: "enum",

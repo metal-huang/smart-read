@@ -23,6 +23,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createSmartReadServer } from "../../src/server.js";
 import { Runtime } from "../../src/runtime.js";
 import { parseArgs } from "../../src/cli/args.js";
+import { CLI_PARAM_SPECS } from "../../src/cli/paramSpec.js";
 
 /** 用例临时根：独占子目录，绝不与其它套件的 .tmp 互相清理 */
 const TMP = fileURLToPath(new URL("../.tmp/cli-parity/", import.meta.url));
@@ -150,6 +151,16 @@ describe("漂移守卫 ①：MCP 每个入参都有 CLI 形态映射或显式 MC
       ).toBe(true);
     }
   });
+
+  it("CLI_PARAM_SPECS 与 PARAM_TO_CLI 的非位置旗标一一对应（单一映射源不漂移）", () => {
+    const specByMcp = Object.fromEntries(Object.values(CLI_PARAM_SPECS).map((s) => [s.mcp, s.flag]));
+    const nonPositional = Object.fromEntries(
+      Object.entries(PARAM_TO_CLI)
+        .filter(([, form]) => form.token !== POSITIONAL)
+        .map(([mcp, form]) => [mcp, form.token]),
+    );
+    expect(specByMcp).toEqual(nonPositional);
+  });
 });
 
 describe("漂移守卫 ②：每个非位置旗标 CLI 真能解析", () => {
@@ -196,9 +207,9 @@ describe("漂移守卫 ③：参考手册中英文契约文档按工具参数表
     }
   });
 
-  it("参考手册参数表不再把已删除旧参数（upto / session_id / document_id）列为有效参数行", () => {
+  it("参考手册与 README 不再把已删除旧参数（upto / session_id / document_id）列为有效参数行", () => {
     const retiredRow = /^\|\s*`(?:upto|session_id|document_id)`\s*\|/m;
-    for (const file of REFERENCE_DOCS) {
+    for (const file of [...REFERENCE_DOCS, "README.md", "docs/README.zh-CN.md"]) {
       const content = readFileSync(join(ROOT, file), "utf8");
       expect(retiredRow.test(content), `${file} 的参数表里残留已删除旧参数行`).toBe(false);
     }

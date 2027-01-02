@@ -6,30 +6,28 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { baselineShapeErrors, classifyDisableLine, parseEslintJsonReport, resolveEslintBin } from "./predicates.mjs";
+import { baselineShapeErrors, parseEslintJsonReport, resolveEslintBin } from "./predicates.mjs";
+import { auditDisableCommentsInBuffer } from "./disable-audit.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const BASELINE = `${ROOT}gate/lint_baseline.json`;
 
 /**
- * 豁免审计：src + tests + bench 里的任何 `eslint-disable` 注释都必须**点名规则**且带
- * " -- 理由"（G13/G30④；2026-10-06 收紧，门禁假绿面 §一-3；同日复审 P2-2 把扫描面从 src
- * 扩到 tests/bench——no-bare-runtime 红线的生效面就在那两个目录，只扫 src 会让那里的
- * blanket disable 关掉红线而审计看不见）。判定逻辑在 predicates.mjs 的 classifyDisableLine。
- * 此前只匹配含 smart-read/ 的注释——文件顶一行
- * `/* eslint-disable *\/`（不带规则名）不在视野内，而它会把三条红线在该文件整体关掉；
- * `reportUnusedDisableDirectives` 只在文件本来零问题时才咬它，有任一告警它就成"已使用"。
+ * 豁免审计：src + tests + bench + tools + gate 里的任何 `eslint-disable` 注释都必须**点名规则**且带
+ * " -- 理由"（G13/G30④）。判定由 `gate/disable-audit.mjs` 以严格 UTF-8 解码 + AST 注释提取执行，
+ * 捕获多行 blanket disable 且对字符串/模板/正则字面量零误报。
  * 取名必须关 core.quotePath（同 check.mjs listStaged，IMPL 总账 §3.7）：git 默认把非 ASCII
  * 路径转义成 "\346…"，那种名字既读不到文件也让整条审计崩掉。引号开头项出现即硬报错，
  * 不静默跳过——静默跳过的守卫等于没有守卫。
  */
 function auditDisableComments() {
-  const files = execFileSync("git", ["-c", "core.quotePath=false", "ls-files", "src", "tests", "bench"], {
+  const dirs = ["src", "tests", "bench", "tools", "gate"];
+  const files = execFileSync("git", ["-c", "core.quotePath=false", "ls-files", ...dirs], {
     cwd: ROOT,
     encoding: "utf8",
   })
     .split("\n")
-    .filter(Boolean);
+    .filter((f) => Boolean(f) && /\.(?:ts|mts|cts|js|mjs|cjs)$/.test(f));
   const quoted = files.filter((f) => f.startsWith('"'));
   if (quoted.length) {
     console.error(
@@ -38,7 +36,7 @@ function auditDisableComments() {
     process.exit(1);
   }
   const deleted = new Set(
-    execFileSync("git", ["-c", "core.quotePath=false", "ls-files", "--deleted", "src", "tests", "bench"], {
+    execFileSync("git", ["-c", "core.quotePath=false", "ls-files", "--deleted", ...dirs], {
       cwd: ROOT,
       encoding: "utf8",
     })
@@ -48,12 +46,10 @@ function auditDisableComments() {
   const bad = [];
   for (const rel of files) {
     if (deleted.has(rel)) continue;
-    readFileSync(`${ROOT}${rel}`, "utf8")
-      .split("\n")
-      .forEach((line, i) => {
-        const reason = classifyDisableLine(line);
-        if (reason) bad.push(`${rel}:${i + 1}  ${reason}  ${line.trim()}`);
-      });
+    const raw = readFileSync(`${ROOT}${rel}`);
+    for (const v of auditDisableCommentsInBuffer(raw, rel)) {
+      bad.push(`${rel}:${v.line}  ${v.reason}  ${v.snippet}`);
+    }
   }
   return bad;
 }

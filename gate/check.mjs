@@ -8,7 +8,14 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { guardedSrcModules, isDocsOnlyChange, isGuardTrigger } from "./predicates.mjs";
+import {
+  classifyBaselineResult,
+  formatCheckSummary,
+  guardedSrcModules,
+  isGuardTrigger,
+  selectCheckPlanKind,
+  STAGED_NAME_ARGS,
+} from "./predicates.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const argv = process.argv.slice(2);
@@ -30,8 +37,7 @@ function run(cmd, args) {
  * 也喂不进 prettier——本仓大量中文文件名，首次实跑 G16 快速通道就是这样静默失效的（实测）。
  * 所有列文件的地方一律关掉转义。
  */
-const listStaged = (extraArgs) =>
-  run("git", ["-c", "core.quotePath=false", "diff", "--cached", "--name-only", ...(extraArgs ?? [])]);
+const listStaged = (extraArgs) => run("git", [...STAGED_NAME_ARGS, ...(extraArgs ?? [])]);
 
 const stagedCodeFiles = async () => {
   const { out } = await listStaged(["--diff-filter=ACM"]);
@@ -50,10 +56,10 @@ const checkFormatStaged = async () => {
  * 判据在 gate/predicates.mjs（2026-10-06 门禁假绿面 §一-1 改成路径来源；对抗复审 P1-3 提出为
  * 可测模块，测试在 tests/unit/gateChecks.test.ts）。
  */
-const docsOnly = async () => {
-  if (!STAGED) return false;
+const stagedFilesList = async () => {
+  if (!STAGED) return [];
   const { out } = await listStaged();
-  return isDocsOnlyChange(out.split("\n").filter(Boolean));
+  return out.split("\n").filter(Boolean);
 };
 
 /**
@@ -113,8 +119,7 @@ const DOCLINKS = { label: "文档引用守卫（草稿目录不写链接）", cm
  */
 const BASELINE_GUARD = {
   label: "棘轮基线完整性（工作区不松于 HEAD）",
-  cmd: "node",
-  args: ["gate/baseline-integrity.mjs"],
+  fn: async () => classifyBaselineResult(await run("node", ["gate/baseline-integrity.mjs"])),
 };
 const CORE = [
   { label: "脏区守护（冲突标记与行尾空白）", cmd: "git", args: ["diff", "--check", "--cached"] },
@@ -128,6 +133,11 @@ const CORE = [
 const FORMAT = { label: "定向格式检查（仅暂存文件）", fn: checkFormatStaged };
 const TYPED = { label: "类型检查（含 tests/bench）", cmd: "pnpm", args: ["run", "--silent", "typecheck"] };
 const TEST = { label: "全量测试", cmd: "pnpm", args: ["run", "--silent", "test"] };
+const CONTRACT_PARITY = {
+  label: "契约文档 parity",
+  cmd: "pnpm",
+  args: ["exec", "vitest", "run", "tests/integration/cli-mcp-parity.test.ts"],
+};
 const BUILD = { label: "构建", cmd: "pnpm", args: ["run", "--silent", "build"] };
 const GUARD = { label: "性能守卫（独占串行）", cmd: "pnpm", args: ["run", "--silent", "check:perf"], serial: true };
 /**
@@ -157,8 +167,15 @@ const TIERS = {
 };
 
 async function main() {
-  const docs = await docsOnly();
-  const plan = docs ? [CORE[0], DOCLINKS, BASELINE_GUARD, FORMAT] : TIERS[TIER];
+  const stagedFiles = await stagedFilesList();
+  const planKind = selectCheckPlanKind(stagedFiles, STAGED);
+  const docs = planKind !== "tier";
+  const plan =
+    planKind === "docs+parity"
+      ? [CORE[0], DOCLINKS, BASELINE_GUARD, FORMAT, CONTRACT_PARITY]
+      : planKind === "docs"
+        ? [CORE[0], DOCLINKS, BASELINE_GUARD, FORMAT]
+        : TIERS[TIER];
   const parallel = plan.filter((p) => !p.serial);
   const serial = plan.filter((p) => p.serial);
   console.log(
@@ -184,14 +201,16 @@ async function main() {
     /** 提醒口：通过但有棘轮松口时提示收紧——不是门禁，不影响退出码 */
     const gap = ok && !r.skipped && item.loose ? item.loose(r.out) : null;
     if (gap) console.log(`    ⚠ ${gap}——基线高于实测，可跑 pnpm run ratchet:tighten 收紧（只提示不判红）`);
-    return ok || item.advisory ? 0 : 1;
+    return { failed: ok || item.advisory ? 0 : 1, skipped: r.skipped ? 1 : 0 };
   };
 
-  const failedParallel = await Promise.all(parallel.map(one));
-  const failedSerial = [];
-  for (const item of serial) failedSerial.push(await one(item));
-  const failed = [...failedParallel, ...failedSerial].reduce((s, n) => s + n, 0);
-  console.log(`\n${failed ? `失败 ${failed}/${plan.length} 项` : `全部 ${plan.length} 项通过 ✓`}`);
+  const resultsParallel = await Promise.all(parallel.map(one));
+  const resultsSerial = [];
+  for (const item of serial) resultsSerial.push(await one(item));
+  const all = [...resultsParallel, ...resultsSerial];
+  const failed = all.reduce((s, r) => s + r.failed, 0);
+  const skipped = all.reduce((s, r) => s + r.skipped, 0);
+  console.log(`\n${formatCheckSummary(plan.length, failed, skipped)}`);
   process.exit(failed ? 1 : 0);
 }
 

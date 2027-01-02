@@ -84,4 +84,26 @@ describe("adaptDiagForCli：翻译 MCP 术语同时保护用户原文", () => {
     const out = adaptDiagForCli(msg);
     expect(out).toBe("Pass --case-sensitive for exact case; frontmatter_raw and include_hints are MCP-only");
   });
+
+  it("调用方路径原文含 smart_read_section(...) 时先保护路径，不被调用表达式改写损坏", () => {
+    const path = "dir/a smart_read_section(section_line=9).md";
+    const out = adaptDiagForCli(`Cannot read ${path} because it is locked`, [path]);
+    expect(out).toBe(`Cannot read ${path} because it is locked`);
+    const mixed = adaptDiagForCli(`Cannot read ${path}; retry with smart_read_section(section_line=9).`, [path]);
+    expect(mixed).toContain(path);
+    expect(mixed).toContain("smart-read <file> --line 9");
+  });
+
+  it("path= 紧贴含空格的精确路径时，路径原文不被调用改写吞掉", () => {
+    const path = "/tmp/a smart_read_section(section_line=9).md";
+    const out = adaptDiagForCli(`path=${path}; retry smart_read_section(section_line=3)`, [path]);
+    expect(out).toContain(path);
+    expect(out).toContain("smart-read <file> --line 3");
+    expect(out).not.toContain("--line 9.md");
+  });
+
+  it("翻译 rank=bm25 与 rank=structure，并保护引号与路径中的同名片段", () => {
+    const out = adaptDiagForCli('Retry with rank=structure or rank=bm25; keep "rank=bm25" and /tmp/rank=bm25.md');
+    expect(out).toBe('Retry with --rank structure or --rank bm25; keep "rank=bm25" and /tmp/rank=bm25.md');
+  });
 });

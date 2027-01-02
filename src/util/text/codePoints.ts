@@ -23,3 +23,13 @@ export function cpLength(text: string): number {
   }
   return n;
 }
+
+/** 码位数是否超过上限 max（超限即短路返回，零中间分配） */
+export function cpExceeds(text: string, max: number): boolean {
+  let n = 0;
+  for (let i = 0; i < text.length;) {
+    i += text.codePointAt(i)! > 0xffff ? 2 : 1;
+    if (++n > max) return true;
+  }
+  return false;
+}

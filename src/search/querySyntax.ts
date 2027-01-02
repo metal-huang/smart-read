@@ -13,6 +13,8 @@
  * 命中即返回人类可读错误供 server 转 -32602。零新增依赖（JS 内置 RegExp）。
  */
 
+import { cpLength } from "../util/text/codePoints.js";
+
 export type QueryField = "title" | "body" | "tag";
 
 /** 一个 term 子句（可能是 plain/required/excluded + 可选字段限定）；raw 是去引号、未逃逸还原前的原文 */
@@ -435,11 +437,11 @@ function tryRegex(trimmed: string): QuerySyntaxResult | null {
         "Regular expression pattern must not be empty; use // only if you really mean to match every line, but empty patterns are rejected",
     };
   }
-  const cpLength = Array.from(pattern).length;
-  if (cpLength > REGEX_PATTERN_MAX_CODEPOINTS) {
+  const patternCodepoints = cpLength(pattern);
+  if (patternCodepoints > REGEX_PATTERN_MAX_CODEPOINTS) {
     return {
       ok: false,
-      error: `Regular expression pattern is ${cpLength} code points; the limit is ${REGEX_PATTERN_MAX_CODEPOINTS}. Simplify the pattern and retry`,
+      error: `Regular expression pattern is ${patternCodepoints} code points; the limit is ${REGEX_PATTERN_MAX_CODEPOINTS}. Simplify the pattern and retry`,
     };
   }
   if (hasDangerousStructure(pattern, flags.includes("i"))) {

@@ -1,5 +1,6 @@
-/** 响应包装构造器 + next_actions_hint 生成。 */
+/** 响应包装构造器、最终整响应硬闸与 next_actions_hint 生成。 */
 import { recordMetric, type MetricsSink } from "./metrics.js";
+import { inheritDeliveryFacts } from "./deliveryDiagnostics.js";
 import { displayPath } from "./util/path/displayPath.js";
 import type { Envelope, StructureLevel, ToolName } from "./types.js";
 
@@ -29,6 +30,9 @@ export type EnvelopeInput =
   | (EnvelopeBaseInput & { docVersion: string; error?: undefined; payload: unknown })
   | (EnvelopeBaseInput & { docVersion?: string; error: string; payload: null | { requested?: string } });
 
+/** 候选构造时的遥测输入；只在最终闸门放行后记一次。 */
+const candidateMeta = new WeakMap<Envelope, { input: EnvelopeInput; recorded: boolean }>();
+
 /** 纯构造：响应包装对象本身（无副作用——撞闸回校会构造多个候选响应包装，只有最终交付的那个该被计量） */
 export function buildEnvelope(input: EnvelopeInput): Envelope {
   const text = JSON.stringify(input.payload ?? null);
@@ -43,14 +47,133 @@ export function buildEnvelope(input: EnvelopeInput): Envelope {
   if (input.error !== undefined) envelope.error = input.error;
   if (input.nextActionsHint !== undefined) envelope.next_actions_hint = input.nextActionsHint;
   if (input.notices !== undefined) envelope.notices = input.notices;
+  candidateMeta.set(envelope, { input, recorded: false });
   return envelope;
 }
 
+declare const deliveredBrand: unique symbol;
+
 /**
- * 遥测记录旁路：与构造分家，由 handler 对最终交付的响应包装调一次，避免回校弃用候选落账。
- * sink 必传：遥测归属发起请求的 Runtime 实例，防止漏传与关态混淆。
+ * 已过最终整响应硬闸的交付包装。唯一构造入口是 {@link finalizeDelivered}：
+ * `Envelope` 候选缺这个品牌不可赋给服务器 / CLI 的公开 handler 返回值，且在运行时被冻结。
  */
-export function recordEnvelopeMetric(input: EnvelopeInput, envelope: Envelope, sink: MetricsSink): void {
+export type DeliveredEnvelope = Readonly<Envelope> & { readonly [deliveredBrand]: true };
+
+export function makeEnvelope(input: EnvelopeInput): Envelope {
+  // 遥测推迟到 finalizeDelivered：业务失败也可能在公共 notice 之后被最小失败替换。
+  return buildEnvelope(input);
+}
+
+/** 响应包装被 spread 复制时，把候选遥测元数据带到新对象。 */
+export function inheritCandidateMeta(from: Envelope, to: Envelope): void {
+  const meta = candidateMeta.get(from);
+  if (meta !== undefined && from !== to) candidateMeta.set(to, meta);
+}
+
+function appendNotices(envelope: Envelope, notices: readonly (string | undefined)[]): Envelope {
+  let out = envelope;
+  for (const notice of notices) {
+    if (!notice || out.notices?.includes(notice)) continue;
+    out = { ...out, notices: [...(out.notices ?? []), notice] };
+  }
+  return out;
+}
+
+interface PendingDelivery {
+  envelope: Envelope;
+  input: EnvelopeInput | undefined;
+  recorded: boolean;
+}
+
+function pendingDelivery(candidate: Envelope, notices: readonly (string | undefined)[]): PendingDelivery {
+  const meta = candidateMeta.get(candidate);
+  const envelope = appendNotices(candidate, notices);
+  inheritDeliveryFacts(candidate, envelope);
+  inheritCandidateMeta(candidate, envelope);
+  return {
+    envelope,
+    input: meta?.input,
+    recorded: meta?.recorded === true,
+  };
+}
+
+function rebuildDelivery(
+  current: PendingDelivery,
+  opts: { extraNotices?: readonly (string | undefined)[]; rebuild?: () => Envelope },
+): PendingDelivery | undefined {
+  if (current.recorded || opts.rebuild === undefined) return undefined;
+  const rebuilt = opts.rebuild();
+  const meta = candidateMeta.get(rebuilt);
+  const envelope = appendNotices(rebuilt, opts.extraNotices ?? []);
+  inheritDeliveryFacts(rebuilt, envelope);
+  inheritCandidateMeta(rebuilt, envelope);
+  return {
+    envelope,
+    input: meta?.input ?? current.input,
+    recorded: meta?.recorded === true,
+  };
+}
+
+/** 只说明本次未比对、使用的是当前磁盘文件；正文是否交付由 error 或 payload 表达。 */
+export const UNVERIFIED_VERSION_NOTICE =
+  "doc_version was the explicit unverified sentinel, so this call did not compare versions and used the file now on disk. Pass this response's doc_version back verbatim next time";
+
+function minimalDelivery(
+  current: PendingDelivery,
+  maxBytes: number,
+  extraNotices: readonly (string | undefined)[],
+): PendingDelivery {
+  const hasUnverified =
+    current.envelope.notices?.includes(UNVERIFIED_VERSION_NOTICE) === true ||
+    extraNotices.includes(UNVERIFIED_VERSION_NOTICE);
+  const fallbackInput: EnvelopeInput = {
+    tool: current.input?.tool ?? "smart_read_outline",
+    structureLevel: current.envelope.structure_level,
+    ...(current.envelope.doc_version !== undefined ? { docVersion: current.envelope.doc_version } : {}),
+    ...(hasUnverified ? { notices: [UNVERIFIED_VERSION_NOTICE] } : {}),
+    error: `Response exceeded the ${maxBytes}-byte whole-response budget with fixed metadata only; no content was returned. Retry with a narrower request`,
+    payload: null,
+  };
+  return { envelope: buildEnvelope(fallbackInput), input: fallbackInput, recorded: current.recorded };
+}
+
+function exceedsBudget(envelope: Envelope, maxBytes: number): boolean {
+  return Buffer.byteLength(JSON.stringify(envelope), "utf8") > maxBytes;
+}
+
+/** 仅测试会把主闸调到 1KB 以下来模拟“固定开销耗尽”；生产帽为 40KB。 */
+const MIN_HARD_FALLBACK_BUDGET_BYTES = 1024;
+
+/**
+ * 最终交付闸（唯一出口）：先追加全部出口公告，再按整份 `JSON.stringify(envelope)` 的 UTF-8 字节复测。
+ * 越闸时先调用工具提供的结构化降级重建；重建后仍越闸则回只含诊断的最小业务失败并保留必需的未比对公告。
+ * 候选遥测只在这里对真正交付的包装记一次，返回已冻结的带品牌交付类型。
+ */
+export function finalizeDelivered(
+  candidate: Envelope,
+  opts: {
+    maxBytes: number;
+    extraNotices?: readonly (string | undefined)[];
+    rebuild?: () => Envelope;
+    sink: MetricsSink;
+  },
+): DeliveredEnvelope {
+  let pending = pendingDelivery(candidate, opts.extraNotices ?? []);
+  if (exceedsBudget(pending.envelope, opts.maxBytes)) {
+    pending = rebuildDelivery(pending, opts) ?? pending;
+  }
+  if (exceedsBudget(pending.envelope, opts.maxBytes) && opts.maxBytes >= MIN_HARD_FALLBACK_BUDGET_BYTES) {
+    pending = minimalDelivery(pending, opts.maxBytes, opts.extraNotices ?? []);
+  }
+  if (!pending.recorded && pending.input !== undefined) {
+    recordEnvelopeMetric(pending.input, pending.envelope, opts.sink);
+  }
+  return Object.freeze(pending.envelope) as DeliveredEnvelope;
+}
+
+function recordEnvelopeMetric(input: EnvelopeInput, envelope: Envelope, sink: MetricsSink): void {
+  const meta = candidateMeta.get(envelope);
+  if (meta) meta.recorded = true;
   recordMetric(sink, {
     tool: input.tool,
     doc_version: envelope.doc_version,
@@ -65,12 +188,6 @@ export function recordEnvelopeMetric(input: EnvelopeInput, envelope: Envelope, s
     presentation: input.presentation,
     score: input.score,
   });
-}
-
-export function makeEnvelope(input: EnvelopeInput, sink: MetricsSink): Envelope {
-  const envelope = buildEnvelope(input);
-  recordEnvelopeMetric(input, envelope, sink);
-  return envelope;
 }
 
 /** hint 串会被 Agent 当工具名直接调用，一律用真名 + JSON 转义的值 */
@@ -97,7 +214,12 @@ export function frontmatterRawHint(path: string): string {
  * 此时再传 frontmatter_raw=true 仍会截断，改指按行号直读文头零散行（含 frontmatter 区域）。
  */
 export function frontmatterTruncatedHint(path: string, docVersion: string): string {
-  return `The frontmatter raw text exceeds the 4000-character cap and was truncated at a line boundary. To read the rest, read the preamble verbatim with smart_read_section(section_line=1, path=${qPath(path)}${stamp(docVersion)}) — the frontmatter block is not a section.`;
+  return `The frontmatter raw text exceeds the 4000-character cap and was truncated (at a line boundary when available). To read the rest, read the preamble verbatim with smart_read_section(section_line=1, path=${qPath(path)}${stamp(docVersion)}) — the frontmatter block is not a section.`;
+}
+
+/** frontmatter 原文因整响应预算兜底被省略时的补取指引（不再建议传 frontmatter_raw=true） */
+export function frontmatterBudgetOmittedHint(path: string, docVersion: string): string {
+  return `The frontmatter raw text was omitted to fit the whole-response budget. To read it verbatim, call smart_read_section(section_line=1, path=${qPath(path)}${stamp(docVersion)}) — the frontmatter block is not a section.`;
 }
 
 /**

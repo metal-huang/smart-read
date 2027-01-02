@@ -149,7 +149,7 @@ search 负责**定位**而非全文阅读：返回 grep 式命中清单，一行
 }
 ```
 
-检索先跑 BM25 主层（中文按 bigram，索引另补 CJK 单字）；全文档零命中时才用英文编辑距离扩展，兜底层不扩 CJK。`exact` = 该行含全部查询词、`partial` = 只含部分查询词、`fuzzy` = 英文拼写变体兜底命中、`regex` = 正则模式命中，主层与兜底层不混合。命中行号可直接传给 `smart_read_section(..., section_line=23, doc_version=...)`；无章节归属的命中行号同样可下钻，section 返回该区域整体原文（`section_path` 为 `null`）。
+检索先跑 BM25 主层（中文按 bigram，索引另补 CJK 单字）；全文档零命中时才用英文编辑距离扩展，兜底层不扩 CJK。`exact` = 该行含全部查询词、`partial` = 只含部分查询词、`fuzzy` = 英文拼写变体兜底命中、`regex` = 正则模式命中，主层与兜底层不混合。命中行号可直接传给 `smart_read_section(..., section_line=23, doc_version=...)`；无章节归属的命中行号同样可下钻，section 原样返回该文头区域（`section_path` 为 `null`，超单跳预算时以 `content_offset` 分页续读）。
 
 ### 2.4 无结构降级与显式拒绝
 
@@ -201,7 +201,7 @@ search 负责**定位**而非全文阅读：返回 grep 式命中清单，一行
 - **代码块词过滤**：候选词在代码块 / 行内代码中的出现占比 ≥ 0.8 按代码词处置（默认剔除，可配成只降权）。
 - `presentation.form`：`tree` = 未折叠、未瘦身的完整树；`compact` = 导航成本过高时收掉正文首行追加；`flattened` = 有折叠或按段落组降级平铺。`folded_below_level` 给出默认折叠线，`children_count` 表达普通折叠省略的直接子节数；可用 `smart_read_section(section_line=..., depth=1)` 展开。例外：只要某父节的直接子节清单会在 section 触顶截短，其全部直接子节无论多深都保留在 outline，后代逐父节判断。
 - 首窗 `notices` 解释目录行格式；续读窗不重复。目录超过整次响应 40 KB 或 2000 物理行任一预算时，`truncated=true` 并回 `next_outline_from_line` 与 `remaining_entries`。
-- `file_meta` 给路径、格式、解码采用的编码（`encoding`，恒小写，UTF-8 为 `utf-8`）、`size_bytes`、`char_count` 与 `line_count`；`frontmatter` 恒返回顶层标量键值 `fields`，默认省去 `raw` 并报 `raw_omitted_chars`。无文档头时 `payload.frontmatter` 为 `undefined`。`structure_quality` 默认关闭，可在配置中显式开启。无标题文档回 `structure_level: "paragraphs"`，以 `(Paragraph group N)` 作为伪目录标题。
+- `file_meta` 给路径、格式、解码采用的编码（`encoding`，恒小写，UTF-8 为 `utf-8`）、`size_bytes`、`char_count` 与 `line_count`；`frontmatter` 恒返回顶层标量键值 `fields`（单值按 200 Unicode 码点截短并附 `...(omitted N code points)`，键名限 120 码点，`fields` 整体 JSON 限 4096 UTF-8 字节；触发裁剪时附加可选字段 `fields_omitted_chars` 报被省略的总码点数、`fields_omitted_count` 报被整键省略的字段数），默认省去 `raw` 并报 `raw_omitted_chars`（按 UTF-16 码元计）。无文档头时 `payload.frontmatter` 为 `undefined`。`structure_quality` 默认关闭，可在配置中显式开启。无标题文档回 `structure_level: "paragraphs"`，以 `(Paragraph group N)` 作为伪目录标题。
 - `reading_guide`：首窗按文档规模印出盈亏节数 `k* = floor(N×D / (D + N×E))`（`N` 节数、`D` 取 `file_meta.size_bytes`、`E` 固定单次开销 1500 字节，下界 1），并说明超过该节数后整读比逐节读更省。判定顺序：无结构（`none`）→ 无标题（`paragraphs`）→ `k* < 8` 建议内置读取器 → 其余给定位型指引。成本判据只在首窗发，续读窗仅留续读提示，末窗为空串。
 
 ### 3.3 `smart_read_section`

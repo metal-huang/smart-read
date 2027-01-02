@@ -7,15 +7,24 @@ on:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         # 运行产物 engines.node 为 >=20；门禁 devDependency dependency-cruiser@18 要求 ^22||^24||>=26
-        node-version: [22, 24]
+        include:
+          - os: ubuntu-latest
+            node-version: 22
+          - os: ubuntu-latest
+            node-version: 24
+          - os: windows-latest
+            node-version: 24
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
@@ -36,7 +45,7 @@ jobs:
         run: pnpm run check:pack
 
       - name: Upload built dist for Node 20 smoke
-        if: matrix.node-version == 24
+        if: matrix.os == 'ubuntu-latest' && matrix.node-version == 24
         uses: actions/upload-artifact@v7
         with:
           name: dist-bundle
@@ -47,10 +56,15 @@ jobs:
         run: pnpm run bench:gen
 
       - name: Run local gate suite (same command as pre-commit)
+        env:
+          SMART_READ_BASELINE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: pnpm run check
 
       - name: Dead-code check (knip)
         run: pnpm exec knip
+
+      - name: Pack and smoke-test isolated tarball
+        run: node gate/release.mjs --verify-pack
 
   smoke-node20:
     needs: verify

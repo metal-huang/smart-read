@@ -258,15 +258,19 @@ SmartRead（`smart-read`）是面向人、脚本与 Agent 的结构感知渐进�
 
 | 规则 | 层级 | 机械执行器 |
 | :--- | :--- | :--- |
-| 零网络 / 零子进程 / 禁正则解析 Markdown | L2 Lint | `gate/eslint-rules/{no-network,no-exec,no-regex-markdown}.mjs`（`src/` 全目录零 `no-regex-markdown` 豁免由 `tests/integration/text-adversarial.test.ts` 钉死） |
+| 零网络 / 零子进程 / 禁正则解析 Markdown / 窄规则禁 `Array.from` 替代码位原语 | L2 Lint | `gate/eslint-rules/{no-network,no-exec,no-regex-markdown,no-array-from-codepoint}.mjs`（`src/` 全目录零 `no-regex-markdown` 豁免由 `tests/integration/text-adversarial.test.ts` 钉死） |
 | 禁裸构造 Runtime / Server 污染本机配置 | L2 Lint | `gate/eslint-rules/no-bare-runtime.mjs` |
-| 零外部运行时依赖（单文件 bundle） | L2 Gate | `gate/deps-allowlist.mjs` |
+| ESLint 受控白名单扫描 & AST 级 `eslint-disable` 审计（覆及 `tools/` 与 `gate/`） | L2 Lint + Gate | `eslint.config.mjs` 顶层白名单 `ignores`（自动排除任意未知未跟踪工具目录）；`gate/disable-audit.mjs` + `gate/lint-count.mjs`（严格 UTF-8 解码 + AST 解析注释，捕获多行 blanket disable 且零字面量误报；`tests/unit/batch2Gates.test.ts` 覆盖） |
+| 零外部运行时依赖（ESM 分片 bundle）& 发包表面契约 | L2 Gate | `gate/deps-allowlist.mjs`、`gate/check-pack.mjs`（`pnpm run check:pack`） |
 | `src/` 分层方向与新子目录登记（单一真源） | L1 + L2 Gate | `.dependency-cruiser.cjs`（`pnpm run check:deps`，含 `no-unclassified-src-dir`；`tests/unit/depGuard.test.ts` 负向钉死） |
-| 禁引用未公开草稿目录 & 主仓本地相对断链 | L2 Gate | `gate/doc-links.mjs`（挂 CORE 与文档快速通道；`tests/unit/gateChecks.test.ts` 覆盖） |
-| 三工具契约 ↔ CLI 旗标 ↔ 参考手册参数表同步 | L3 Test | `tests/integration/cli-mcp-parity.test.ts`（走 `tools/list` 校验 CLI 与中英文 `docs/reference*.md`） |
+| 禁引用未公开草稿目录、主仓本地相对断链（mdast）与本机绝对路径泄露 | L2 Gate | `gate/doc-links.mjs`（挂 CORE 与文档快速通道；断链走 `remark-parse` mdast，草稿目录与本机绝对路径泄露全文含代码块扫描；`tests/unit/gateChecks.test.ts`、`tests/unit/batch2Gates.test.ts` 覆盖） |
+| 三工具契约 ↔ CLI 旗标单一映射源 ↔ 参考手册参数表同步（契约文档快通道不跳过） | L1 架构 + L2 Gate + L3 Test | `src/cli/paramSpec.ts`（CLI 旗标单一映射源）；`gate/predicates.mjs` `isContractDoc` + `gate/check.mjs`（契约文档快通道自动加跑 parity）；`tests/integration/cli-mcp-parity.test.ts`、`tests/integration/server-contract.test.ts` |
 | 响应单出口附加公共 notice & hint 必带 `doc_version` | L1 架构 + L2 类型 | `withLoadedDoc` 隐藏底层加载出口（`src/orchestrate/docLoad.ts`）；`EnvelopeInput` 判别联合与必填 `docVersion`（`src/envelope.ts`、`tests/unit/envelope.test.ts`） |
-| 文本底层原语统一（无正则剥 `#`、码位零分配、CRLF/代理对/`İ` 防御） | L1 + L3 Test | `src/util/text/{codePoints,stripHeadingHashes}.ts`、`tests/integration/text-adversarial.test.ts` |
-| 棘轮基线只收不松 & 测试语料哈希不可偷改 | L2 Gate | `gate/baseline-integrity.mjs`、`gate/fixture-hashes.mjs` |
+| 最终整响应在公共 notice 之后再过字节硬闸 | L1 架构 + L3 Test | `finalizeDelivered`（`src/envelope.ts`）；`tests/integration/final-response-gate.test.ts`（2026-12-22） |
+| 截断与续读文案只从本次交付事实渲染 | L1 架构 + L3 Test | `src/deliveryDiagnostics.ts`；`tests/integration/delivery-diagnostics.test.ts`（2026-12-22） |
+| 文本底层原语统一（无正则剥 `#`、码位零分配、CRLF/代理对/`İ` 防御） | L1 + L2 Lint + L3 Test | `src/util/text/{codePoints,stripHeadingHashes}.ts`、`smart-read/no-array-from-codepoint`、`tests/unit/codePoints.test.ts`、`tests/integration/text-adversarial.test.ts` |
+| 棘轮基线只收不松、重复率两位小数稳定比对 & 测试语料哈希不可偷改 | L2 Gate | `gate/baseline-integrity.mjs`（本地对 HEAD；CI 与 Publish 均另对 `SMART_READ_BASELINE_REF`）、`gate/dup-count.mjs`、`gate/ratchet.mjs`、`gate/fixture-hashes.mjs` |
+| 文档快速通道不把源码扩展名或重命名后的新名当成纯文档 | L2 Gate | `gate/predicates.mjs` 的 `ROOT_DOC_FILE` 与 `STAGED_NAME_ARGS`（`--no-renames`）；`tests/unit/gateChecks.test.ts`（2026-12-22） |
 | 文档与报告规模计数不靠人工手数 | L2 Script | `pnpm run stats`（`gate/report-stats.mjs`，带 HEAD 与脏区状态） |
-| 本地门禁与远端 CI 执行同一命令链 | L2 CI | `.github/workflows/ci.yml`（跑 `build` + `bench:gen` + `check` + `knip`；`tests/unit/correctGates.test.ts` 校验） |
+| 本地门禁与远端跨平台 CI 一致 & 发布前分片感知单包仓外隔离三工具冒烟原包发布 | L2 CI | `.github/workflows/ci.yml`（Linux Node 22/24 + Windows Node 24 矩阵 + `smoke-node20`，`fetch-depth: 0`，`check:pack`，check 步带可信基线，两平台实跑 `node gate/release.mjs --verify-pack`）；`.github/workflows/publish.yml` + `gate/release.mjs` / `gate/release-lib.mjs`（单次打包仓外隔离离线安装 + `dist/chunks/*.js` 分片与依赖边界校验 + CLI/MCP 三工具业务成功冒烟后直接发布同一 `.tgz` 并同步 MCP Registry）；`tests/unit/correctGates.test.ts`、`tests/unit/releaseVerify.test.ts`、`tests/unit/batch2Gates.test.ts` |
 | 多 Worker 默认隔离 Worktree、DAG 单行串行特例下定向 `git add`、设计对齐先摆输入输出再拍板 | L4 Docs | 属判断类规则，留本文 §4.1 人工与协作约定 |

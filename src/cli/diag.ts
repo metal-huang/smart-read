@@ -126,6 +126,7 @@ function rewriteUnprotectedProse(prose: string): string {
     .replace(/\boutline_from_line=(\d+)/g, "--outline-from-line $1")
     .replace(/\blimit=(\d+)/g, "--limit $1")
     .replace(/\bcontext=(\d+)/g, "--context $1")
+    .replace(/\brank=(bm25|structure)\b/g, "--rank $1")
     .replace(/\bdepth=(\d+)/g, "--depth $1")
     .replace(/\bsection_line\b/g, "--line")
     .replace(/\bstart_from_line\b/g, "--start-from-line")
@@ -144,32 +145,92 @@ function rewriteUnprotectedProse(prose: string): string {
 const PROTECTED_SPAN_SOURCE =
   "\"(?:\\\\.|[^\"\\\\])*\"|(?<![A-Za-z0-9_])'(?:\\\\.|[^'\\\\])*'(?![A-Za-z0-9_])|[^\\s\"'()]*[/\\\\](?:[^\\s\"']|'(?=[A-Za-z0-9_]))+";
 
-const escapeRegex = (literal: string): string => literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** 在 `idx` 处先识别受保护片段（调用方精确路径优先，其次原字面量/路径形态）；无命中返回 -1 */
+function protectedEndAt(
+  text: string,
+  idx: number,
+  protectedLiterals: readonly string[],
+  protectedSpan: RegExp,
+): number {
+  for (const literal of protectedLiterals) {
+    if (text.startsWith(literal, idx)) return idx + literal.length;
+  }
+  protectedSpan.lastIndex = idx;
+  const span = protectedSpan.exec(text);
+  return span !== null && span[0].length > 0 ? idx + span[0].length : -1;
+}
 
-function buildProtectedPattern(protectedLiterals?: readonly string[]): RegExp {
-  const unique = [...new Set((protectedLiterals ?? []).filter((s) => s.length > 0))].sort(
-    (a, b) => b.length - a.length,
-  );
-  if (unique.length === 0) return new RegExp(PROTECTED_SPAN_SOURCE, "g");
-  return new RegExp(`${unique.map(escapeRegex).join("|")}|${PROTECTED_SPAN_SOURCE}`, "g");
+/** 精确路径在全文中的覆盖区间。普通路径匹配不得从区间前起步并跨进区间。 */
+function literalRanges(text: string, literals: readonly string[]): Array<readonly [number, number]> {
+  const ranges: Array<readonly [number, number]> = [];
+  for (const literal of literals) {
+    let from = 0;
+    while (from <= text.length - literal.length) {
+      const at = text.indexOf(literal, from);
+      if (at < 0) break;
+      ranges.push([at, at + literal.length]);
+      from = at + Math.max(literal.length, 1);
+    }
+  }
+  return ranges;
+}
+
+function rangeAt(ranges: ReadonlyArray<readonly [number, number]>, idx: number): readonly [number, number] | undefined {
+  return ranges.find(([start, end]) => idx >= start && idx < end);
+}
+
+function crossesRange(ranges: ReadonlyArray<readonly [number, number]>, start: number, end: number): boolean {
+  return ranges.some(([from, to]) => start < to && end > from && !(start >= from && end <= to));
+}
+
+type ScanHit = { kind: "none" } | { kind: "skip" } | { kind: "protect"; end: number } | { kind: "call"; end: number };
+
+/** 当前下标的保护片段或调用表达式；跨进精确路径区间的匹配改为逐字跳过。 */
+function scanAt(
+  message: string,
+  idx: number,
+  scan: { literals: readonly string[]; protectedSpan: RegExp; ranges: ReadonlyArray<readonly [number, number]> },
+): ScanHit {
+  const covered = rangeAt(scan.ranges, idx);
+  if (covered !== undefined) return { kind: "protect", end: covered[1] };
+  const protectedEnd = protectedEndAt(message, idx, scan.literals, scan.protectedSpan);
+  if (protectedEnd !== -1 && crossesRange(scan.ranges, idx, protectedEnd)) return { kind: "skip" };
+  if (protectedEnd !== -1) return { kind: "protect", end: protectedEnd };
+  const callEnd = matchBalancedSectionCall(message, idx);
+  if (callEnd === -1) return { kind: "none" };
+  if (crossesRange(scan.ranges, idx, callEnd + 1)) return { kind: "skip" };
+  return { kind: "call", end: callEnd };
 }
 
 /** 将 MCP 诊断句中的工具名与 snake_case 入参名翻译为 CLI 等价表达，同时保护路径与引号原文 */
 export function adaptDiagForCli(message: string, protectedLiterals?: readonly string[]): string {
-  const withCallsRewritten = replaceBalancedSectionCalls(message);
-  const pattern = buildProtectedPattern(protectedLiterals);
+  const literals = [...new Set((protectedLiterals ?? []).filter((s) => s.length > 0))].sort(
+    (a, b) => b.length - a.length,
+  );
+  const protectedSpan = new RegExp(PROTECTED_SPAN_SOURCE, "y");
+  const ranges = literalRanges(message, literals);
   let out = "";
-  let lastIdx = 0;
-  for (const match of withCallsRewritten.matchAll(pattern)) {
-    const start = match.index;
-    if (start > lastIdx) {
-      out += rewriteUnprotectedProse(withCallsRewritten.slice(lastIdx, start));
+  let proseStart = 0;
+  for (let i = 0; i < message.length;) {
+    const hit = scanAt(message, i, { literals, protectedSpan, ranges });
+    if (hit.kind === "none" || hit.kind === "skip") {
+      i++;
+      continue;
     }
-    out += match[0];
-    lastIdx = start + match[0].length;
+    if (i > proseStart) {
+      out += rewriteUnprotectedProse(replaceBalancedSectionCalls(message.slice(proseStart, i)));
+    }
+    if (hit.kind === "protect") {
+      out += message.slice(i, hit.end);
+      i = hit.end;
+    } else {
+      out += rewriteSectionCall(message.slice(i + SECTION_CALL_MARKER.length, hit.end));
+      i = hit.end + 1;
+    }
+    proseStart = i;
   }
-  if (lastIdx < withCallsRewritten.length) {
-    out += rewriteUnprotectedProse(withCallsRewritten.slice(lastIdx));
+  if (proseStart < message.length) {
+    out += rewriteUnprotectedProse(replaceBalancedSectionCalls(message.slice(proseStart)));
   }
   return out;
 }

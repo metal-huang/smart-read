@@ -16,14 +16,27 @@ const ALL_TS = ["src/**/*.ts", "tests/**/*.ts", "bench/**/*.ts", "tools/**/*.ts"
 
 export default tseslint.config(
   {
+    // 受控扫描白名单（/correct 第二批）：只扫描仓内受控源码/脚本目录与根配置 *.mjs/*.cjs，
+    // 任意未跟踪的本地工具目录（.claude/.workbuddy/.session/.gitnexus/tmp 等）默认自动排除，
+    // 不再靠不断追加黑名单追着新工具跑。
     ignores: [
-      "dist/**",
-      "node_modules/**",
-      "bench/corpus/**",
-      ".ref-github/**",
+      "**/*",
+      "!src/",
+      "!src/**",
+      "!tests/",
+      "!tests/**",
+      "!bench/",
+      "!bench/**",
+      "!tools/",
+      "!tools/**",
+      "!gate/",
+      "!gate/**",
+      "!*.mjs",
+      "!*.cjs",
       "tests/.tmp/**",
-      ".gitnexus/**", // GitNexus 生成物，自带 .gitignore 但 ESLint 不读取，需显式忽略
-      ".session/**", // 本地会话快照目录，避免其中 TS 片段污染 lint 基线
+      "bench/corpus/**",
+      "bench/out/**",
+      "gate/.jscpd-out/**",
     ],
   },
 
@@ -74,6 +87,7 @@ export default tseslint.config(
       "smart-read/no-regex-markdown": "error",
       "smart-read/no-network": "error",
       "smart-read/no-exec": "error",
+      "smart-read/no-array-from-codepoint": "error",
     },
   },
 

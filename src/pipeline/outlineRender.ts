@@ -6,6 +6,7 @@
  * 游标 `outline_from_line` 为 1-based 源文件行号。折叠只改默认呈现、不移除访问路径。
  */
 import { CONFIG } from "../config.js";
+import { cpExceeds, takeChars } from "../util/text/codePoints.js";
 import { truncateHeading, truncMark } from "../util/text/truncateHeading.js";
 import type { IndexedNode, OutlineEntry, Presentation, RenderedOutline } from "../types.js";
 
@@ -62,7 +63,7 @@ export function capSectionChildren<T extends SectionChildWire>(children: readonl
     const trial = [...measured, conservative];
     const serialized = JSON.stringify(trial);
     const bytesOver = Buffer.byteLength(serialized, "utf8") > CONFIG.sectionChildrenMaxBytes;
-    const codepointsOver = Array.from(serialized).length > CONFIG.sectionChildrenMaxCodepoints;
+    const codepointsOver = cpExceeds(serialized, CONFIG.sectionChildrenMaxCodepoints);
     if (bytesOver || codepointsOver) {
       limitedBy = bytesOver && codepointsOver ? "both" : bytesOver ? "bytes" : "codepoints";
       break;
@@ -208,12 +209,6 @@ export function stripPrintedOrdinal(raw: string): { text: string; ordinal: numbe
   return text.trim() === "" ? { text: raw, ordinal: null } : { text, ordinal };
 }
 
-/** 按码位取前 n 个字符（避免按 UTF-16 码元切半代理对） */
-function takeChars(text: string, n: number): string {
-  const chars = Array.from(text);
-  return chars.length > n ? chars.slice(0, n).join("") : text;
-}
-
 /** 大纲行闸值的截断标记 */
 export const LINE_TRUNC_MARK = truncMark(CONFIG.outlineLineMaxChars);
 
@@ -251,7 +246,7 @@ export function outlineLine(entry: OutlineEntry): string {
 /** 开关打开时追加的那一行：`- 正文首行前 N 字… {那句话自己的行号}` */
 function firstLineRow(entry: OutlineEntry, maxChars: number): string {
   const text = takeChars(entry.summary_preview, maxChars);
-  const clipped = Array.from(entry.summary_preview).length > maxChars ? `${text}…` : text;
+  const clipped = cpExceeds(entry.summary_preview, maxChars) ? `${text}…` : text;
   return `- ${clipped} {${entry.preview_line}}`;
 }
 

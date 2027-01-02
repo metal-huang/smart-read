@@ -3,6 +3,8 @@
  * 供大纲 tags 与 paragraph_map 词频线索共用；标题回声扣除由调用方先行处理。
  */
 
+import { cpExceeds } from "./codePoints.js";
+
 /**
  * 词级候选过滤上下文（df 比率过滤 ② 需要；缺省 = 不做 df 过滤，供单段落本地词频复用）
  */
@@ -430,7 +432,7 @@ const CJK_FUNCTION_WORDS = new Set([
 
 /** 形态类过滤：码位长度 <2、纯数字串与长十六进制哈希（对 tag/clue 均无表意能力） */
 function failsShapeFilter(term: string): boolean {
-  if (Array.from(term).length < 2) return true;
+  if (!cpExceeds(term, 1)) return true;
   if (/^\d+$/.test(term)) return true;
   // 7+ 位纯十六进制且含数字（git 短 SHA、UUID 段、图片/CDN 哈希）无表意能力；
   // 保留 `0x...` 错误码（如 `0xc0000005`）与 6 位及以下技术标识（如 `utf8`、`base64`）

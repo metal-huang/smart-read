@@ -3,6 +3,7 @@
  * k1=1.2、b=0：单文档内章节长度差异属于结构特征而非噪声，不惩罚长章节，无需长度归一化项。
  */
 
+import { cpExceeds } from "../util/text/codePoints.js";
 import { CJK_RUN } from "../util/text/tokenizer.js";
 
 /** 控制词频饱和速度（tf 越大增量越小，趋于 k1+1 倍 idf）；长度归一化因子 b 固定为 0 */
@@ -64,7 +65,7 @@ export function editDistance(a: string, b: string): number {
 
 /** fuzzy 容忍度：≤4 码位允许 1 编辑，更长允许 2 编辑 */
 export function maxEditsFor(term: string): number {
-  return Array.from(term).length <= 4 ? 1 : 2;
+  return cpExceeds(term, 4) ? 2 : 1;
 }
 
 /** 单个查询词最多扩展出的近邻词上限（按距离升序、同距字典序截断以保证确定性） */
@@ -73,7 +74,7 @@ const FUZZY_MATCH_CAP = 10;
  * 是否参与 fuzzy 扩展：仅长度 ≥2 的非 CJK 词（编辑距离仅适用于英文拼写变体，对 CJK 与单字符无意义）。
  */
 export function fuzzyExpandable(term: string): boolean {
-  return Array.from(term).length >= 2 && !CJK_RUN.test(term);
+  return cpExceeds(term, 1) && !CJK_RUN.test(term);
 }
 
 /**

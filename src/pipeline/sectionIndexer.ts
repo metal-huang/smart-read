@@ -3,6 +3,7 @@
  * 降级模式（无标题）：把根级块按预算累加成段落组（chunk-N），在文件不变期间稳定。
  */
 import { CONFIG } from "../config.js";
+import { cpLength, takeChars } from "../util/text/codePoints.js";
 import { sliceLines } from "../util/text/sliceLines.js";
 import type { ParseResult, Span, HeadingDraft } from "./structureParser.js";
 import type { IndexedNode, SectionMeta } from "../types.js";
@@ -36,8 +37,7 @@ export function slugify(titleText: string): string {
     .replace(/-{2,}/gu, "-")
     .replace(/^-+|-+$/gu, "");
   // 限制内部键长度以控制内存占用；同前缀撞名由 allocateId 试空位保唯一
-  const chars = Array.from(slug);
-  return chars.length > CONFIG.sectionIdSlugMaxChars ? chars.slice(0, CONFIG.sectionIdSlugMaxChars).join("") : slug;
+  return takeChars(slug, CONFIG.sectionIdSlugMaxChars);
 }
 
 /**
@@ -328,7 +328,7 @@ function groupBlocks(parse: ParseResult, lineStarts: number[]): Span[] {
     }
     const blockText = sliceLines(parse.sourceText, lineStarts, block.startLine, block.endLine);
     const blockCost = Buffer.byteLength(blockText, "utf8");
-    const blockCp = Array.from(blockText).length;
+    const blockCp = cpLength(blockText);
     if (start !== -1 && !stillFits(blockCost, blockCp)) close();
     if (start === -1) start = block.startLine;
     end = Math.max(end, block.endLine);

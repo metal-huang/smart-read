@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, rmSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { baselineShapeErrors } from "./predicates.mjs";
+import { baselineShapeErrors, normalizeDupPercentage } from "./predicates.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const OUT = join(ROOT, "gate", ".jscpd-out");
@@ -120,9 +120,11 @@ function run() {
   const over = [];
   if (got.clones > want.clones) over.push(`块数 ${got.clones} > 上限 ${want.clones}`);
   if (got.lines > want.lines) over.push(`行数 ${got.lines} > 上限 ${want.lines}`);
-  if (got.percentage > want.percentage) over.push(`重复率 ${got.percentage}% > 上限 ${want.percentage}%`);
+  // 与 ratchet init/tighten 共用同一两位小数归一化函数，消除舍入算法分歧
+  const gotPercentage = normalizeDupPercentage(got.percentage);
+  if (gotPercentage > want.percentage) over.push(`重复率 ${gotPercentage}% > 上限 ${want.percentage}%`);
   console.log(
-    `重复代码：块 ${got.clones}（上限 ${want.clones}）｜行 ${got.lines}（${want.lines}）｜重复率 ${got.percentage}%（${want.percentage}%）`,
+    `重复代码：块 ${got.clones}（上限 ${want.clones}）｜行 ${got.lines}（${want.lines}）｜重复率 ${gotPercentage}%（${want.percentage}%）`,
   );
   if (over.length) {
     console.error(`重复代码检查失败：${over.join("；")}`);

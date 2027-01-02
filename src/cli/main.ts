@@ -18,6 +18,7 @@
  * 本模块只计算 `CliRun`，stdout/stderr 的写入统一由入口（`index.ts`）执行。
  */
 import { resolve } from "node:path";
+import { deliveryFactsOf, renderCliDiagnostics } from "../deliveryDiagnostics.js";
 import { handleOutline, handleSection, handleSearch } from "../router.js";
 import { Runtime } from "../runtime.js";
 import { resolveTagTokenizer } from "../search/wordTokenizer.js";
@@ -101,11 +102,17 @@ const NOTICE_MARKERS: readonly string[] = [
 ];
 
 const isActionableNotice = (notice: string): boolean =>
-  !notice.startsWith("Search line presentation:") && NOTICE_MARKERS.some((m) => notice.includes(m));
+  !notice.startsWith("Search line presentation:") &&
+  !notice.startsWith("Frontmatter fields") &&
+  NOTICE_MARKERS.some((m) => notice.includes(m));
 
-/** 取本响应里需要告知用户的 notice，并改写为 CLI 语法 */
+/** 取本响应里需要告知用户的 notice，并改写为 CLI 语法；截断/裁剪类诊断直接由交付事实渲染。 */
 function actionableNotices(envelope: Envelope, protectedPaths: readonly string[]): string[] {
-  return (envelope.notices ?? []).filter(isActionableNotice).map((n) => diag(adaptDiagForCli(n, protectedPaths)));
+  const fromFacts = renderCliDiagnostics(deliveryFactsOf(envelope)).map(diag);
+  const legacy = (envelope.notices ?? [])
+    .filter(isActionableNotice)
+    .map((n) => diag(adaptDiagForCli(n, protectedPaths)));
+  return [...fromFacts, ...legacy];
 }
 
 /** 交付纯函数：把正文文本交给入口写 stdout */
@@ -220,13 +227,6 @@ async function runSearch(
   }
   const out = emit(composeOutput(found.text));
   const stderr = [...out.stderr, ...actionableNotices(envelope, protectedPaths)];
-  if (found.truncated) {
-    stderr.push(
-      diag(
-        `${found.totalHits} hits found, ${found.shownHits} printed; narrow the query or use --limit to see the rest`,
-      ),
-    );
-  }
   return { stdout: out.stdout, stderr, code: out.code };
 }
 

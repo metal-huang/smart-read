@@ -1,27 +1,28 @@
 /** smart_read_section 编排与响应组装。 */
 
 import { CONFIG } from "../config.js";
+import { attachDeliveryFacts, renderMcpDiagnostics, type PreambleFact } from "../deliveryDiagnostics.js";
 import {
   buildEnvelope,
   outlineHint,
   outlineFromLineHint,
-  recordEnvelopeMetric,
   searchHint,
   sectionHint,
   sectionOffsetHint,
+  UNVERIFIED_VERSION_NOTICE,
+  type DeliveredEnvelope,
   type EnvelopeInput,
 } from "../envelope.js";
 import {
   businessFailure,
   ensureDocWordTerms,
+  finalizeEnvelope,
   unresolvedFailure,
   withLoadedDoc,
-  withNotice,
   type LoadedDocContext,
 } from "./docLoad.js";
 import { cwdAnchor, type PathAnchor } from "../roots.js";
 import { type Runtime } from "../runtime.js";
-import { type MetricsSink } from "../metrics.js";
 import {
   coordinateDriftNotice,
   echoTitle,
@@ -43,10 +44,6 @@ import {
   type ParsedDoc,
   type SectionArgs,
 } from "../types.js";
-
-/** 只说明本次未比对、使用的是当前磁盘文件；正文是否交付由 error 或 payload 表达。 */
-const UNVERIFIED_VERSION_NOTICE =
-  "doc_version was the explicit unverified sentinel, so this call did not compare versions and used the file now on disk. Pass this response's doc_version back verbatim next time";
 
 /** 有 paragraph_map 时附的防误读说明：clue 为逐字摘录片段，不是摘要，仅供定位。 */
 const PARAGRAPH_MAP_NOTICE =
@@ -116,17 +113,16 @@ interface SectionCandidate {
 interface CalibrateContext {
   p: ParsedDoc;
   docVersion: string;
-  sink: MetricsSink;
   initialBudget: ContentBudget;
 }
 
 /**
  * 整响应 40KB 字节闸回校：原始正文预算不含 JSON 转义与响应包装开销。
  * 仅当最终序列化超 CONFIG.outlineWindowMaxBytes 时按比例收紧正文 maxBytes 重建候选
- * （码元上限保持配置值不动，只作上界）；候选构造无副作用，最终交付响应只记一次遥测。
+ * （码元上限保持配置值不动，只作上界）；候选构造无副作用，最终交付响应在 finalizeDelivered 只记一次遥测。
  */
 function calibrateSectionResponse(ctx: CalibrateContext, build: (budget: ContentBudget) => SectionCandidate): Envelope {
-  const { p, docVersion, sink, initialBudget } = ctx;
+  const { p, docVersion, initialBudget } = ctx;
   let maxBytes = initialBudget.maxBytes;
   const buildFor = (): SectionCandidate => build({ maxBytes, maxCodepoints: initialBudget.maxCodepoints });
   let candidate = buildFor();
@@ -146,16 +142,13 @@ function calibrateSectionResponse(ctx: CalibrateContext, build: (budget: Content
     candidate = buildFor();
   }
   if (responseBytes() > CONFIG.outlineWindowMaxBytes) {
-    // 固定包装自身已耗尽其余额度时不能静默越闸，也不能丢正文后给不前进的游标；退回可诊断的业务失败
     return businessFailure(
       "smart_read_section",
       `Fixed response overhead exhausted the ${CONFIG.outlineWindowMaxBytes}-byte response budget; no partial content was returned. Use smart_read_outline to navigate smaller units`,
       [outlineHint(p.absPath)],
-      sink,
       { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
     );
   }
-  recordEnvelopeMetric(candidate.input, candidate.envelope, sink);
   return candidate.envelope;
 }
 
@@ -287,38 +280,60 @@ function paragraphStartOffset(
   return { offset, paraLine };
 }
 
-export async function handleSection(args: SectionArgs, rt: Runtime, anchor: PathAnchor = cwdAnchor): Promise<Envelope> {
-  return withLoadedDoc({ args, rt, anchor, tool: "smart_read_section" }, (ctx) => {
-    const { docVersion, parsed: p } = ctx;
-    // 只有完整字符串 "unverified" 跳过版本比对；大小写、首尾空白与同义词仍按版本不符拒绝
-    const versionNotice = args.doc_version === UNVERIFIED_DOC_VERSION ? UNVERIFIED_VERSION_NOTICE : undefined;
-    if (versionNotice === undefined && args.doc_version !== docVersion) {
-      return businessFailure(
-        "smart_read_section",
-        `doc_version does not match the current version (the file may have changed after you obtained the stamp, or the stamp may belong to another document); this call was rejected. Using old coordinates or continuation cursors on the current version could return mismatched content. Fetch the outline again to obtain the current doc_version, then retry`,
-        [outlineHint(p.absPath)],
-        rt.metricsSink,
-        { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
+export async function handleSection(
+  args: SectionArgs,
+  rt: Runtime,
+  anchor: PathAnchor = cwdAnchor,
+): Promise<DeliveredEnvelope> {
+  return withLoadedDoc(
+    { args, rt, anchor, tool: "smart_read_section", maxBytes: CONFIG.outlineWindowMaxBytes },
+    (ctx) => {
+      const { docVersion, parsed: p } = ctx;
+      // 只有完整字符串 "unverified" 跳过版本比对；大小写、首尾空白与同义词仍按版本不符拒绝
+      const versionNotice = args.doc_version === UNVERIFIED_DOC_VERSION ? UNVERIFIED_VERSION_NOTICE : undefined;
+      if (versionNotice === undefined && args.doc_version !== docVersion) {
+        return businessFailure(
+          "smart_read_section",
+          `doc_version does not match the current version (the file may have changed after you obtained the stamp, or the stamp may belong to another document); this call was rejected. Using old coordinates or continuation cursors on the current version could return mismatched content. Fetch the outline again to obtain the current doc_version, then retry`,
+          [outlineHint(p.absPath)],
+          { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
+        );
+      }
+      // 候选成功响应已在 sectionEnvelopeInput 纳入 versionNotice 以便 40KB 回校计量；此处去重补齐早退失败分支
+      const candidate = finalizeEnvelope(
+        runVerifiedSection(args, rt, ctx, versionNotice),
+        ctx.anchorNotice,
+        versionNotice,
       );
-    }
-    // 候选成功响应已在 sectionEnvelopeInput 纳入 versionNotice 以便 40KB 回校计量；此处去重补齐早退失败分支
-    return withNotice(runVerifiedSection(args, rt, ctx, versionNotice), versionNotice);
-  });
+      const rebuild = (): Envelope =>
+        finalizeEnvelope(
+          businessFailure(
+            "smart_read_section",
+            `Fixed response overhead exhausted the ${CONFIG.outlineWindowMaxBytes}-byte response budget; no partial content was returned. Use smart_read_outline to navigate smaller units`,
+            [outlineHint(p.absPath)],
+            { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
+          ),
+          ctx.anchorNotice,
+          versionNotice,
+        );
+      return { envelope: candidate, rebuild };
+    },
+  );
 }
 
 interface PreambleRequest {
   args: SectionArgs;
   ctx: LoadedDocContext;
-  sink: MetricsSink;
   versionNotice: string | undefined;
   preambleEnd: number;
 }
 
 /**
  * 文头零散行直读：行号落在首标题之前（frontmatter 与无属主行）且未提供 heading 时，
- * 直接返回该区域原文并走同一套 40KB 整响应回校与 start_from_line 落点规则。
+ * 直接返回该区域原文并走同一套 40KB 整响应回校与 start_from_line 落点规则；
+ * 截断/续页/完整交付诊断统一由 PreambleFact 驱动。
  */
-function runPreambleSection({ args, ctx, sink, versionNotice, preambleEnd }: PreambleRequest): Envelope {
+function runPreambleSection({ args, ctx, versionNotice, preambleEnd }: PreambleRequest): Envelope {
   const { docVersion, parsed: p, cacheHit, parseMs } = ctx;
   let preambleOffset = args.content_offset;
   const preambleNotices: string[] = [];
@@ -332,7 +347,6 @@ function runPreambleSection({ args, ctx, sink, versionNotice, preambleEnd }: Pre
         "smart_read_section",
         `start_from_line=${args.start_from_line} is outside the preamble (lines 1-${preambleEnd}). It must fall within the area being read. Move start_from_line into that range, or omit it and enter directly with section_line=<line_in_preamble>`,
         [outlineHint(p.absPath)],
-        sink,
         { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
       );
     } else {
@@ -348,11 +362,13 @@ function runPreambleSection({ args, ctx, sink, versionNotice, preambleEnd }: Pre
     }
   }
   const firstRoot = p.roots[0];
+  const preambleText = sliceLines(p.source, p.lineStarts, 1, preambleEnd);
+  const preambleStart = preambleOffset ?? 0;
+  const byteStart = Buffer.byteLength(preambleText.slice(0, preambleStart), "utf8");
   return calibrateSectionResponse(
     {
       p,
       docVersion,
-      sink,
       initialBudget: {
         maxBytes: CONFIG.sectionByteBudget,
         maxCodepoints: CONFIG.sectionByteBudgetMaxCodepoints,
@@ -361,9 +377,19 @@ function runPreambleSection({ args, ctx, sink, versionNotice, preambleEnd }: Pre
     (contentBudget) => {
       const { payload, notices } = readPreamble(p.source, p.lineStarts, preambleEnd, preambleOffset, contentBudget);
       notices.unshift(...preambleNotices);
-      notices.push(
-        `Line ${args.section_line} is in the preamble before the first heading (frontmatter and unowned lines), not in any section. The whole preamble (lines 1-${preambleEnd}) was returned`,
-      );
+      const preambleFact: PreambleFact = {
+        code: "section.preamble",
+        requestedLine: args.section_line!,
+        endLine: preambleEnd,
+        offset: preambleStart,
+        byteStart,
+        deliveredBytes: payload.content_bytes,
+        fullBytes: payload.direct_bytes,
+        truncated: payload.truncated,
+        nextOffset: payload.next_content_offset,
+        atEnd: preambleOffset !== undefined && preambleOffset >= preambleText.length,
+      };
+      notices.push(...renderMcpDiagnostics([preambleFact]));
       const input = sectionEnvelopeInput(p, {
         docVersion,
         payload,
@@ -378,7 +404,7 @@ function runPreambleSection({ args, ctx, sink, versionNotice, preambleEnd }: Pre
         continueCursor: payload.truncated ? (payload.next_content_offset ?? undefined) : undefined,
         parseMs,
       });
-      return { payload, input, envelope: buildEnvelope(input) };
+      return { payload, input, envelope: attachDeliveryFacts(buildEnvelope(input), [preambleFact]) };
     },
   );
 }
@@ -388,12 +414,7 @@ type StartLineResult =
   | { ok: false; envelope: Envelope };
 
 /** start_from_line 中途入场：落点在本节直接内容内折算段首偏移；落进子节递子节凭据；出界回业务失败 */
-function resolveSectionStartLine(
-  args: SectionArgs,
-  node: IndexedNode,
-  ctx: LoadedDocContext,
-  sink: MetricsSink,
-): StartLineResult {
+function resolveSectionStartLine(args: SectionArgs, node: IndexedNode, ctx: LoadedDocContext): StartLineResult {
   const { docVersion, parsed: p } = ctx;
   const sfl = args.start_from_line;
   if (sfl === undefined) return { ok: true, effectiveOffset: args.content_offset, notices: [], hints: [] };
@@ -414,7 +435,6 @@ function resolveSectionStartLine(
         "smart_read_section",
         `start_from_line=${sfl} is outside "${echoTitle(node.title)}" (lines ${node.lineRange[0]}-${node.lineRange[1]}). It must fall within this section's direct content`,
         [sectionHint(p.absPath, node.lineRange, 0, docVersion), outlineHint(p.absPath)],
-        sink,
         { docVersion, structureLevel: p.structureLevel, structureLevelReason: p.structureLevelReason },
       ),
     };
@@ -473,12 +493,12 @@ function runVerifiedSection(
     args.section_line >= 1 &&
     args.section_line <= preambleEnd
   ) {
-    return runPreambleSection({ args, ctx, sink: rt.metricsSink, versionNotice, preambleEnd });
+    return runPreambleSection({ args, ctx, versionNotice, preambleEnd });
   }
 
   const located = locateSection(p, args, versionNotice !== undefined);
   if ("miss" in located) {
-    return unresolvedFailure("smart_read_section", located.miss, rt.metricsSink, {
+    return unresolvedFailure("smart_read_section", located.miss, {
       requested: args.heading ?? String(args.section_line ?? ""),
       docVersion,
       path: p.absPath,
@@ -488,7 +508,7 @@ function runVerifiedSection(
   }
   const { node, notices: locateNotices } = located;
 
-  const startResolved = resolveSectionStartLine(args, node, ctx, rt.metricsSink);
+  const startResolved = resolveSectionStartLine(args, node, ctx);
   if (!startResolved.ok) return startResolved.envelope;
 
   const depth = args.depth ?? 0;
@@ -519,7 +539,6 @@ function runVerifiedSection(
     {
       p,
       docVersion,
-      sink: rt.metricsSink,
       initialBudget: {
         maxBytes: depth > 0 ? CONFIG.depthByteBudget : CONFIG.sectionByteBudget,
         maxCodepoints: depth > 0 ? CONFIG.depthByteBudgetMaxCodepoints : CONFIG.sectionByteBudgetMaxCodepoints,

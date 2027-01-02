@@ -18,7 +18,7 @@ import { forwardSlash } from "../helpers/paths.js";
 
 const CJK_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const SKIP_BOUNDARY_ANCHOR = /<200 lines AND <8 KB/i;
-const REFERENCE_DOC_ANCHOR = /docs\/reference\.md §3/;
+const REFERENCE_DOC_ANCHOR = /docs\/reference\.md#tool-contract/;
 const TOOL_DESCRIPTION_CONTRACTS: Record<string, readonly RegExp[]> = {
   smart_read_outline: [
     /smart_read_section/,

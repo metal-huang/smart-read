@@ -53,7 +53,23 @@ jobs:
       - name: Generate benchmark corpus for deterministic guard
         run: pnpm run bench:gen
 
+      - name: Resolve trusted baseline ref
+        id: baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          prev_tag=$(git describe --tags --match "v*" --abbrev=0 HEAD^ 2>/dev/null || true)
+          if [ -n "$prev_tag" ]; then
+            base_sha=$(git rev-parse --verify "${prev_tag}^{commit}")
+          else
+            base_sha=$(git rev-parse --verify "HEAD^^{commit}")
+          fi
+          echo "Resolved trusted baseline ref: ${prev_tag:-HEAD^} ($base_sha)"
+          echo "ref=$base_sha" >> "$GITHUB_OUTPUT"
+
       - name: Run local gate suite
+        env:
+          SMART_READ_BASELINE_REF: ${{ steps.baseline.outputs.ref }}
         run: pnpm run check
 
       - name: Dead-code check (knip)
@@ -73,11 +89,25 @@ jobs:
           echo "value=$pkg_version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
+      - name: Pack and smoke-test exact publish tarball
+        id: pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          tarball=$(node gate/release.mjs --verify-pack --print-tarball)
+          if [ -z "$tarball" ] || [ ! -f "$tarball" ]; then
+            echo "Verified tarball missing: $tarball" >&2
+            exit 1
+          fi
+          echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+
       - name: Publish to npm (OIDC Trusted Publishing)
         env:
           PKG_VERSION: ${{ steps.version.outputs.value }}
+          TARBALL: ${{ steps.pack.outputs.tarball }}
         run: |
           set -euo pipefail
+          trap 'rm -f "$TARBALL"' EXIT
           set +e
           npm_lookup=$(npm view "smart-read@$PKG_VERSION" version --registry=https://registry.npmjs.org 2>&1)
           npm_status=$?
@@ -89,7 +119,7 @@ jobs:
             echo "$npm_lookup" >&2
             exit "$npm_status"
           fi
-          npm publish --registry=https://registry.npmjs.org --access public --provenance
+          npm publish "$TARBALL" --registry=https://registry.npmjs.org --access public --provenance
 
       - name: Create GitHub Release if missing
         if: github.ref_type == 'tag'

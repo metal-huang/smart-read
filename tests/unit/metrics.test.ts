@@ -56,6 +56,19 @@ describe("metrics 钩子", () => {
     expect(after.structure_level).toBe(before.structure_level);
   });
 
+  it("section 附加 unverified notice 后仍只记一条，且字节数对上最终交付", async () => {
+    const { sink, rows } = capture();
+    const rt = rtWith(sink);
+    const opened = await handleOutline({ path: STRUCTURED }, rt);
+    rows.length = 0;
+    const section = await handleSection({ path: STRUCTURED, section_line: 1, doc_version: "unverified" }, rt);
+    expect(section.error).toBeUndefined();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].tool).toBe("smart_read_section");
+    expect(rows[0].response_bytes).toBe(section.payload_bytes);
+    expect(opened.doc_version).toBe(section.doc_version);
+  });
+
   it("sink 抛异常被吞掉，不影响读取", async () => {
     const rt = rtWith({
       record() {
