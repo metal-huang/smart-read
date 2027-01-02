@@ -3,7 +3,7 @@
   "name": "io.github.metal-huang/smart-read",
   "title": "SmartRead",
   "description": "Progressive Markdown reader (CLI & MCP): outlines, section drill-down, and offline search.",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "websiteUrl": "https://metal-huang.github.io/posts/smart-read/",
   "repository": {
     "url": "https://github.com/metal-huang/smart-read",
@@ -15,7 +15,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "smart-read",
-      "version": "1.0.8",
+      "version": "1.0.9",
       "runtimeHint": "npx",
       "packageArguments": [
         {
